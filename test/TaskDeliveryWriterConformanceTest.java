@@ -27,7 +27,7 @@ class TaskDeliveryWriterConformanceTest extends UnitTest {
 
         assertEquals(List.of(), offenders, "these files assign Task.delivery directly, which leaves whoever saved "
                 + "the last target as the saver of the new one. Call Task.setDelivery(spec, byOperatorOrMain)");
-        assertEquals(4, writers, "the scan must still find the writers it guards: the tool's create and update, "
-                + "and the API's. Update the count when a writer is added or removed");
+        assertEquals(2, writers, "the scan must still find the writers it guards: the create and the update that "
+                + "the tool and the API share. Update the count when a writer is added or removed");
     }
 }

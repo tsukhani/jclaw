@@ -12,6 +12,8 @@ import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConversationService;
@@ -853,6 +855,71 @@ class TaskToolTest extends TransactionalUnitTest {
                 {"action":"updateTask","name":"u-pt","payloadType":"markdown"}""", agent);
         var fresh = (Task) Tx.run(() -> Task.findById(taskId));
         assertEquals("markdown", fresh.payloadType);
+    }
+
+    @Test
+    void enabledToolNamesAcceptsARealArray() {
+        var stored = "[\"web_search\",\"exec\"]";
+
+        assertTrue(execute("""
+                {"action":"createTask","name":"listed","schedule":"30m","enabledToolNames":["web_search","exec"]}""")
+                .startsWith("Task 'listed' scheduled for "));
+        assertEquals(stored, findTaskByName("listed").enabledToolNames);
+
+        execute("""
+                {"action":"createTask","name":"unlisted","schedule":"30m"}""");
+        assertNull(findTaskByName("unlisted").enabledToolNames);
+        assertEquals("Task 'unlisted' updated.", execute("""
+                {"action":"updateTask","name":"unlisted","enabledToolNames":["web_search","exec"]}"""));
+        assertEquals(stored, findTaskByName("unlisted").enabledToolNames);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Task.Status.class, names = {"RUNNING", "LOST", "COMPLETED", "FAILED"})
+    void aNewScheduleTypeLeavesTheStatusOfATaskThatIsNotWaiting(Task.Status status) {
+        execute("""
+                {"action":"createTask","name":"not-waiting","schedule":"30m"}""");
+        Tx.run(() -> {
+            var task = findTaskByName("not-waiting");
+            task.status = status;
+            task.save();
+        });
+        commitAndReopen();
+        stub.schedules.clear();
+
+        assertEquals("Task 'not-waiting' updated.", execute("""
+                {"action":"updateTask","name":"not-waiting","schedule":"@daily"}"""));
+        commitAndReopen();
+
+        var stored = findTaskByName("not-waiting");
+        assertEquals(List.of(Task.Type.CRON, status), List.of(stored.type, stored.status));
+        var ended = status == Task.Status.COMPLETED || status == Task.Status.FAILED;
+        assertEquals(ended ? 0 : 1, stub.schedules.size(), "an ended task must not be armed again");
+    }
+
+    @Test
+    void aDescriptionSentAsAnObjectIsKeptAsItsJson() {
+        execute("""
+                {"action":"createTask","name":"object","schedule":"30m","description":{"goal":"Sum the orders"}}""");
+
+        assertEquals("{\"goal\":\"Sum the orders\"}", findTaskByName("object").description);
+    }
+
+    @Test
+    void createTaskPausedStoresAPausedTaskAsTheApiDoes() {
+        execute("""
+                {"action":"createTask","name":"held-back","schedule":"30m","paused":true}""");
+
+        assertTrue(findTaskByName("held-back").paused);
+    }
+
+    @Test
+    void enabledToolNamesStillAcceptsAListSentAsAString() {
+        execute("""
+                {"action":"createTask","name":"encoded","schedule":"30m",
+                 "enabledToolNames":"[\\"web_search\\",\\"exec\\"]"}""");
+
+        assertEquals("[\"web_search\",\"exec\"]", findTaskByName("encoded").enabledToolNames);
     }
 
     // === JCLAW-1407: arguments whose fire-time behavior is not built ===

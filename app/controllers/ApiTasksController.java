@@ -307,11 +307,9 @@ public class ApiTasksController extends Controller {
         rejectInvalidTimezone(body);
         rejectNonBooleanFlags(body);
 
-        var origin = RequestPrincipal.callerOrigin();
-        var ownerReadsAlone = RequestPrincipal.callerOwnerReadsAlone();
-        var byOperatorOrMain = RequestPrincipal.isOperatorOrMainAgent();
-        var saved = Tx.run(() -> TaskWriteService.persistNewTask(body, agent, name, spec, origin, ownerReadsAlone,
-                byOperatorOrMain));
+        var askedBy = new TaskWriteService.AskedBy(RequestPrincipal.callerOrigin(),
+                RequestPrincipal.callerOwnerReadsAlone(), RequestPrincipal.isOperatorOrMainAgent(), null);
+        var saved = Tx.run(() -> TaskWriteService.persistNewTask(body, agent, name, spec, askedBy));
 
         TaskSchedulingService.register(saved);
 
@@ -516,7 +514,7 @@ public class ApiTasksController extends Controller {
         var timezoneBefore = task.timezone;
         boolean scheduleChanged = schedule != null;
         boolean byOperatorOrMain = RequestPrincipal.isOperatorOrMainAgent();
-        if (schedule != null) applySchedule(task, schedule);
+        if (schedule != null) TaskWriteService.applySchedule(task, schedule);
         if (name != null) task.name = name;
         // The name is the fire's prompt when the description is blank (TaskExecutor).
         if ((scheduleChanged || name != null) && !byOperatorOrMain) task.agentChangedTheFire();
@@ -527,16 +525,9 @@ public class ApiTasksController extends Controller {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "No patchable fields in body");
         }
 
-        // The patch rewrites `description`, which IS the prompt a fire runs. An untrusted turn
-        // repointing an operator-created task would otherwise leave origin_channel="web" and have
-        // the fire execute its prompt at operator trust. Trust may fall on mutation, never rise,
-        // and it falls to the turn behind the request — the rule TaskTool.downgradeOrigin applies,
-        // so the operator's own chat keeps web whichever door its agent used (JCLAW-1021).
-        var patchOrigin = RequestPrincipal.callerOrigin();
-        if (ChannelOriginTrust.isOperatorOrigin(task.originChannel)
-                && !ChannelOriginTrust.isOperatorOrigin(patchOrigin)) {
-            task.originChannel = patchOrigin;
-        }
+        // The origin of the turn behind the request, so the operator's own chat keeps web when its agent
+        // patches through jclaw_api.
+        task.originChannel = ChannelOriginTrust.loweredOrigin(task.originChannel, RequestPrincipal.callerOrigin());
         // JF-148: likewise, only a turn where the owner reads alone keeps the task's jclaw_api; none sets it.
         if (!RequestPrincipal.callerOwnerReadsAlone()) task.ownerReadsAlone = null;
 
@@ -578,19 +569,6 @@ public class ApiTasksController extends Controller {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Invalid schedule: " + e.getMessage());
             throw ApiResponses.unreachable();
         }
-    }
-
-    /** A parsed schedule drives type + scheduledAt + cronExpression + intervalSeconds + scheduleDisplay together. */
-    private static void applySchedule(Task task, ScheduleShorthandParser.ScheduleSpec spec) {
-        task.type = spec.type();
-        task.scheduledAt = spec.scheduledAt();
-        task.cronExpression = spec.cronExpression();
-        task.intervalSeconds = spec.intervalSeconds();
-        task.scheduleDisplay = spec.scheduleDisplay();
-        // nextRunAt mirrors the new fire time so the Tasks page render
-        // stays in sync — the scheduled_tasks row is the source of
-        // truth at fire time but operators read nextRunAt from the UI.
-        task.nextRunAt = spec.scheduledAt() != null ? spec.scheduledAt() : AppClock.now();
     }
 
     /**

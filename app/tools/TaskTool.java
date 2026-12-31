@@ -17,6 +17,7 @@ import services.ScheduleShorthandParser;
 import services.TaskRunReports;
 import services.TaskSchedulingService;
 import services.TaskWriteService;
+import services.TimezoneResolver;
 import services.Tx;
 import services.WebDeliveryScope;
 import utils.ChannelOriginTrust;
@@ -27,6 +28,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Predicate;
+
+import static services.TaskWriteService.readOptionalString;
 
 /**
  * JCLAW-294: agent-facing task management tool. One {@code task_manager}
@@ -261,40 +264,13 @@ public class TaskTool implements ToolRegistry.Tool {
     private static boolean choosesAModel(JsonObject args, Agent agent, @Nullable String provider,
                                          @Nullable String modelId) {
         if (agent.isMain()) return false;
-        return (args.has(KEY_MODEL_PROVIDER) && !Objects.equals(optStr(args, KEY_MODEL_PROVIDER), provider))
-                || (args.has(KEY_MODEL_ID) && !Objects.equals(optStr(args, KEY_MODEL_ID), modelId));
+        return (args.has(KEY_MODEL_PROVIDER) && !Objects.equals(readOptionalString(args, KEY_MODEL_PROVIDER), provider))
+                || (args.has(KEY_MODEL_ID) && !Objects.equals(readOptionalString(args, KEY_MODEL_ID), modelId));
     }
 
     /** True iff {@code args} has {@code key} and its value is not JSON null. */
     private static boolean hasValue(JsonObject args, String key) {
         return args.has(key) && !args.get(key).isJsonNull();
-    }
-
-    /** Optional-string read: missing, null, or blank → null. */
-    private static @Nullable String optStr(JsonObject args, String key) {
-        if (!args.has(key)) return null;
-        var el = args.get(key);
-        if (el.isJsonNull()) return null;
-        var s = el.getAsString();
-        return (s == null || s.isBlank()) ? null : s;
-    }
-
-    /**
-     * JCLAW-260: read the {@code description} arg, which the LLM may pass
-     * either as a plain string (single-step / free text) or as a JSON array
-     * of step strings. An array is stored as its canonical JSON serialization
-     * in the existing description TEXT column; a string is stored verbatim;
-     * missing or JSON-null yields null. {@link services.TaskSteps#parse}
-     * reverses this at read/fire time. Both shapes are accepted because some
-     * models honor the string schema by sending a JSON-array string while
-     * others send a real array.
-     */
-    private static @Nullable String readDescriptionArg(JsonObject args) {
-        if (!hasValue(args, SchemaKeys.DESCRIPTION)) return null;
-        var el = args.get(SchemaKeys.DESCRIPTION);
-        if (el.isJsonArray()) return el.toString();         // ["step 1","step 2"]
-        if (el.isJsonPrimitive()) return el.getAsString();  // plain string OR a JSON-array string
-        return el.toString();                               // defensive: object / other
     }
 
     /**
@@ -346,16 +322,14 @@ public class TaskTool implements ToolRegistry.Tool {
             return ERR_NAME_REQUIRED;
         }
         var name = args.get(KEY_NAME).getAsString();
-        var description = readDescriptionArg(args);
-        if (description == null) description = "";
         if (!hasValue(args, KEY_SCHEDULE)) {
             return "Error: 'schedule' is required (use 'now', a duration like '30m', an absolute date-time like '2026-06-13T15:00', 'every 30m', or a Spring 6-field cron / @daily etc.)";
         }
         final ScheduleShorthandParser.ScheduleSpec spec;
         try {
-            // TaskScheduleSupport.parse resolves the zone up front (see its Javadoc); the
-            // timezone is validated again in persistNewTask.
-            spec = TaskScheduleSupport.parse(args.get(KEY_SCHEDULE).getAsString(), optStr(args, KEY_TIMEZONE));
+            // TaskScheduleSupport.parse resolves the zone up front (see its Javadoc); an
+            // invalid one is refused below.
+            spec = TaskScheduleSupport.parse(args.get(KEY_SCHEDULE).getAsString(), readOptionalString(args, KEY_TIMEZONE));
         } catch (IllegalArgumentException e) {
             return "Error: Invalid schedule: " + e.getMessage();
         }
@@ -364,21 +338,20 @@ public class TaskTool implements ToolRegistry.Tool {
         // grammar before persisting. null/omitted is fine (it gets inferred);
         // a malformed value (e.g. email:, which is not a channel) is rejected
         // with a hint toward tool:send_gmail_message.
-        var deliveryErr = deliveryError(optStr(args, KEY_DELIVERY), agent);
+        var deliveryErr = deliveryError(readOptionalString(args, KEY_DELIVERY), agent);
         if (deliveryErr != null) return ERR_PREFIX + deliveryErr;
 
         var conflict = checkRecurringDuplicate(name, agent, spec);
         if (conflict != null) return conflict;
 
-        final String finalDescription = description;
-        final Task saved;
-        try {
-            saved = Tx.run(() -> persistNewTask(args, agent, name, finalDescription, spec));
-        } catch (IllegalArgumentException e) {
-            // JCLAW-261: surface invalid-timezone (or any other validated
-            // arg) as a clean tool error instead of a Tx-wrapped trace.
-            return ERR_PREFIX + e.getMessage();
-        }
+        var timezoneErr = timezoneError(args);
+        if (timezoneErr != null) return ERR_PREFIX + timezoneErr;
+
+        var saved = Tx.run(() -> {
+            resolveDeliveryArg(args, agent);
+            return TaskWriteService.persistNewTask(args, agent, name, spec, new TaskWriteService.AskedBy(
+                    callerOrigin(), callerOwnerReadsAlone(), agent.isMain(), ToolContext.conversationId()));
+        });
         TaskSchedulingService.register(saved);
 
         EventLogger.info("TASK_MGMT_CREATE", agent.name, null,
@@ -405,6 +378,12 @@ public class TaskTool implements ToolRegistry.Tool {
         return malformed != null ? malformed : WebDeliveryScope.refusalFor(agent, delivery);
     }
 
+    /** JCLAW-261: why the {@code timezone} argument is not saved, or null when it is or there is none. */
+    private static @Nullable String timezoneError(JsonObject args) {
+        var zone = readOptionalString(args, KEY_TIMEZONE);
+        return zone == null ? null : TimezoneResolver.rejectionFor(zone.trim());
+    }
+
     /** JCLAW-455: append a non-blocking delivery-reachability advisory to a tool result,
      *  or return {@code base} unchanged when none applies. */
     private static String withDeliveryAdvisory(String base, Agent agent, String deliverySpec) {
@@ -412,8 +391,15 @@ public class TaskTool implements ToolRegistry.Tool {
         return advisory == null ? base : base + "\n\n⚠️ " + advisory;
     }
 
+    /** Replace the {@code delivery} argument with the full target {@link #resolveDeliverySpec} finds for it. */
+    private static void resolveDeliveryArg(JsonObject args, Agent agent) {
+        args.addProperty(KEY_DELIVERY, resolveDeliverySpec(readOptionalString(args, KEY_DELIVERY), agent));
+    }
+
     /**
-     * Resolve the {@code delivery} value to store on a brand-new Task.
+     * Resolve the {@code delivery} value to store on a Task, so a task created from a chat
+     * delivers back to it, and a bare channel name is filled in rather than refused at every
+     * fire (JCLAW-828). A call with no chat behind it may leave a new task without one.
      * Three input shapes from the LLM:
      * <ol>
      *   <li>Missing / null → infer the full {@code "<channel>:<target>"}
@@ -469,47 +455,6 @@ public class TaskTool implements ToolRegistry.Tool {
                 .formatted(name, conflictId);
     }
 
-    /** Build + save a brand-new Task row inside the calling Tx. */
-    private static Task persistNewTask(JsonObject args, Agent agent, String name,
-                                       String description, ScheduleShorthandParser.ScheduleSpec spec) {
-        var task = new Task();
-        task.agent = agent;
-        task.name = name;
-        task.description = description;
-        TaskScheduleSupport.applyScheduleSpec(task, spec);
-
-        // Delivery inference (resolveDeliverySpec) exists so a task created from a chat
-        // auto-delivers back to it on completion (TaskExecutor.dispatchDelivery →
-        // DeliveryDispatcher.dispatchTaskDelivery), and so a bare channel name from the LLM is
-        // filled in rather than rejected at fire time with a "Delivery spec must be
-        // channel:target" error the operator never sees. Headless API creation (no chat
-        // context) leaves delivery null.
-        task.setDelivery(resolveDeliverySpec(optStr(args, KEY_DELIVERY), agent), agent.isMain());
-        task.payloadType = optStr(args, KEY_PAYLOAD_TYPE);
-        // Reminders default to auto-delete-after-fire; regular tasks keep their
-        // audit history. An explicit arg overrides.
-        if (hasValue(args, KEY_AUTO_DELETE)) {
-            task.autoDeleteOnComplete = args.get(KEY_AUTO_DELETE).getAsBoolean();
-        } else {
-            task.autoDeleteOnComplete = "reminder".equalsIgnoreCase(task.payloadType);
-        }
-        task.modelProvider = optStr(args, KEY_MODEL_PROVIDER);
-        task.modelId = optStr(args, KEY_MODEL_ID);
-        task.enabledToolNames = optStr(args, KEY_ENABLED_TOOL_NAMES);
-        // JCLAW-261: optional IANA timezone. Validated in TaskScheduleSupport so
-        // an invalid value surfaces as a tool error to the LLM rather than
-        // landing in the DB and silently falling through at fire time.
-        task.timezone = TaskScheduleSupport.parseTimezone(optStr(args, KEY_TIMEZONE));
-        // JCLAW-1021: a fire has no conversation, so the channel that asked for the task
-        // is the only provenance its dangerous-tool gate will ever have. Record it now.
-        task.originChannel = callerOrigin();
-        task.ownerReadsAlone = callerOwnerReadsAlone() ? Boolean.TRUE : null;
-        task.originConversationId = ToolContext.conversationId();
-
-        task.save();
-        return task;
-    }
-
     /** JF-148: whether this call's turn is a chat where the owner reads the reply alone; a fire has no chat. */
     private static boolean callerOwnerReadsAlone() {
         var conversationId = ToolContext.conversationId();
@@ -526,28 +471,12 @@ public class TaskTool implements ToolRegistry.Tool {
         return DangerousActionGate.effectiveOrigin(ToolContext.conversationId());
     }
 
-    /**
-     * JCLAW-1021: a patch rewrites the description — which IS the fire's user prompt — plus
-     * its tools and model, so a turn weaker than the recorded origin repoints the
-     * task's provenance at itself. Trust may fall on mutation; it must never rise, and only
-     * the operator origin is permissive, so that is the only fall worth recording. JF-148: the
-     * same patch from a turn the owner does not read alone clears {@link Task#ownerReadsAlone}.
-     */
-    private static void downgradeOrigin(Task task) {
-        var patchOrigin = callerOrigin();
-        if (ChannelOriginTrust.isOperatorOrigin(task.originChannel)
-                && !ChannelOriginTrust.isOperatorOrigin(patchOrigin)) {
-            task.originChannel = patchOrigin;
-        }
-        if (!callerOwnerReadsAlone()) task.ownerReadsAlone = null;
-    }
-
     /** Parse the optional {@code schedule} shorthand into a spec, or null when absent. Throws
      *  IllegalArgumentException on a malformed schedule (the caller maps it to a tool error).
      *  Extracted to keep {@link #updateTask} under the cognitive-complexity bound (Sonar S3776). */
     private static ScheduleShorthandParser.@Nullable ScheduleSpec resolveScheduleSpec(JsonObject args) {
         if (!hasValue(args, KEY_SCHEDULE)) return null;
-        return TaskScheduleSupport.parse(args.get(KEY_SCHEDULE).getAsString(), optStr(args, KEY_TIMEZONE));
+        return TaskScheduleSupport.parse(args.get(KEY_SCHEDULE).getAsString(), readOptionalString(args, KEY_TIMEZONE));
     }
 
     private static String updateTask(JsonObject args, Agent agent) {
@@ -579,7 +508,7 @@ public class TaskTool implements ToolRegistry.Tool {
 
         // JCLAW-418: validate an explicit delivery patch before persisting.
         if (args.has(KEY_DELIVERY)) {
-            var deliveryErr = deliveryError(optStr(args, KEY_DELIVERY), agent);
+            var deliveryErr = deliveryError(readOptionalString(args, KEY_DELIVERY), agent);
             if (deliveryErr != null) return ERR_PREFIX + deliveryErr;
         }
 
@@ -591,14 +520,10 @@ public class TaskTool implements ToolRegistry.Tool {
             return "Error: Invalid schedule: " + e.getMessage();
         }
 
-        final PatchResult patch;
-        try {
-            patch = Tx.run(() -> applyPatch(args, taskId, spec));
-        } catch (IllegalArgumentException e) {
-            // JCLAW-261: surface invalid-timezone (or any other validated
-            // field) as a clean tool error.
-            return ERR_PREFIX + e.getMessage();
-        }
+        var timezoneErr = timezoneError(args);
+        if (timezoneErr != null) return ERR_PREFIX + timezoneErr;
+
+        var patch = Tx.run(() -> applyPatch(args, taskId, spec));
 
         if (!patch.anyChange()) {
             return "Error: No patchable fields provided in updateTask.";
@@ -635,87 +560,26 @@ public class TaskTool implements ToolRegistry.Tool {
                                           ScheduleShorthandParser.@Nullable ScheduleSpec spec) {
         var task = (Task) Task.findById(taskId);
         if (task == null) return new PatchResult(false, false, null);
-        var zoneBefore = task.timezone;
-        boolean scheduleChanged = false;
-        boolean anyChange = false;
-
-        if (spec != null) {
-            TaskScheduleSupport.applyScheduleSpec(task, spec);
-            scheduleChanged = true;
-            anyChange = true;
-        }
-
-        if (args.has(SchemaKeys.DESCRIPTION)) {
-            var v = readDescriptionArg(args);
-            task.description = v != null ? v : "";
-            anyChange = true;
-        }
-        // JCLAW-828: route the delivery patch through the same resolver as
-        // creation. A bare channel name ("telegram") stored verbatim passes
-        // DeliverySpec.validate() but DeliveryDispatcher rejects it at every
-        // fire; resolveDeliverySpec backfills the target from the calling
-        // conversation. Inference runs ONLY for the bare-channel shape — an
-        // explicit null-clear (optStr → null) or a "none"/full-spec value stays
-        // verbatim, preserving updateTask's clear semantics.
-        // JF-305: this tool reaches only the caller's own tasks, so the saver is the task's agent, and a
+        // JF-305: this tool reaches only the caller's own tasks, so the patch is the task's agent's, and a
         // target the operator saved becomes the agent's again here.
-        if (args.has(KEY_DELIVERY)) {
-            var explicit = optStr(args, KEY_DELIVERY);
-            task.setDelivery(explicit == null ? null : resolveDeliverySpec(explicit, task.agent), task.agent.isMain());
-            anyChange = true;
+        boolean byMain = task.agent.isMain();
+        var zoneBefore = task.timezone;
+        boolean scheduleChanged = spec != null;
+        if (spec != null) {
+            TaskWriteService.applySchedule(task, spec);
+            if (!byMain) task.agentChangedTheFire();
         }
-        boolean stringsChanged = applyStringPatches(args, task);
-        anyChange |= stringsChanged;
-        anyChange |= applyFlagPatches(args, task);
-        // JF-305: paused and autoDeleteOnComplete, the fields left out here, change neither what a fire
-        // produces nor when it fires.
-        boolean fireChanged = scheduleChanged || stringsChanged
-                || args.has(SchemaKeys.DESCRIPTION) || args.has(KEY_TIMEZONE);
-        if (fireChanged && !task.agent.isMain()) task.agentChangedTheFire();
+        // An explicit null or blank clears the target, and inferring one would undo that.
+        if (readOptionalString(args, KEY_DELIVERY) != null) resolveDeliveryArg(args, task.agent);
+        boolean fieldsChanged = TaskWriteService.applyOptionalFieldUpdates(task, args, byMain);
+        if (!scheduleChanged && !fieldsChanged) return new PatchResult(false, false, task);
 
-        if (anyChange) {
-            downgradeOrigin(task);
-            task.save();
-        }
-        return new PatchResult(anyChange,
+        task.originChannel = ChannelOriginTrust.loweredOrigin(task.originChannel, callerOrigin());
+        // JF-148: likewise, a patch from a turn the owner does not read alone clears the mark, and none sets it.
+        if (!callerOwnerReadsAlone()) task.ownerReadsAlone = null;
+        task.save();
+        return new PatchResult(true,
                 scheduleChanged || TaskSchedulingService.zoneChangeMovesTheFire(task, zoneBefore), task);
-    }
-
-    /** Patch the optional-string fields. Returns true iff any were touched. */
-    private static boolean applyStringPatches(JsonObject args, Task task) {
-        boolean anyChange = false;
-        if (args.has(KEY_PAYLOAD_TYPE))       { task.payloadType       = optStr(args, KEY_PAYLOAD_TYPE);       anyChange = true; }
-        if (args.has(KEY_MODEL_PROVIDER))     { task.modelProvider     = optStr(args, KEY_MODEL_PROVIDER);     anyChange = true; }
-        if (args.has(KEY_MODEL_ID))           { task.modelId           = optStr(args, KEY_MODEL_ID);           anyChange = true; }
-        if (args.has(KEY_ENABLED_TOOL_NAMES)) { task.enabledToolNames  = optStr(args, KEY_ENABLED_TOOL_NAMES); anyChange = true; }
-        return anyChange;
-    }
-
-    /** Patch the boolean fields and the timezone. */
-    private static boolean applyFlagPatches(JsonObject args, Task task) {
-        boolean anyChange = false;
-        if (hasValue(args, KEY_PAUSED)) {
-            task.paused = args.get(KEY_PAUSED).getAsBoolean();
-            anyChange = true;
-        }
-        if (hasValue(args, KEY_AUTO_DELETE)) {
-            task.autoDeleteOnComplete = args.get(KEY_AUTO_DELETE).getAsBoolean();
-            anyChange = true;
-        }
-        // JCLAW-261: explicit-null clears the per-task override (falls
-        // back to the global default); a value validates as IANA. Missing
-        // key is a no-op so updates that don't touch timezone don't wipe
-        // an existing value.
-        if (args.has(KEY_TIMEZONE)) {
-            var el = args.get(KEY_TIMEZONE);
-            if (el.isJsonNull()) {
-                task.timezone = null;
-            } else {
-                task.timezone = TaskScheduleSupport.parseTimezone(optStr(args, KEY_TIMEZONE));
-            }
-            anyChange = true;
-        }
-        return anyChange;
     }
 
     private static String pause(JsonObject args, Agent agent) {

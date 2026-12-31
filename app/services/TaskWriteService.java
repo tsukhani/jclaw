@@ -11,17 +11,18 @@ import utils.AppClock;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
 
 /**
  * JCLAW-676: pure create/update entity-mapping and the FK-cascade delete for the
- * Task write path, kept out of {@code ApiTasksController} so the write actions
- * ({@code create}, {@code update}, {@code delete}) stay thin. Only pure
- * JSON→entity mapping and the cascade DELETE move here — every Result-throwing
- * validation guard (required-field 400s, duplicate-name 409, the invalid-schedule
- * and invalid-timezone 400s) stays in the controller so the halt boundary and its
- * ordering are preserved. Relies on the caller's ambient JPA transaction.
+ * Task write path, the one copy behind both {@code /api/tasks} and {@code task_manager}
+ * (JF-50). Only pure JSON→entity mapping and the cascade DELETE live here — every
+ * validation guard (required fields, a duplicate name, an invalid schedule, delivery
+ * or timezone) stays with the caller, which answers a refusal in its own way: a 400 or
+ * 409 from {@code ApiTasksController}, an error text from {@code TaskTool}. Relies on
+ * the caller's ambient JPA transaction.
  */
 public final class TaskWriteService {
 
@@ -55,7 +56,7 @@ public final class TaskWriteService {
     private static final String KEY_PAUSED = "paused";
     private static final String KEY_TIMEZONE = "timezone";
 
-    /** A task's on/off fields. This maps them as they are, so a caller first refuses one that is not a boolean. */
+    /** A task's on/off fields. This maps them as they are, so the API first refuses one that is not a boolean. */
     public static final List<String> FLAG_KEYS = List.of(KEY_PAUSED, KEY_AUTO_DELETE);
 
     /**
@@ -79,46 +80,35 @@ public final class TaskWriteService {
     }
 
     /**
+     * Who asked for a new task, decided by the caller: the only layer that can tell an operator's request from an
+     * agent's {@code jclaw_api} call.
+     *
+     * @param originChannel the origin to record for the dangerous-tool gate to judge a fire
+     *                      of this task by (JCLAW-1021); {@code null} records no provenance and
+     *                      fails closed at fire time
+     * @param ownerReadsAlone whether the turn that asked is one where the owner reads the reply alone,
+     *                      which keeps {@code jclaw_api} on every fire (JF-148)
+     * @param operatorOrMain whether it is the operator or {@code main}, recorded with the delivery
+     *                      so a fire delivers the {@code web:<id>} they named (JF-305)
+     * @param conversationId the chat it was asked from, for {@link Task#originConversationId}; null for none
+     */
+    public record AskedBy(@Nullable String originChannel, boolean ownerReadsAlone, boolean operatorOrMain,
+                          @Nullable Long conversationId) {}
+
+    /**
      * Map a validated create body onto a fresh {@link Task} and persist it. The
      * caller has already validated agent/name/schedule/delivery/timezone and
      * rejected duplicate recurring names, so this is pure field-mapping + save.
-     *
-     * @param originChannel the origin to record for the dangerous-tool gate to judge a fire
-     *                      of this task by (JCLAW-1021). Decided by the caller, which is the
-     *                      only layer that can tell an operator request from an agent's
-     *                      {@code jclaw_api} call; {@code null} records no provenance and
-     *                      fails closed at fire time.
-     * @param ownerReadsAlone whether the turn that asked is one where the owner reads the reply alone,
-     *                      which keeps {@code jclaw_api} on every fire (JF-148)
-     * @param byOperatorOrMain whether the operator or {@code main} is asking, recorded with the delivery
-     *                      so a fire delivers the {@code web:<id>} they named (JF-305); the caller
-     *                      decides it for the reason it decides {@code originChannel}
      */
     public static Task persistNewTask(JsonObject body, Agent agent, String name,
-                                      ScheduleShorthandParser.ScheduleSpec spec,
-                                      @Nullable String originChannel, boolean ownerReadsAlone,
-                                      boolean byOperatorOrMain) {
+                                      ScheduleShorthandParser.ScheduleSpec spec, AskedBy askedBy) {
         var t = new Task();
         t.agent = agent;
         t.name = name;
-        t.description = readTextOrList(body, KEY_DESCRIPTION);
-        if (t.description == null) t.description = "";
+        t.description = readDescription(body);
+        applySchedule(t, spec);
 
-        t.type = spec.type();
-        // Status depends on type: CRON / INTERVAL start ACTIVE (ongoing
-        // recurrence), IMMEDIATE / SCHEDULED start PENDING (waiting to fire).
-        // The Task entity's default is PENDING; override here for recurring.
-        t.status = Task.initialStatusFor(spec.type());
-        t.scheduledAt = spec.scheduledAt();
-        t.cronExpression = spec.cronExpression();
-        t.intervalSeconds = spec.intervalSeconds();
-        t.scheduleDisplay = spec.scheduleDisplay();
-        // nextRunAt is no longer authoritative under db-scheduler (see
-        // JCLAW-21), but keep it populated for the Tasks-page render
-        // until the column is dropped.
-        t.nextRunAt = spec.scheduledAt() != null ? spec.scheduledAt() : AppClock.now();
-
-        t.setDelivery(readOptionalString(body, KEY_DELIVERY), byOperatorOrMain);
+        t.setDelivery(readOptionalString(body, KEY_DELIVERY), askedBy.operatorOrMain());
         t.payloadType = readOptionalString(body, KEY_PAYLOAD_TYPE);
         t.modelProvider = readOptionalString(body, KEY_MODEL_PROVIDER);
         t.modelId = readOptionalString(body, KEY_MODEL_ID);
@@ -135,27 +125,52 @@ public final class TaskWriteService {
             t.autoDeleteOnComplete = "reminder".equalsIgnoreCase(t.payloadType);
         }
         // JCLAW-261: optional per-task IANA timezone (already validated by the
-        // controller's invalid-timezone guard). Persist the trimmed value for
+        // caller's invalid-timezone guard). Persist the trimmed value for
         // all types since the column is cheap and the UI may surface it.
         var tzRaw = readOptionalString(body, KEY_TIMEZONE);
         t.timezone = tzRaw != null ? tzRaw.trim() : null;
 
         // A fire runs with no conversation, so this is the only provenance the
         // dangerous-tool gate will ever have for the task (JCLAW-1021).
-        t.originChannel = originChannel;
-        t.ownerReadsAlone = ownerReadsAlone ? Boolean.TRUE : null;
+        t.originChannel = askedBy.originChannel();
+        t.ownerReadsAlone = askedBy.ownerReadsAlone() ? Boolean.TRUE : null;
+        t.originConversationId = askedBy.conversationId();
 
         t.save();
         return t;
     }
 
     /**
-     * A field stored as a JSON array string that arrives either way: {@code enabledToolNames}
-     * (JCLAW-1068: {@code ApiTasksController.TaskRequest} declares it {@code List<String>}
-     * while {@code TaskTool} sends the already-encoded string) and {@code description},
-     * whose steps (JCLAW-260) a model sends as a real list. {@link #readOptionalString}
-     * cannot take the array form: {@code JsonArray.getAsString()} throws for any size but
-     * one, so a two-element list 500'd instead of persisting.
+     * Copy a parsed schedule onto {@code task}, new or edited. The status follows the new type only while the task waits
+     * to fire: a running or lost task's fire settles it when it ends ({@link TaskExecutionHandler}), and an edit never
+     * brings a completed, failed or canceled task back to life.
+     */
+    public static void applySchedule(Task task, ScheduleShorthandParser.ScheduleSpec spec) {
+        task.type = spec.type();
+        if (task.status == Task.Status.PENDING || task.status == Task.Status.ACTIVE) {
+            task.status = Task.initialStatusFor(spec.type());
+        }
+        task.scheduledAt = spec.scheduledAt();
+        task.cronExpression = spec.cronExpression();
+        task.intervalSeconds = spec.intervalSeconds();
+        task.scheduleDisplay = spec.scheduleDisplay();
+        // nextRunAt is not authoritative under db-scheduler, whose scheduled_tasks row
+        // is what fires (JCLAW-21), but operators read it on the Tasks page.
+        task.nextRunAt = spec.scheduledAt() != null ? spec.scheduledAt() : AppClock.now();
+    }
+
+    /** The description to store, empty for none. A model that sends an object has it kept as its JSON. */
+    private static String readDescription(JsonObject body) {
+        var el = body.get(KEY_DESCRIPTION);
+        if (el != null && el.isJsonObject()) return el.toString();
+        return Objects.requireNonNullElse(readTextOrList(body, KEY_DESCRIPTION), "");
+    }
+
+    /**
+     * A field stored as a JSON array string that arrives as that string or as a real array, whichever the caller or
+     * the model sends: {@code enabledToolNames} (JCLAW-1068) and {@code description}, whose steps (JCLAW-260) are a
+     * list. {@link #readOptionalString} cannot take the array form: {@code JsonArray.getAsString()} throws for any
+     * size but one, so a two-element list failed the write instead of persisting.
      */
     public static @Nullable String readTextOrList(JsonObject body, String key) {
         if (!body.has(key)) return null;
@@ -175,8 +190,8 @@ public final class TaskWriteService {
 
     /**
      * Apply every non-schedule, non-name patchable field present in the body.
-     * Pure mapping — the schedule and name updates (which throw Results on
-     * invalid input) stay in the controller.
+     * Pure mapping — the schedule and name, which the caller checks first,
+     * are its own to apply ({@link #applySchedule}).
      *
      * @param byOperatorOrMain whether the operator or {@code main} is asking. A {@code delivery} in the
      *                         body is recorded as theirs or as the agent's (JF-305), and any other string
@@ -203,8 +218,7 @@ public final class TaskWriteService {
     private static boolean applyOptionalStringFields(Task task, JsonObject body, boolean byOperatorOrMain) {
         boolean changed = false;
         if (body.has(KEY_DESCRIPTION)) {
-            var v = readTextOrList(body, KEY_DESCRIPTION);
-            task.description = v != null ? v : "";
+            task.description = readDescription(body);
             changed = true;
         }
         if (body.has(KEY_DELIVERY))            { task.setDelivery(readOptionalString(body, KEY_DELIVERY), byOperatorOrMain);   changed = true; }
@@ -213,7 +227,7 @@ public final class TaskWriteService {
         if (body.has(KEY_MODEL_ID))            { task.modelId           = readOptionalString(body, KEY_MODEL_ID);            changed = true; }
         if (body.has(KEY_ENABLED_TOOL_NAMES))  { task.enabledToolNames  = readTextOrList(body, KEY_ENABLED_TOOL_NAMES);    changed = true; }
         // JCLAW-1106: an explicit null clears the override and returns the task to the
-        // default chain. The controller's rejectInvalidTimezone guard covers this path too.
+        // default chain. The caller's invalid-timezone guard covers this path too.
         if (body.has(KEY_TIMEZONE)) {
             var tz = readOptionalString(body, KEY_TIMEZONE);
             task.timezone = tz != null ? tz.trim() : null;

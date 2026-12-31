@@ -1,20 +1,26 @@
+import com.github.kagkarlsson.scheduler.task.TaskInstanceId;
 import com.google.gson.JsonParser;
+import models.Agent;
 import models.Task;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import play.mvc.Http.Cookie;
 import play.mvc.Http.Request;
 import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
+import services.TaskSchedulingServiceTestHooks;
 import services.TaskSteps;
 import services.Tx;
+import tools.TaskTool;
 
 import java.io.ByteArrayInputStream;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -149,6 +155,121 @@ class ApiTasksControllerUpdateTest extends FunctionalTest {
         // Cleared intervalSeconds (was 3600 from seed).
         assertTrue(body.contains("\"intervalSeconds\":null"),
                 "intervalSeconds should be cleared on type switch; got: " + body);
+    }
+
+    // --- A new schedule type and the status (JF-50) ---
+
+    @Test
+    void patchingAnActiveCronTaskToAOneShotMakesItPending() {
+        assertBothDoorsSettleTheStatus("@daily", Task.Status.ACTIVE, "2h", Task.Type.SCHEDULED, Task.Status.PENDING);
+    }
+
+    @Test
+    void patchingAPendingOneShotToCronMakesItActive() {
+        assertBothDoorsSettleTheStatus("2h", Task.Status.PENDING, "@daily", Task.Type.CRON, Task.Status.ACTIVE);
+    }
+
+    /** Patches one task over the API and a twin through task_manager, and expects the same status of each. */
+    private void assertBothDoorsSettleTheStatus(String from, Task.Status before, String to, Task.Type type,
+                                                Task.Status after) {
+        var agent = seedAgent();
+        var patched = seedTask(agent, "over-the-api", from);
+        var updated = seedTask(agent, "through-the-tool", from);
+        assertEquals(List.of(before, before), List.of(stored(patched).status, stored(updated).status));
+
+        var resp = PATCH("/api/tasks/" + patched, "application/json", """
+                {"schedule": "%s"}
+                """.formatted(to));
+        var reply = new TaskTool().execute("""
+                {"action":"updateTask","name":"through-the-tool","schedule":"%s"}""".formatted(to), agentRow(agent));
+
+        assertIsOk(resp);
+        assertEquals("Task 'through-the-tool' updated.", reply);
+        var answered = JsonParser.parseString(getContent(resp)).getAsJsonObject();
+        assertEquals(List.of(type.name(), after.name()),
+                List.of(answered.get("type").getAsString(), answered.get("status").getAsString()));
+        assertEquals(List.of(type, after), List.of(stored(patched).type, stored(patched).status));
+        assertEquals(List.of(type, after), List.of(stored(updated).type, stored(updated).status));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Task.Status.class, names = {"PENDING", "ACTIVE"}, mode = EnumSource.Mode.EXCLUDE)
+    void aNewScheduleTypeLeavesTheStatusOfATaskThatIsNotWaiting(Task.Status status) {
+        var stub = new TaskToolTest.RecordingSchedulerStub();
+        var taskId = seedTask(seedAgent(), "not-waiting", "2h");
+        setStatus(taskId, status);
+        TaskSchedulingServiceTestHooks.setSchedulerClient(stub.proxy());
+        try {
+            var resp = PATCH("/api/tasks/" + taskId, "application/json", """
+                    {"schedule": "@daily"}
+                    """);
+
+            assertIsOk(resp);
+            assertEquals(status.name(),
+                    JsonParser.parseString(getContent(resp)).getAsJsonObject().get("status").getAsString());
+            assertEquals(List.of(Task.Type.CRON, status), List.of(stored(taskId).type, stored(taskId).status));
+            assertEquals(List.of(taskId.toString()), stub.cancels.stream().map(TaskInstanceId::getId).toList());
+            // A running or lost task still holds its row, so this arm finds it there; an ended one is not armed again.
+            var ended = status != Task.Status.RUNNING && status != Task.Status.LOST;
+            assertEquals(ended ? List.of() : List.of(taskId.toString()),
+                    stub.schedules.stream().map(call -> call.instance().getId()).toList());
+        } finally {
+            TaskSchedulingServiceTestHooks.reset();
+        }
+    }
+
+    private static Task stored(Long taskId) {
+        return Tx.run(() -> Task.<Task>findById(taskId));
+    }
+
+    private static Agent agentRow(Long agentId) {
+        return Tx.run(() -> Agent.<Agent>findById(agentId));
+    }
+
+    private static void setStatus(Long taskId, Task.Status status) {
+        Tx.run(() -> {
+            Task task = Task.findById(taskId);
+            task.status = status;
+            task.save();
+        });
+    }
+
+    // --- enabledToolNames, whichever door stores it (JF-50) ---
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "null", value = {
+            "[\"web_search\",\"exec\"] | [\"web_search\",\"exec\"]",
+            "[\"web_search\"] | [\"web_search\"]",
+            "[] | null",
+            "null | null"})
+    void taskManagerStoresAToolListAsTheApiDoes(String sent, String expected) {
+        var agentId = seedAgent();
+        var agent = agentRow(agentId);
+        var list = Objects.requireNonNullElse(sent, "null");
+        var posted = POST("/api/tasks", "application/json", """
+                {"agentId": %d, "name": "posted", "schedule": "2h", "enabledToolNames": %s}
+                """.formatted(agentId, list));
+        assertIsOk(posted);
+        var patched = seedTask(agentId, "patched", "2h");
+        assertIsOk(PATCH("/api/tasks/" + patched, "application/json", """
+                {"enabledToolNames": %s}
+                """.formatted(list)));
+        var createdName = "created";
+        new TaskTool().execute("""
+                {"action":"createTask","name":"%s","schedule":"2h","enabledToolNames":%s}"""
+                .formatted(createdName, list), agent);
+        var updated = seedTask(agentId, "updated", "2h");
+        assertEquals("Task 'updated' updated.", new TaskTool().execute("""
+                {"action":"updateTask","name":"updated","enabledToolNames":%s}""".formatted(list), agent));
+
+        assertEquals(Arrays.asList(expected, expected, expected, expected),
+                Arrays.asList(stored(Long.valueOf(extractId(getContent(posted)))).enabledToolNames,
+                        stored(patched).enabledToolNames, storedByName(createdName).enabledToolNames,
+                        stored(updated).enabledToolNames));
+    }
+
+    private static Task storedByName(String name) {
+        return Tx.run(() -> Task.find("name = ?1", name).<Task>first());
     }
 
     @Test

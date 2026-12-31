@@ -4,14 +4,12 @@ import models.Task;
 import org.jspecify.annotations.Nullable;
 import services.ScheduleShorthandParser;
 import services.TimezoneResolver;
-import utils.AppClock;
 
 /**
  * JCLAW-726: {@link TaskTool}'s schedule parsing — turning the LLM's
  * {@code schedule} shorthand + optional {@code timezone} into a
- * {@link ScheduleShorthandParser.ScheduleSpec}, copying that spec onto a
- * {@link Task}, and formatting a scheduled fire instant for the agent-facing
- * response. Pure functions over their arguments; no JSON / arg-accessor
+ * {@link ScheduleShorthandParser.ScheduleSpec}, and formatting a scheduled
+ * fire instant for the agent-facing response. Pure functions over their arguments; no JSON / arg-accessor
  * coupling (the caller extracts the raw strings).
  */
 final class TaskScheduleSupport {
@@ -29,36 +27,6 @@ final class TaskScheduleSupport {
     static ScheduleShorthandParser.ScheduleSpec parse(String scheduleShorthand, @Nullable String timezone) {
         var zone = TimezoneResolver.resolve(timezone);
         return ScheduleShorthandParser.parse(scheduleShorthand, zone);
-    }
-
-    /**
-     * JCLAW-261: validate a zone the model passed. Returns the trimmed value when
-     * {@link TimezoneResolver#rejectionFor} lets it through, null when absent or blank. Throws
-     * {@link IllegalArgumentException} with that refusal, which tells the model to use an IANA name, so the
-     * caller can surface it as the tool's error.
-     */
-    static @Nullable String parseTimezone(@Nullable String raw) {
-        if (raw == null || raw.isBlank()) return null;
-        var trimmed = raw.trim();
-        var rejection = TimezoneResolver.rejectionFor(trimmed);
-        if (rejection != null) throw new IllegalArgumentException(rejection);
-        return trimmed;
-    }
-
-    /** Copy a parsed ScheduleSpec onto a Task (5 derived fields + nextRunAt). */
-    static void applyScheduleSpec(Task task, ScheduleShorthandParser.ScheduleSpec spec) {
-        task.type = spec.type();
-        // Re-derive status from the (possibly new) type, but ONLY when the
-        // task is still alive — terminal states (COMPLETED, FAILED, CANCELLED,
-        // LOST) must not get resurrected to PENDING/ACTIVE by a schedule edit.
-        if (task.status == Task.Status.PENDING || task.status == Task.Status.ACTIVE) {
-            task.status = Task.initialStatusFor(spec.type());
-        }
-        task.scheduledAt = spec.scheduledAt();
-        task.cronExpression = spec.cronExpression();
-        task.intervalSeconds = spec.intervalSeconds();
-        task.scheduleDisplay = spec.scheduleDisplay();
-        task.nextRunAt = spec.scheduledAt() != null ? spec.scheduledAt() : AppClock.now();
     }
 
     /**

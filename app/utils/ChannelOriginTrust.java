@@ -76,4 +76,13 @@ public final class ChannelOriginTrust {
     public static boolean isOperatorOrigin(@Nullable String origin) {
         return classify(origin) == Trust.OPERATOR;
     }
+
+    /**
+     * The origin a task keeps once a turn of {@code patchOrigin} has changed it (JCLAW-1021). The change can rewrite the
+     * prompt a fire runs, its tools and its model, so a weaker turn than the operator's makes the task's origin its own.
+     * Trust never rises, and only the operator's origin is permissive, so that is the one fall worth recording.
+     */
+    public static @Nullable String loweredOrigin(@Nullable String stored, @Nullable String patchOrigin) {
+        return isOperatorOrigin(stored) && !isOperatorOrigin(patchOrigin) ? patchOrigin : stored;
+    }
 }

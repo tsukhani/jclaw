@@ -14,6 +14,8 @@ import okhttp3.ResponseBody;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.AgentService;
@@ -298,6 +300,16 @@ class TaskFireOriginTrustTest extends FunctionalTest {
         assertTrue(result.startsWith("Task '"), "the patch must have applied; got: " + result);
         assertEquals("telegram", originChannelOf(taskId),
                 "whoever can rewrite the prompt owns the fire — the row must not stay web");
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "none", value = {
+            "web, telegram, telegram", "voice, slack, slack", "web, none, none", "web, app, app",
+            "web, web, web", "web, voice, web", "voice, web, voice",
+            "telegram, web, telegram", "telegram, slack, telegram", "telegram, none, telegram",
+            "none, web, none", "none, telegram, none"})
+    void aPatchLowersOnlyTheOperatorsOriginAndOnlyToAWeakerTurns(String stored, String patchOrigin, String kept) {
+        assertEquals(kept, ChannelOriginTrust.loweredOrigin(stored, patchOrigin));
     }
 
     @Test
