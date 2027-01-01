@@ -2415,9 +2415,9 @@ class SideQuestionTest extends UnitTest {
             return "1700000000.000200";
         }
 
-        @Override public boolean appendStream(String channelId, String ts, String markdownDelta) {
+        @Override public @Nullable String appendStream(String channelId, String ts, String markdownDelta) {
             calls.add("append " + markdownDelta);
-            return true;
+            return null;
         }
 
         @Override public boolean stopStream(String channelId, String ts) {

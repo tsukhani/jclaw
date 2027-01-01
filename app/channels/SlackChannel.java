@@ -261,12 +261,16 @@ public class SlackChannel implements Channel {
      * Slack mrkdwn so it renders formatted.
      */
     public static boolean sendMessage(String channelId, String text, @Nullable String threadTs, String botToken) {
+        return sendMrkdwn(channelId, SlackMarkdownFormatter.format(text), threadTs, botToken);
+    }
+
+    /** {@link #sendMessage} for text that is Slack mrkdwn already; made once more when Slack asks to wait. */
+    public static boolean sendMrkdwn(String channelId, String mrkdwn, @Nullable String threadTs, String botToken) {
         if (botToken == null || botToken.isBlank()) {
             EventLogger.error(CHANNEL, null, CHANNEL_NAME, "Slack send: no bot token");
             return false;
         }
-        return trySend(botToken, channelId,
-                SlackMarkdownFormatter.format(text), threadTs) == SendResult.OK;
+        return post(botToken, channelId, mrkdwn, threadTs).ok();
     }
 
     @Override
@@ -385,27 +389,27 @@ public class SlackChannel implements Channel {
         }
         String channelId = res.channelId();
         String body = SlackMarkdownFormatter.format(text);
-        var a = postOnce(botToken, channelId, body, null);
-        if (a.ok()) return DeliveryOutcome.delivered(channelId, a.ts());
-        // One retry only on a rate-limit hint, scheduled off the VT carrier (JDK-8373224
-        // safe). channel_not_found / not_in_channel are not transient, so don't retry them.
-        if (a.retryAfterMs() > 0) {
-            long delayMs = Math.min(a.retryAfterMs(), 60_000L);
-            try {
-                // Untimed: a timed park is JDK-8373224, and a timeout here reported a slow retry that went on to succeed as a failure; the send's own HTTP timeouts bound the wait.
-                var retried = RetryScheduler.schedule(
-                                () -> postOnce(botToken, channelId, body, null), delayMs)
-                        .get();
-                return retried.ok() ? DeliveryOutcome.delivered(channelId, retried.ts())
-                        : DeliveryOutcome.failed(retried.error());
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-                return DeliveryOutcome.failed("interrupted");
-            } catch (ExecutionException _) {
-                return DeliveryOutcome.failed(a.error());
-            }
+        var sent = post(botToken, channelId, body, null);
+        return sent.ok() ? DeliveryOutcome.delivered(channelId, sent.ts()) : DeliveryOutcome.failed(sent.error());
+    }
+
+    /**
+     * {@link #postOnce}, made once more when Slack names a wait, off the VT carrier (JDK-8373224 safe).
+     * channel_not_found / not_in_channel are not transient, so those are not made again.
+     */
+    private static PostAttempt post(String botToken, String channelId, String body, @Nullable String threadTs) {
+        var a = postOnce(botToken, channelId, body, threadTs);
+        if (a.ok() || a.retryAfterMs() <= 0) return a;
+        try {
+            // Untimed: a timed park is JDK-8373224, and a timeout here reported a slow retry that went on to succeed as a failure; the send's own HTTP timeouts bound the wait.
+            return RetryScheduler.schedule(() -> postOnce(botToken, channelId, body, threadTs),
+                    Math.min(a.retryAfterMs(), 60_000L)).get();
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            return new PostAttempt(false, "interrupted", 0L);
+        } catch (ExecutionException _) {
+            return a;
         }
-        return DeliveryOutcome.failed(a.error());
     }
 
     /**
@@ -433,15 +437,16 @@ public class SlackChannel implements Channel {
         }
     }
 
-    /** JCLAW-341/441: append a markdown delta to a live stream. Returns false on error. */
-    public static boolean appendStream(String channelId, String ts, String markdownDelta, String botToken) {
-        if (botToken == null || botToken.isBlank()) return false;
+    /** JCLAW-341/441: append a markdown delta to a live stream. Returns null once Slack took it, else Slack's error
+     *  code, or why the call failed; the caller logs it, as a stream makes the call again and again. */
+    public static @Nullable String appendStream(String channelId, String ts, String markdownDelta, String botToken) {
+        if (botToken == null || botToken.isBlank()) return "missing_bot_token";
         try {
-            return methods(botToken)
-                    .chatAppendStream(r -> r.channel(channelId).ts(ts).markdownText(markdownDelta))
-                    .isOk();
-        } catch (SlackApiException | IOException _) {
-            return false;
+            var resp = methods(botToken)
+                    .chatAppendStream(r -> r.channel(channelId).ts(ts).markdownText(markdownDelta));
+            return resp.isOk() ? null : String.valueOf(resp.getError());
+        } catch (SlackApiException | IOException e) {
+            return String.valueOf(e.getMessage());
         }
     }
 
@@ -510,10 +515,13 @@ public class SlackChannel implements Channel {
     public static boolean editMessage(String channelId, String ts, String text, String botToken) {
         if (botToken == null || botToken.isBlank()) return false;
         try {
-            return methods(botToken)
-                    .chatUpdate(r -> r.channel(channelId).ts(ts).text(text))
-                    .isOk();
-        } catch (SlackApiException | IOException _) {
+            var resp = methods(botToken).chatUpdate(r -> r.channel(channelId).ts(ts).text(text));
+            if (!resp.isOk()) {
+                EventLogger.warn(CHANNEL, null, CHANNEL_NAME, "editMessage not ok: %s".formatted(resp.getError()));
+            }
+            return resp.isOk();
+        } catch (SlackApiException | IOException e) {
+            EventLogger.warn(CHANNEL, null, CHANNEL_NAME, "editMessage failed: %s".formatted(e.getMessage()));
             return false;
         }
     }

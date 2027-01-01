@@ -63,7 +63,8 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         volatile RuntimeException postFailure;
         volatile RuntimeException editFailure;
         volatile RuntimeException statusFailure;
-        boolean appendResult = true;
+        /** What appendStream answers: null for a success, else Slack's error code. */
+        String appendRefusal;
         /** Runs inside appendStream before it returns or throws, as the time a slow call takes. */
         volatile Runnable whileAppending;
 
@@ -85,13 +86,13 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
             return startResult;
         }
 
-        @Override public boolean appendStream(String channelId, String ts, String markdownDelta) {
+        @Override public String appendStream(String channelId, String ts, String markdownDelta) {
             appended.add(markdownDelta);
             calls.add("appendStream " + markdownDelta);
             var slow = whileAppending;
             if (slow != null) slow.run();
             if (appendFailure != null) throw appendFailure;
-            return appendResult;
+            return appendRefusal;
         }
 
         @Override public boolean stopStream(String channelId, String ts) {
@@ -897,12 +898,12 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
             // An append that hangs until a timeout, then fails or throws.
             f.whileAppending = () -> clock.advance(10_000);
             if (throwsInstead) f.appendFailure = UNREADABLE;
-            else f.appendResult = false;
+            else f.appendRefusal = "ratelimited";
             clock.advance(500);
             threw.add(deliver(sink, "lo"));
             f.whileAppending = null;
             f.appendFailure = null;
-            f.appendResult = true;
+            f.appendRefusal = null;
             clock.advance(499);
             threw.add(deliver(sink, " wor"));
             clock.advance(1);
@@ -985,7 +986,7 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
             "Slack draft postMessage or editMessage failed: java.lang.IllegalStateException: unreadable response";
 
     @Test
-    void aStreamAppendThatThrowsAtTheSealStillStopsTheStreamClearsTheStatusAndUploadsTheLinkedFile() {
+    void aStreamAppendThatThrowsAtTheSealStillStopsTheStreamPostsItsTextClearsTheStatusAndUploadsTheLinkedFile() {
         var agent = AgentService.create("slack-seal-append-agent", "openrouter", "gpt-4.1");
         AgentService.writeWorkspaceFile(agent.name, "annealing.md", "# Annealing");
         var f = new FakeSlacker();
@@ -997,14 +998,15 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
 
         var warnings = EventLogger.captureForTest(() -> at(100, () -> sink.seal("Saved as [annealing.md](annealing.md).")));
 
-        assertEquals(List.of("startStream Hel", "appendStream lo", "stopStream 1700000000.0001"), f.calls);
+        assertEquals(List.of("startStream Hel", "appendStream lo", "stopStream 1700000000.0001",
+                "postFallback lo in 1700.0"), f.calls);
         assertEquals(List.of("is typing...", ""), f.statuses);
         assertEquals(List.of("annealing.md"), f.uploaded);
         assertEquals(List.of(failed("appendStream")), warnings(warnings));
     }
 
     @Test
-    void aDraftSealEditThatThrowsStillUploadsTheLinkedFileAndClearsTheStatus() {
+    void aDraftSealEditThatThrowsPostsTheReplyInPlaceOfTheDraftUploadsTheLinkedFileAndClearsTheStatus() {
         var agent = AgentService.create("slack-seal-edit-agent", "openrouter", "gpt-4.1");
         AgentService.writeWorkspaceFile(agent.name, "annealing.md", "# Annealing");
         var f = new FakeSlacker();
@@ -1017,14 +1019,16 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
 
         var warnings = EventLogger.captureForTest(() -> sink.seal(reply));
 
-        assertEquals(List.of("postMessage Hel", "editMessage " + SlackMarkdownFormatter.format(reply)), f.calls);
+        var formatted = SlackMarkdownFormatter.format(reply);
+        assertEquals(List.of("postMessage Hel", "editMessage " + formatted, "postFallback " + formatted + " in 1700.0",
+                "deleteMessage 1700000099.0001"), f.calls);
         assertEquals(List.of("is typing...", ""), f.statuses);
         assertEquals(List.of("annealing.md"), f.uploaded);
         assertEquals(List.of(failed("editMessage")), warnings(warnings));
     }
 
     @Test
-    void aStreamAppendThatThrowsInTheErrorNoticeStillStopsTheStreamAndClearsTheStatus() {
+    void aStreamAppendThatThrowsInTheErrorNoticeStillStopsTheStreamPostsTheNoticeAndClearsTheStatus() {
         var notice = errorNotice();
         var f = new FakeSlacker();
         var sink = new SlackStreamingSink("C1", "1700.0", "U1", f, 0L);
@@ -1034,7 +1038,9 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
 
         var warnings = EventLogger.captureForTest(() -> sink.errorFallback(new RuntimeException("boom")));
 
-        assertEquals(List.of("startStream Hel", "appendStream \n\n" + notice, "stopStream 1700000000.0001"), f.calls);
+        // The stream renders Markdown, a post mrkdwn.
+        assertEquals(List.of("startStream Hel", "appendStream \n\n" + notice.replace("*", "**"),
+                "stopStream 1700000000.0001", "postFallback " + notice + " in 1700.0"), f.calls);
         assertEquals(List.of("is typing...", ""), f.statuses);
         assertEquals(List.of("Streaming error: boom", failed("appendStream")), warnings(warnings));
     }

@@ -93,8 +93,8 @@ class SlackChannelTest extends UnitTest {
     void streamingAndEditHelpersRejectMissingBotToken() {
         assertNull(SlackChannel.startStream("C1", "1700.1", "U1", "T1", "hi", null));
         assertNull(SlackChannel.startStream("C1", "1700.1", "U1", "T1", "hi", " "));
-        assertFalse(SlackChannel.appendStream("C1", "1700.1", "delta", null));
-        assertFalse(SlackChannel.appendStream("C1", "1700.1", "delta", ""));
+        assertEquals("missing_bot_token", SlackChannel.appendStream("C1", "1700.1", "delta", null));
+        assertEquals("missing_bot_token", SlackChannel.appendStream("C1", "1700.1", "delta", ""));
         assertFalse(SlackChannel.stopStream("C1", "1700.1", null));
         assertFalse(SlackChannel.stopStream("C1", "1700.1", " "));
         assertNull(SlackChannel.postText("C1", "text", null, null));

@@ -6,6 +6,7 @@ import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -13,6 +14,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Slack's Web API on 127.0.0.1, where {@link SlackChannel#installForTest} points every call made with a token it
@@ -27,7 +29,8 @@ public final class SlackWebApiStandIn implements AutoCloseable {
     private final List<String> tokens = new CopyOnWriteArrayList<>();
     private final List<String> methods = new CopyOnWriteArrayList<>();
     private final List<String> texts = new CopyOnWriteArrayList<>();
-    private final Map<String, String> answers = new ConcurrentHashMap<>();
+    private final Map<String, Function<Map<String, String>, String>> answers = new ConcurrentHashMap<>();
+    private final Map<String, Integer> waits = new ConcurrentHashMap<>();
     private volatile Consumer<String> beforeAnswer = _ -> { };
 
     public SlackWebApiStandIn() {
@@ -42,17 +45,22 @@ public final class SlackWebApiStandIn implements AutoCloseable {
                 var path = exchange.getRequestURI().getPath();
                 var method = path.substring(path.lastIndexOf('/') + 1);
                 methods.add(method);
-                var form = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                for (var field : form.split("&")) {
-                    if (field.startsWith("text=") || field.startsWith("markdown_text=")) {
-                        texts.add(URLDecoder.decode(field.substring(field.indexOf('=') + 1), StandardCharsets.UTF_8));
-                    }
+                var form = new HashMap<String, String>();
+                for (var field : new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8).split("&")) {
+                    int eq = field.indexOf('=');
+                    if (eq < 0) continue;
+                    var value = URLDecoder.decode(field.substring(eq + 1), StandardCharsets.UTF_8);
+                    form.put(field.substring(0, eq), value);
+                    if (field.startsWith("text=") || field.startsWith("markdown_text=")) texts.add(value);
                 }
                 beforeAnswer.accept(method);
-                var body = answers.getOrDefault(method, "{\"ok\":true,\"ts\":\"1700.000300\"}")
-                        .getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
-                exchange.sendResponseHeaders(200, body.length);
+                var seconds = waits.remove(method);
+                if (seconds != null) exchange.getResponseHeaders().set("Retry-After", seconds.toString());
+                var body = (seconds != null ? "{\"ok\":false,\"error\":\"ratelimited\"}"
+                        : answers.getOrDefault(method, _ -> "{\"ok\":true,\"ts\":\"1700.000300\"}").apply(form))
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(seconds != null ? 429 : 200, body.length);
                 exchange.getResponseBody().write(body);
             } finally {
                 exchange.close();
@@ -70,7 +78,18 @@ public final class SlackWebApiStandIn implements AutoCloseable {
 
     /** Answers each call of {@code method}, as {@code files.getUploadURLExternal}, with {@code json}; returns this. */
     public SlackWebApiStandIn answering(String method, String json) {
-        answers.put(method, json);
+        return answering(method, _ -> json);
+    }
+
+    /** Answers each call of {@code method} with the JSON {@code answer} makes of its form fields; returns this. */
+    public SlackWebApiStandIn answering(String method, Function<Map<String, String>, String> answer) {
+        answers.put(method, answer);
+        return this;
+    }
+
+    /** Refuses the next call of {@code method} as Slack does one over its rate, asking for {@code seconds}; returns this. */
+    public SlackWebApiStandIn rateLimitingNext(String method, int seconds) {
+        waits.put(method, seconds);
         return this;
     }
 

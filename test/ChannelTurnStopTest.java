@@ -4047,9 +4047,9 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                     calls.add(who + " start " + init);
                     return "ts-" + who;
                 }
-                @Override public boolean appendStream(String c, String ts, String delta) {
+                @Override public @Nullable String appendStream(String c, String ts, String delta) {
                     calls.add(who + " append " + delta);
-                    return true;
+                    return null;
                 }
                 @Override public boolean stopStream(String c, String ts) {
                     calls.add(who + " end stream");

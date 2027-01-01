@@ -711,8 +711,8 @@ class ChannelReplyOrderTest extends UnitTest {
             return null;
         }
 
-        @Override public boolean appendStream(String channelId, String ts, String markdownDelta) {
-            return true;
+        @Override public @Nullable String appendStream(String channelId, String ts, String markdownDelta) {
+            return null;
         }
 
         @Override public boolean stopStream(String channelId, String ts) {

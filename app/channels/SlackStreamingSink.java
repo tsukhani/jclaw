@@ -13,8 +13,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
 /**
@@ -33,7 +35,10 @@ import java.util.stream.Stream;
  * throttle, then does one final edit with the mrkdwn-formatted reply at completion.
  * This streams progressively off-thread at the cost of the {@code (edited)} tag.
  * Only when no token ever arrives (or the draft post fails) does it post once via
- * {@link SlackChannel#sendMessage}.
+ * {@link SlackChannel#sendMrkdwn}.
+ *
+ * <p>A reply longer than one Slack message holds goes on in further messages (JF-1825), which {@link SlackReplyParts}
+ * breaks: on the native path as the text comes, off-thread at the seal.
  *
  * <p>One lock serializes every call (JF-197b). {@link agents.AgentRunner#runStreaming}
  * drives update/seal/error in sequence, but a stop comes from the turn's thread
@@ -52,6 +57,15 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
     /** Stop live draft edits past this length; the final seal edit still delivers
      *  the full text (avoids spamming huge chat.update calls). */
     private static final int DRAFT_PREVIEW_MAX = 3500;
+    /** Below the 12,000 characters chat.startStream's reference gives a stream in all, in case Slack counts another way. */
+    private static final int STREAM_MAX = 11_500;
+    /** Past this a stream ends at the next blank line, so a reply breaks between paragraphs where it has any. */
+    private static final int STREAM_ENOUGH = 10_000;
+    /** chat.update refuses a longer {@code text}, by its reference. */
+    private static final int MESSAGE_MAX = 4000;
+    /** What chat.appendStream answers for a message that is full, and for one Slack closed after its 10 minutes. */
+    private static final Set<String> STREAM_OVER = Set.of("msg_too_long", "message_not_in_streaming_state");
+    private static final String STOPPED_IN_SLACK = "stopped_by_user";
     private static final String STATUS_TYPING = "is typing...";
     /** What a stop the person's own {@code /stop} answered leaves in a draft that showed only tool progress. */
     private static final String STOPPED_TEXT = "Stopped.";
@@ -73,13 +87,13 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
         /** Start a native stream carrying the first content; return its ts, or null. */
         @Nullable String startStream(String channelId, @Nullable String threadTs,
                                      @Nullable String recipientUserId, String initialMarkdown);
-        /** Append a markdown delta to the stream; return true on success. */
-        boolean appendStream(String channelId, String ts, String markdownDelta);
+        /** Append a markdown delta to the stream; return null on success, else Slack's error code or the failure. */
+        @Nullable String appendStream(String channelId, String ts, String markdownDelta);
         /** Finalize the stream; return true on success. */
         boolean stopStream(String channelId, String ts);
         /** Set (or clear, with "") the assistant-thread "is typing…" status line. */
         void setStatus(String channelId, @Nullable String threadTs, String status);
-        /** Off-thread fallback: post the reply once (text is mrkdwn-formatted by the sender). */
+        /** Post a message of its own ({@code text} is mrkdwn); return true on success. */
         boolean postFallback(String channelId, String text, @Nullable String threadTs);
         /** JCLAW-346: post the draft-preview placeholder; return its ts, or null. */
         @Nullable String postMessage(String channelId, String text, @Nullable String threadTs);
@@ -101,13 +115,15 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
                                                           @Nullable String u, String init) {
                 return SlackChannel.startStream(c, th, u, teamId, init, botToken);
             }
-            @Override public boolean appendStream(String c, String ts, String d) { return SlackChannel.appendStream(c, ts, d, botToken); }
+            @Override public @Nullable String appendStream(String c, String ts, String d) {
+                return SlackChannel.appendStream(c, ts, d, botToken);
+            }
             @Override public boolean stopStream(String c, String ts) { return SlackChannel.stopStream(c, ts, botToken); }
             @Override public void setStatus(String c, @Nullable String th, String s) {
                 SlackChannel.setAssistantStatus(c, th, s, botToken);
             }
             @Override public boolean postFallback(String c, String text, @Nullable String th) {
-                return SlackChannel.sendMessage(c, text, th, botToken);
+                return SlackChannel.sendMrkdwn(c, text, th, botToken);
             }
             @Override public @Nullable String postMessage(String c, String text, @Nullable String th) {
                 return SlackChannel.postText(c, text, th, botToken);
@@ -129,9 +145,13 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
     // JCLAW-345: the workspace the reply's file links resolve in. Null disables their upload at seal.
     private final @Nullable String agentName;
     private final StringBuilder pending = new StringBuilder();
-    private @Nullable String streamTs;  // native stream ts; null until first token (lazy start)
+    private @Nullable String streamTs;  // the open stream's ts; null until the next token starts one (lazy start)
+    private final StringBuilder streamText = new StringBuilder();  // what the open stream's message shows
+    private final List<String> streamMessages = new ArrayList<>(); // every stream message of this reply, oldest first
+    private @Nullable String loggedRefusal;  // the last append refusal logged, as a stream repeats one every throttle
+    private boolean stoppedInSlack;  // the reader stopped the stream in Slack, so the reply gets nothing more
     private boolean canStream;   // assistant thread + recipient present
-    private boolean startAttempted;
+    private boolean startAttempted;  // for the message to come: a start that failed is not made again
     private boolean nativeMode;
     private boolean statusSet;   // true while the "is typing…" status is showing
     private long lastFlushMs;
@@ -236,7 +256,8 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
                 return notice != null;
             }
             // A rate-limited edit leaves the draft as it was: the notice still goes in the thread.
-            return notice != null && slacker.postFallback(channelId, notice, threadTs);
+            return notice != null
+                    && slacker.postFallback(channelId, SlackMarkdownFormatter.format(notice), threadTs);
         } finally {
             lock.unlock();
         }
@@ -262,24 +283,17 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
     }
 
     private void updateNative() {
-        if (streamTs == null) {
-            if (startAttempted) return; // start failed earlier → fall back at seal
-            startAttempted = true;
-            streamTs = slacker.startStream(channelId, threadTs, recipientUserId, pending.toString());
-            nativeMode = streamTs != null;
-            if (nativeMode) pending.setLength(0);
-            lastFlushMs = AppClock.now().toEpochMilli();
-            return;
-        }
+        var starting = streamTs == null;
+        if (starting && startAttempted) return; // start failed earlier → fall back at seal
         long now = AppClock.now().toEpochMilli();
-        if (now - lastFlushMs >= throttleMs) {
+        if (starting || now - lastFlushMs >= throttleMs) {
             lastFlushMs = now;
             var appended = false;
             try {
                 appended = flush();
             } finally {
                 // From when it returned, so an append that hung until a timeout is not made again by the very next token.
-                if (!appended) lastFlushMs = AppClock.now().toEpochMilli();
+                if (starting || !appended) lastFlushMs = AppClock.now().toEpochMilli();
             }
         }
     }
@@ -337,32 +351,29 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
     }
 
     /** Completion: finalize the native stream, the draft preview (a last formatted
-     *  edit), or — when neither posted anything — post the full reply once. */
+     *  edit), or — when neither posted anything — post the full reply once. What the
+     *  stream or the draft's message could not take is posted after it. */
     @Override
     public void seal(String fullText) {
         lock.lock();
         try {
             if (turnStopped) return;
             finished = true;
-            var ts = streamTs;
             var draft = draftTs;
-            if (nativeMode && ts != null) {
-                attempt("appendStream", this::flush);
-                attempt("stopStream", () -> slacker.stopStream(channelId, ts));
+            if (nativeMode) {
+                sealStream();
             } else if (draft != null && fullText.isBlank()) {
                 // A turn that ran tools and wrote nothing, as one that yields to a subagent does: chat.update takes no
                 // empty text (JF-1401). A draft that shows reply text keeps it.
                 if (draftShowsOnlyToolProgress()) retireToolProgressDraft(null);
             } else if (draft != null) {
-                // Replace the raw live preview with clean mrkdwn-formatted text.
-                var formatted = SlackMarkdownFormatter.format(fullText);
-                attempt("editMessage", () -> slacker.editMessage(channelId, draft, formatted));
+                sealDraft(draft, messages(fullText));
             } else if (!fullText.isBlank()) {
                 // No native stream and no draft posted (no tokens / draft post failed):
                 // post the full formatted reply once. Not attempted: a reply that never went out ends the turn through
                 // its error path, which tells the reader. A blank one has nothing to post, as for a message that stopped
                 // its sender's earlier turn and runs next (JF-1403).
-                slacker.postFallback(channelId, fullText, threadTs);
+                post(messages(fullText));
             }
             // In line, not on a thread of their own (JF-263): a channel turn keeps its conversation only until seal
             // returns, and a waiting message's reply must not reach the thread ahead of these files.
@@ -373,6 +384,36 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
         } finally {
             lock.unlock();
         }
+    }
+
+    /** Sends what is pending and closes the stream; what Slack would not append is posted after it. */
+    private void sealStream() {
+        succeeds("appendStream", this::flush);
+        var fence = streamTs == null ? null : SlackReplyParts.openFence(streamText.toString());
+        stopStream();
+        var rest = SlackReplyParts.next(pending.toString(), pending.isEmpty() ? null : fence);
+        if (!rest.isBlank()) succeeds("postFallback", () -> post(messages(rest)));
+    }
+
+    /** Replaces the raw live preview with the reply's first message and posts the rest after it. */
+    private void sealDraft(String draft, List<String> messages) {
+        if (messages.isEmpty()) return;
+        var first = messages.getFirst();
+        if (!succeeds("editMessage", () -> slacker.editMessage(channelId, draft, first))) {
+            if (!succeeds("postFallback", () -> slacker.postFallback(channelId, first, threadTs))) return;
+            delete(draft); // the preview shows the reply's start at most, which now stands below it
+        }
+        succeeds("postFallback", () -> post(messages.subList(1, messages.size())));
+    }
+
+    /** {@code markdown} as the mrkdwn messages it takes, in order. */
+    private static List<String> messages(String markdown) {
+        return SlackReplyParts.split(SlackMarkdownFormatter.format(markdown), MESSAGE_MAX);
+    }
+
+    /** Posts each message in turn; false as soon as Slack refuses one, so none goes out past a gap. */
+    private boolean post(List<String> messages) {
+        return messages.stream().allMatch(text -> slacker.postFallback(channelId, text, threadTs));
     }
 
     /** Error: append a notice to the native stream, edit the draft in place, or
@@ -386,21 +427,21 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
             EventLogger.record("WARN", LOG_CATEGORY, null, LOG_SOURCE,
                     "Streaming error: %s".formatted(e != null ? e.getMessage() : "unknown"),
                     ChannelErrorTemplates.operatorDetail(e));
-            // Rich, then converted: ErrorRendering.RICH emits CommonMark (**bold**), and Slack's
-            // mrkdwn uses *single* asterisks — sending the former renders the asterisks literally.
-            // SlackMarkdownFormatter is the same converter seal() puts its content through.
-            String msg = "⚠️ " + SlackMarkdownFormatter.format(ChannelErrorTemplates.render(
-                    ChannelErrorTemplates.forChannelReader(), ErrorRendering.RICH,
-                    SlackOutboundPlanner.CAPTION_MAX));
-            var ts = streamTs;
+            // ErrorRendering.RICH emits CommonMark (**bold**), which a stream renders; a post or an edit takes
+            // mrkdwn, whose bold is *single* asterisks, so there it goes through the converter seal() uses.
+            var notice = "⚠️ " + ChannelErrorTemplates.render(ChannelErrorTemplates.forChannelReader(),
+                    ErrorRendering.RICH, SlackOutboundPlanner.CAPTION_MAX);
+            var msg = SlackMarkdownFormatter.format(notice);
             var draft = draftTs;
-            if (nativeMode && ts != null) {
-                attempt("appendStream", () -> slacker.appendStream(channelId, ts, "\n\n" + msg));
-                attempt("stopStream", () -> slacker.stopStream(channelId, ts));
+            if (nativeMode && streamTs != null) {
+                pending.setLength(0);
+                pending.append(SlackReplyParts.closed("", SlackReplyParts.openFence(streamText.toString())))
+                        .append("\n\n").append(notice);
+                sealStream();
             } else if (draft != null) {
-                attempt("editMessage", () -> slacker.editMessage(channelId, draft, msg));
+                succeeds("editMessage", () -> slacker.editMessage(channelId, draft, msg));
             } else {
-                attempt("postFallback", () -> slacker.postFallback(channelId, msg, threadTs));
+                succeeds("postFallback", () -> slacker.postFallback(channelId, msg, threadTs));
             }
             clearStatus();
         } finally {
@@ -410,8 +451,8 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
 
     /**
      * JF-1403: a newer message of the same person's stopped the turn. Ends it as a stop does and deletes its reply, the
-     * native stream's message once it is closed or the draft, since the newer message is answered in its place and no
-     * notice is owed. A reply whose delete fails is left as it stood.
+     * native stream's messages once the last is closed or the draft, since the newer message is answered in its place
+     * and no notice is owed. A message whose delete fails is left as it stood.
      */
     @Override
     public void retract() {
@@ -420,10 +461,9 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
             if (turnStopped || finished) return;
             turnStopped = true;
             clearStatus();
-            var stream = streamTs;
-            if (nativeMode && stream != null) {
-                attempt("stopStream", () -> slacker.stopStream(channelId, stream));
-                delete(stream);
+            if (nativeMode) {
+                stopStream();
+                streamMessages.forEach(this::delete);
             } else if (draftTs != null) {
                 delete(draftTs);
             }
@@ -537,18 +577,13 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
             lastDraftText = null;
             toolDraftText = null;
         } else if (fallback != null) {
-            attempt("editMessage", () -> slacker.editMessage(channelId, ts, fallback));
+            succeeds("editMessage", () -> slacker.editMessage(channelId, ts, fallback));
         }
     }
 
     /** Deletes the bot's message {@code ts} (chat.delete); false when Slack refused it or the call threw, logged. */
     private boolean delete(String ts) {
-        try {
-            return slacker.deleteMessage(channelId, ts);
-        } catch (RuntimeException e) {
-            EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE, "Slack deleteMessage failed: %s".formatted(e));
-            return false;
-        }
+        return succeeds("deleteMessage", () -> slacker.deleteMessage(channelId, ts));
     }
 
     /** Whether the draft, as last written, shows tool progress and no reply text, whatever tokens wait unflushed. */
@@ -606,19 +641,86 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
      * the turn's error path, which posts an error notice under the reply.
      */
     private void attempt(String call, Runnable slackCall) {
-        try {
+        succeeds(call, () -> {
             slackCall.run();
+            return true;
+        });
+    }
+
+    /** {@link #attempt} for a call that tells whether it worked; false for one that threw. */
+    private boolean succeeds(String call, BooleanSupplier slackCall) {
+        try {
+            return slackCall.getAsBoolean();
         } catch (RuntimeException e) {
             EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE, "Slack %s failed: %s".formatted(call, e));
+            return false;
         }
     }
 
-    /** Appends what is pending; false when the append failed and the text stays pending. */
+    /**
+     * Sends what is pending to the open stream, starting one when there is none and going on in a new message where the
+     * current one is full or Slack has closed it. False when a call failed; what it carried stays pending.
+     */
     private boolean flush() {
-        if (pending.isEmpty()) return true;
-        var ts = Objects.requireNonNull(streamTs, "flush() runs only after the stream started");
-        if (!slacker.appendStream(channelId, ts, pending.toString())) return false;
-        pending.setLength(0);
+        while (!pending.isEmpty()) {
+            if (stoppedInSlack) {
+                pending.setLength(0);
+                return true;
+            }
+            int n = SlackReplyParts.fits(streamText, pending, STREAM_ENOUGH, STREAM_MAX);
+            var text = pending.substring(0, n);
+            var fence = n < pending.length() ? SlackReplyParts.openFence(streamText + text) : null;
+            var out = SlackReplyParts.closed(text, fence);
+            // Only the blank lines ahead of a break: nothing the message needs.
+            var refusal = out.isBlank() && n < pending.length() ? null : sendToStream(out);
+            if (refusal == null) {
+                streamText.append(text);
+                pending.delete(0, n);
+                if (!pending.isEmpty()) endMessage(fence);
+            } else if (STREAM_OVER.contains(refusal)) {
+                endMessage(SlackReplyParts.openFence(streamText.toString()));
+            } else if (STOPPED_IN_SLACK.equals(refusal)) {
+                stoppedInSlack = true;
+            } else {
+                return false;
+            }
+        }
         return true;
+    }
+
+    /** Appends {@code text} to the open stream, or starts one with it; null once Slack took it, else why it did not. */
+    private @Nullable String sendToStream(String text) {
+        var ts = streamTs;
+        if (ts != null) {
+            var refusal = slacker.appendStream(channelId, ts, text);
+            if (refusal != null && !refusal.equals(loggedRefusal)) {
+                EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE, "appendStream not ok: %s".formatted(refusal));
+            }
+            loggedRefusal = refusal;
+            return refusal;
+        }
+        startAttempted = true;
+        ts = slacker.startStream(channelId, threadTs, recipientUserId, text);
+        if (ts == null) return "startStream failed";
+        streamTs = ts;
+        streamMessages.add(ts);
+        nativeMode = true;
+        return null;
+    }
+
+    /** Closes the message the reply filled; what is pending starts the next, inside the code block {@code fence} opened. */
+    private void endMessage(@Nullable String fence) {
+        stopStream();
+        streamTs = null;
+        streamText.setLength(0);
+        startAttempted = false;
+        var rest = SlackReplyParts.next(pending.toString(), fence);
+        pending.setLength(0);
+        pending.append(rest);
+    }
+
+    private void stopStream() {
+        var ts = streamTs;
+        if (ts != null) succeeds("stopStream", () -> slacker.stopStream(channelId, ts));
     }
 }
