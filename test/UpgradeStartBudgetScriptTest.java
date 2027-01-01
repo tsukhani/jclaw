@@ -29,7 +29,7 @@ class UpgradeStartBudgetScriptTest extends UnitTest {
     private static final int NEVER = Integer.MAX_VALUE;
 
     private static final List<String> START_FUNCTIONS = List.of("wait_for_backend_ready", "print_startup_error_block",
-            "upgrade_start_pending", "upgrade_start_answered", "upgrade_current_version");
+            "system_out_size", "system_out_since", "explain_database_damage", "upgrade_start_pending", "upgrade_start_answered", "upgrade_current_version");
     private static final List<String> UPGRADE_FUNCTIONS = List.of("do_upgrade", "upgrade_unavailable_reason",
             "is_developer_clone", "upgrade_install_kind", "upgrade_asset_name", "upgrade_current_version", "version_gt",
             "upgrade_status", "upgrade_remote_size", "upgrade_download", "extract_zip", "sha256_file", "upgrade_swap_in",
@@ -268,6 +268,18 @@ class UpgradeStartBudgetScriptTest extends UnitTest {
     }
 
     @Test
+    void aStartThatHangsOnADamagedDatabaseNamesTheRepair() throws Exception {
+        var healthy = start(NEVER);
+        assertFalse(healthy.out().contains("repair"), healthy.out());
+
+        write("logs/system.out", "Caused by: org.h2.mvstore.MVStoreException: File corrupted in chunk 570, expected page length 4..3072, got 0 [2.6.260/6]\n");
+        var hung = start(NEVER);
+        assertEquals(1, hung.exit(), hung.out());
+        assertEquals(List.of("       The database file is damaged. To get JClaw running again:", "         ./jclaw.sh repair"),
+                hung.out().lines().dropWhile(line -> !line.startsWith("Error: backend did not answer")).skip(1).limit(2).toList(), hung.out());
+    }
+
+    @Test
     void theStartThatFollowsARollbackOrAFinishedOrInterruptedUpgradeHasTwoMinutes() throws Exception {
         for (var phase : List.of("rolling-back", "done", "swapping")) {
             upgradeLeft(phase, "1.0.1");
@@ -401,7 +413,7 @@ class UpgradeStartBudgetScriptTest extends UnitTest {
     /** A script holding jclaw.sh's own {@code settings} and {@code functions}, then {@code body}. */
     private String script(List<String> settings, List<String> functions, String body) throws Exception {
         var jclaw = Files.readString(repo().resolve("jclaw.sh"));
-        return "#!/bin/bash\nset -euo pipefail\nSCRIPT_DIR='" + home + "'\nREAL_DIR='" + home + "'\n"
+        return "#!/bin/bash\nset -euo pipefail\nSCRIPT_DIR='" + home + "'\nREAL_DIR='" + home + "'\nINVOKE=./jclaw.sh\n"
                 + settings.stream().map(name -> find(jclaw, "(?m)^" + Pattern.quote(name) + "=.*\\n", name)).collect(Collectors.joining())
                 + functions.stream().map(name -> find(jclaw, "(?ms)^" + Pattern.quote(name) + "\\(\\) \\{\\n.*?^\\}\\n", name))
                         .collect(Collectors.joining())

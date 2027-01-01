@@ -49,7 +49,7 @@ class RestartProgressScriptTest extends UnitTest {
             "jre_javas_in", "jre_parent", "jre_beside_note", "use_bundled_jre", "jre_status", "apply_staged_jre",
             "upgrade_install_kind", "aot_cache_file", "aot_store_dir", "aot_java_version", "aot_jdk_has_fix",
             "aot_spare_port", "aot_status", "aot_fingerprint", "aot_prepare", "system_out_size",
-            "print_startup_error_block", "upgrade_start_pending", "upgrade_start_answered", "wait_for_backend_ready",
+            "system_out_since", "explain_database_damage", "print_startup_error_block", "upgrade_start_pending", "upgrade_start_answered", "wait_for_backend_ready",
             "restart_status", "restart_phase_end", "restart_phase", "restart_skip", "restart_begin", "restart_finish", "restart_on_exit", "funnel_reset_kept",
             "narrator_running", "narrator_bound", "restart_shell_pid", "narrator_start", "narrator_stop", "narrator_is",
             "narrator_reap_stale", "restart_narrate", "do_restart_prod", "do_stop_prod", "do_start_prod",
@@ -145,6 +145,7 @@ class RestartProgressScriptTest extends UnitTest {
                     if (exec 3<>"/dev/tcp/127.0.0.1/$STUB_PORT") 2>/dev/null; then echo "port held at start" >> "$STUB_CALLS"
                     else echo "port free at start" >> "$STUB_CALLS"; fi
                     [ -n "${STUB_START_FAIL:-}" ] && exit 1
+                    [ -n "${STUB_START_LOGS:-}" ] && printf '%s\\n' "$STUB_START_LOGS" >> logs/system.out
                     echo $$ > server.pid ;;
             esac
             """;
@@ -655,6 +656,28 @@ class RestartProgressScriptTest extends UnitTest {
         assertEquals("JClaw exited while it was starting", status().get("reason").getAsString());
         awaitBound(home.resolve("logs/restart-narrator.pid"));
         assertEquals("JClaw exited while it was starting", get(RestartNarrator.PROGRESS_PATH).get("failure").getAsString());
+    }
+
+    /** The Upgrade panel and the progress page have no log to show, so the reason itself names the repair. */
+    @Test
+    void aRestartOntoADamagedDatabaseServesTheRepairAsItsReason() throws Exception {
+        distInstall();
+        var run = restart(Map.of("JCLAW_AOT", "off", "STUB_START_LOGS",
+                "Caused by: org.h2.mvstore.MVStoreException: File corrupted in chunk 570, expected page length 4..3072, got 0 [2.6.260/6]"), true);
+
+        assertNotEquals(0, run.exit(), run.out());
+        assertEquals("the database is damaged; run ./jclaw.sh repair in a terminal", status().get("reason").getAsString());
+    }
+
+    @Test
+    void aRestartOntoADatabaseThatCannotBeOpenedServesTheBackupFirst() throws Exception {
+        distInstall();
+        var run = restart(Map.of("JCLAW_AOT", "off", "STUB_START_LOGS",
+                "File corrupted while reading record: \"retry:./data/jclaw.mv.db\". Possible solution: use the recovery tool [90030-260]"), true);
+
+        assertNotEquals(0, run.exit(), run.out());
+        assertEquals("the database is damaged and cannot be opened; in a terminal, put back a backup with ./jclaw.sh restore, or run ./jclaw.sh repair",
+                status().get("reason").getAsString());
     }
 
     @Test

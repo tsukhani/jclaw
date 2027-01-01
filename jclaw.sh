@@ -3478,19 +3478,25 @@ system_out_size() {
     wc -c 2>/dev/null < "$SCRIPT_DIR/logs/system.out" | tr -d ' ' || true
 }
 
-# After a production start. A refused cache costs only time, but it would be refused at every start:
-# drop it, so the next start trains a new one. The JVM reports a refusal at the error level. $1 is
-# system.out's size before this start: Play appends to the file at every start, so reading all of it
-# let one old refusal drop every later start's freshly trained cache (JF-194).
-aot_check_used() {
-    local cache store out="$SCRIPT_DIR/logs/system.out" from="${1:-0}" size fresh
-    cache=$(aot_cache_file)
-    store=$(aot_store_dir)
-    [[ -f "$cache" ]] || return 0
+# What one start wrote to logs/system.out; $1 is the file's size before it. Play appends to the file at every
+# start, so reading all of it let one old refusal drop every later start's freshly trained cache (JF-194).
+system_out_since() {
+    local from="${1:-0}" size
     size=$(system_out_size)
     # Shorter than the mark means rotated or truncated, so all of it is this start's.
     (( ${size:-0} >= from )) || from=0
-    fresh=$(tail -c +"$((from + 1))" "$out" 2>/dev/null || true)
+    tail -c +"$((from + 1))" "$SCRIPT_DIR/logs/system.out" 2>/dev/null || true
+}
+
+# After a production start. A refused cache costs only time, but it would be refused at every start:
+# drop it, so the next start trains a new one. The JVM reports a refusal at the error level. $1 is
+# system.out's size before this start.
+aot_check_used() {
+    local cache store fresh
+    cache=$(aot_cache_file)
+    store=$(aot_store_dir)
+    [[ -f "$cache" ]] || return 0
+    fresh=$(system_out_since "${1:-0}")
     if grep -q -E '\[error *\]\[aot' <<<"$fresh"; then
         rm -f "$cache" "$store/app.aot" "$store/app.aot.fingerprint"
         aot_status "refused by the JVM (logs/system.out); the next start trains a new one"
@@ -4732,6 +4738,7 @@ do_start_dev() {
     while true; do
         if ! kill -0 "$play_pid" 2>/dev/null; then
             echo "Error: Play backend exited during startup (pid $play_pid no longer alive)."
+            explain_database_damage "$(cat "$SCRIPT_DIR/logs/backend-dev.out" 2>/dev/null || true)" || true
             echo "       Last lines of logs/backend-dev.out:"
             tail -20 "$SCRIPT_DIR/logs/backend-dev.out" 2>/dev/null | sed 's/^/         /'
             rm -f "$SCRIPT_DIR/server.pid"
@@ -4744,6 +4751,7 @@ do_start_dev() {
         waited=$((waited + 1))
         if [[ $waited -ge 60 ]]; then
             echo "Error: Backend did not start within 60 seconds."
+            explain_database_damage "$(cat "$SCRIPT_DIR/logs/backend-dev.out" 2>/dev/null || true)" || true
             echo "       Check logs/backend-dev.out for details."
             kill_tree "$play_pid"
             rm -f "$SCRIPT_DIR/server.pid"
@@ -5889,8 +5897,38 @@ do_diagnostics() {
     node "$SCRIPT_DIR/bin/diagnostics.mjs" ${DIAGNOSTICS_ARGS[@]+"${DIAGNOSTICS_ARGS[@]}"}
 }
 
+# Names the way back when $1, a failed start's log, says H2 could not read the database file, and fails when it
+# does not. A file H2 cannot open at all gets the backup first: with one page at a time zeroed in a made-up
+# database, a repair got nothing back from 8 of 11 such files, against 3 of 252 with a page damaged further in.
+explain_database_damage() {
+    if grep -q 'File corrupted while reading record' <<<"$1"; then
+        RESTART_FAIL_REASON="the database is damaged and cannot be opened; in a terminal, put back a backup with ${INVOKE} restore, or run ${INVOKE} repair"
+        cat >&2 <<EOF
+       The database file is damaged, and JClaw cannot open it at all.
+       If you have a backup, put it back. Everything newer than the backup is lost:
+         ${INVOKE} backup --list
+         ${INVOKE} restore <backup id>
+         ${INVOKE} start
+       Without one, run '${INVOKE} repair' before the start. With this damage a repair often gets nothing back,
+       and JClaw then starts empty. It keeps the damaged file in data/ for another attempt.
+EOF
+    elif grep -q 'File corrupted in chunk' <<<"$1"; then
+        RESTART_FAIL_REASON="the database is damaged; run ${INVOKE} repair in a terminal"
+        cat >&2 <<EOF
+       The database file is damaged. To get JClaw running again:
+         ${INVOKE} repair
+         ${INVOKE} start
+       The repair rebuilds the database from what can still be read, and keeps the damaged file in data/
+       until you clean it up. Or put back a backup, which loses everything newer: '${INVOKE} backup --list'
+       names them, and '${INVOKE} restore <backup id>' takes the place of the repair.
+EOF
+    else
+        return 1
+    fi
+}
+
 # A boot failure JClaw explains prints a "What broke:" block (utils.StartupErrorTemplates), and the
-# stack traces Play logs after it push that block out of the 20-line tail below.
+# stack traces Play logs after it push that block out of the 20-line tail below. $1 is this start's log.
 print_startup_error_block() {
     local block
     block=$(awk '
@@ -5899,7 +5937,7 @@ print_startup_error_block() {
         capturing && index($0, "How to retry: ") { last = buf; capturing = 0 }
         capturing && lines > 12 { capturing = 0 }
         END { printf "%s", last }
-    ' "$1" 2>/dev/null || true)
+    ' <<<"$1" 2>/dev/null || true)
     [[ -n "$block" ]] || return 0
     echo "       What JClaw reported:" >&2
     printf '%s\n' "$block" | sed 's/^/         /' >&2
@@ -5928,14 +5966,15 @@ upgrade_start_answered() {
 # start/restart as "reachable" rather than "process launched". Same shape as the
 # dev-mode loop in do_start_dev: a JVM that dies during startup fails now, not
 # after the full timeout, and a timeout leaves nothing running that `start`
-# would then refuse to replace as "already running".
+# would then refuse to replace as "already running". The caller's system_out_from
+# is system.out's size before the start.
 wait_for_backend_ready() {
     if ! command -v curl >/dev/null 2>&1; then
         echo "    (curl not found — not waiting for the backend to answer)"
         return 0
     fi
     echo "==> Waiting for the backend to answer on port ${BACKEND_PORT}..."
-    local budget=120 upgraded=false deadline pid
+    local budget=120 upgraded=false deadline pid log
     if upgrade_start_pending; then
         budget=$UPGRADE_START_BUDGET
         upgraded=true
@@ -5946,7 +5985,8 @@ wait_for_backend_ready() {
         if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
             echo "Error: Play backend exited during startup (pid $pid no longer alive)." >&2
             RESTART_FAIL_REASON="JClaw exited while it was starting"
-            print_startup_error_block "$SCRIPT_DIR/logs/system.out"
+            log=$(system_out_since "${system_out_from:-0}")
+            explain_database_damage "$log" || print_startup_error_block "$log"
             echo "       Last lines of logs/system.out:" >&2
             tail -20 "$SCRIPT_DIR/logs/system.out" 2>/dev/null | sed 's/^/         /' >&2
             rm -f "$SCRIPT_DIR/server.pid"
@@ -5961,6 +6001,7 @@ wait_for_backend_ready() {
         if (( SECONDS >= deadline )); then
             echo "Error: backend did not answer on port ${BACKEND_PORT} within $budget seconds." >&2
             RESTART_FAIL_REASON="JClaw did not answer within $budget seconds"
+            explain_database_damage "$(system_out_since "${system_out_from:-0}")" || true
             echo "       Check logs/system.out for details." >&2
             [[ -n "$pid" ]] && kill_tree "$pid"
             rm -f "$SCRIPT_DIR/server.pid"

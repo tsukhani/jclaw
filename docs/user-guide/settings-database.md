@@ -85,7 +85,7 @@ A repair saves what JClaw can still read. The rest is lost, with what belongs to
 2. Press **Repair**. JClaw stops, rebuilds the database and starts again.
 3. Compare **Restored** with **Expected** for each table. A lower number means lost rows.
 
-If the page does not open, run `jclaw repair` in a terminal.
+If the page does not open, run `jclaw repair`, then `jclaw start`.
 
 The damaged file stays in `data/` for another try. When you are sure nothing is missing, press **Clean up repair files**. The button works only when the repair recovered everything and the database is healthy.
 
