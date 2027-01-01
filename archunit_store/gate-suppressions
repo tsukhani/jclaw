@@ -366,6 +366,8 @@ app/services/caption/OpenAiCompatibleImageCaptionClient.java | java:S1172 | Open
 app/services/database/DatabaseGrowth.java | java:S3077 | DatabaseGrowth.tablesForTest | 1
 app/services/database/DatabaseService.java | java:S3077 | DatabaseService.onlineCopyOverride | 1
 app/services/database/DatabaseSize.java | java:S3077 | DatabaseSize.fileStatsForTest | 1
+app/services/database/H2Maintenance.java | java:S2077 | H2Maintenance.Rebuild.copyRowByRow | 1
+app/services/database/H2Maintenance.java | java:S2077 | H2Maintenance.Rebuild.deleteDuplicates | 1
 app/services/database/H2Maintenance.java | java:S2077 | H2Maintenance.tableCounts | 1
 app/services/database/H2Maintenance.java | java:S2115 | H2Maintenance.keepsWrites | 1
 app/services/database/H2Maintenance.java | java:S2115 | H2Maintenance.readOnlyCounts | 1

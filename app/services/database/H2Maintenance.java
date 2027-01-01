@@ -823,6 +823,7 @@ public final class H2Maintenance {
         }
 
         /** Row by row took about 2 s for 500,000 rows; halving a refused range until it is one row took 3 s. */
+        @SuppressWarnings("java:S2077") // the names are the schema's own, read from the script Recover wrote
         private static long copyRowByRow(Connection connection, String copy, String staging) throws SQLException {
             var refused = 0L;
             try (var s = connection.createStatement();
@@ -872,6 +873,7 @@ public final class H2Maintenance {
         }
 
         /** Keeps the first row of each key: Recover writes rows in key order, and a key cut short reads as a smaller one. */
+        @SuppressWarnings("java:S2077") // the names are the schema's own, read from the script Recover wrote
         private static String deleteDuplicates(Statement s, MatchResult uniqueKey) throws SQLException {
             var table = uniqueKey.group(1);
             // An index lists its columns with a sort order, which PARTITION BY refuses.
