@@ -452,11 +452,12 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
             "It is in [the folder](.).",
             "Here it is: [gone-1809.csv](gone-1809.csv)",
             "Here it is: [outside](../../outside-1809.csv)"})
-    void aShortStreamedReplyWhosePlainLinksNameNoFileIsEditedInPlaceWithNoWarning(String finalResponse) {
+    void aShortStreamedReplyWhosePlainLinksNameNoFileIsEditedInPlaceAndLogsNothingAboutThem(String finalResponse) {
         var events = EventLogger.captureForTest(() -> sealStreamed(finalResponse));
 
         assertEditedInPlace();
-        assertEquals(List.of(), events.stream().filter(e -> !"INFO".equals(e.level())).toList());
+        assertEquals(List.of("Streaming start (chat.type=private)"),
+                events.stream().map(EventLogger.Captured::message).toList(), "the stream's own line alone");
     }
 
     @ParameterizedTest
