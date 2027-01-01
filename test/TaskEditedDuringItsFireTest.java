@@ -310,7 +310,7 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
     void aRunNowAskedForWhileACanceledRunIsStillEndingRunsTheOneShotOnce() throws Exception {
         var task = taskOn("now");
 
-        cancelTheRunThenAskForAnother(task, () -> {});
+        cancelTheRunThenAskForAnother(task);
         assertEquals(Task.Status.PENDING, stored(task).status);
         fireAndMeanwhile(task, () -> {});
 
@@ -493,20 +493,24 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
 
     @Test
     void aTaskCanceledAfterThatRunNowStaysCanceledAndDoesNotRun() throws Exception {
+        TaskSchedulingServiceTestHooks.setRunNowRetryDelay(Duration.ofMillis(5));
         var task = taskOn("now");
+        row.runNowMayArm = new CountDownLatch(1);
 
-        cancelTheRunThenAskForAnother(task, this::cancel);
-        var execution = picked(task);
-        end(execution, start(execution, () -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS));
+        fireAndMeanwhile(task, () -> {
+            cancelTheRunAndAskForAnother(task);
+            cancel();
+        });
+        assertCanceledWithNoRow(task);
+        row.runNowMayArm.countDown();
 
-        assertEquals(List.of(TaskRun.Status.CANCELLED), runStatuses(task));
-        assertEquals(List.of(Task.Type.IMMEDIATE, Task.Status.CANCELLED), typeAndStatus(task));
+        assertTheRunNowIsSkipped(task, List.of(TaskRun.Status.CANCELLED));
     }
 
     @Test
     void aLaterRunThatIsCanceledStaysCanceledThoughARunNowOnceWaitedForThisTask() throws Exception {
         var task = taskOn("now");
-        cancelTheRunThenAskForAnother(task, () -> {});
+        cancelTheRunThenAskForAnother(task);
         asked = new CountDownLatch(1);
         released = new CountDownLatch(1);
 
@@ -1178,14 +1182,15 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
         assertIsOk(POST("/api/task-runs/" + runId + "/cancel", "application/json", ""));
     }
 
-    /** Fires the task, cancels its run and asks for another, then {@code andThen}, all while the model call still waits. */
-    private void cancelTheRunThenAskForAnother(Long taskId, Runnable andThen) throws Exception {
+    private void cancelTheRunAndAskForAnother(Long taskId) {
+        cancelRun(taskId);
+        assertIsOk(POST("/api/tasks/" + taskId + "/run", "application/json", ""));
+    }
+
+    /** Fires the task, cancels its run and asks for another while the model call still waits. */
+    private void cancelTheRunThenAskForAnother(Long taskId) throws Exception {
         TaskSchedulingServiceTestHooks.setRunNowRetryDelay(Duration.ofMillis(5));
-        fire(taskId, () -> {
-            cancelRun(taskId);
-            assertIsOk(POST("/api/tasks/" + taskId + "/run", "application/json", ""));
-            andThen.run();
-        }, () -> {});
+        fire(taskId, () -> cancelTheRunAndAskForAnother(taskId), () -> {});
         AwaitFixture.await().untilAsserted(() -> assertNotNull(row.fireAt, "the run-now never armed the task"));
     }
 
