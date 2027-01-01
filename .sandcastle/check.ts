@@ -759,7 +759,7 @@ check("with no branch, a subject on main naming the key lands it, but not a long
   [landedOn(checkout, "T-270"), landedOn(checkout, "T-27"), landedOn(checkout, "T-26")], [true, false, false]);
 // The commands the installer's list gives JClaw, run as a review comment has them up to the last, `./jclaw.sh land`, whose
 // own terms are then checked: the branch in a clean worktree of its own, ahead of main, every commit signed by the operator.
-const { landing } = JSON.parse(fs.readFileSync(path.join(HERE, "first-repositories.json"), "utf8")).repositories[0] as { landing: string[] };
+const { landing, beforeMerge, afterMerge } = JSON.parse(fs.readFileSync(path.join(HERE, "first-repositories.json"), "utf8")).repositories[0] as { landing: string[]; beforeMerge: string; afterMerge: string };
 const byHand = (key: string, message?: string) => {
   keyedStory(key, `${key}.txt`);
   named(checkout, `chore: main moved while ${key} waited`);
@@ -776,6 +776,38 @@ check("JClaw's landing commands leave the branch as `land` wants it, though main
 check("…and for a GitHub issue put the line that closes it on main as well",
   [byHand("GH-32", "Closes #32"), g(checkout, "log", "-1", "--format=%s|%b"), landedAs(checkout, "GH-32") === g(checkout, "rev-parse", "main")],
   [landable("GH-32"), "Merge branch 'agent/GH-32'|Closes #32", true]);
+
+// The two commands the same list has the factory run around a merge of its own, with the real script, the stand-in for
+// Jenkins that the script's tests have, and an origin of this checkout's own.
+const origin = path.join(sandbox, "origin.git");
+g(sandbox, "init", "--quiet", "--bare", origin);
+g(checkout, "remote", "add", "origin", origin);
+fs.cpSync(path.join(REPO_ROOT, "bin"), path.join(checkout, "bin"), { recursive: true });
+type WithJenkins = (routes: Record<string, unknown>, body: (stub: { config: string; seen: string[] }) => Promise<void>) => Promise<void>;
+const { withJenkins } = (await import(path.join(REPO_ROOT, "bin/jenkins-stub.mjs"))) as { withJenkins: WithJenkins };
+const tip = g(checkout, "rev-parse", "main");
+const lastBuild = (commit: string, result: string) => ({ inQueue: false, builds: [{ number: 4, result, building: false, displayName: `main ${commit.slice(0, 12)}`, actions: [{ lastBuiltRevision: { SHA1: commit } }] }] });
+// What the command said with main's last build as `main`, and the builds it started.
+const withMain = async (command: string, main: unknown) => {
+  let got: unknown;
+  const idle = { inQueue: false, builds: [] };
+  const start = "/job/JClaw-main/buildWithParameters";
+  await withJenkins({ "/job/JClaw/api/json": idle, "/job/JClaw-candidate/api/json": idle, "/job/JClaw-main/api/json": main, "/job/JClaw-main/4/consoleText": "", [start]: 201 }, async ({ config, seen }) => {
+    process.env.JCLAW_CLAUDE_JSON = config;
+    const { code, said } = await askForBuild(checkout, command);
+    delete process.env.JCLAW_CLAUDE_JSON;
+    got = [code, said, seen.filter((url) => url.startsWith(start)).map((url) => url.split("=")[1])];
+  });
+  return got;
+};
+check("JClaw's check before a merge says no while main's last build is red, and yes once it is green",
+  [await withMain(beforeMerge, lastBuild(tip, "FAILURE")), await withMain(beforeMerge, lastBuild(tip, "SUCCESS"))],
+  [[1, `JClaw-main #4, Jenkins' build of main at ${tip.slice(0, 12)}, is red.`, []], [0, "", []]]);
+check("…and says neither when Jenkins cannot be asked, which holds a merge as well",
+  await withMain(beforeMerge, 503), [2, "Jenkins could not be asked: Jenkins answered 503 for /job/JClaw-main/api/json", []]);
+const earlier = g(checkout, "rev-parse", "main~1");
+check("JClaw's command after a merge has the new main built", [await withMain(afterMerge, lastBuild(earlier, "SUCCESS")), has(origin, `refs/heads/main-build/${tip}`)],
+  [[0, `Jenkins' build of main, #4 of ${earlier.slice(0, 12)} (main is 1 commit past it), is green.\nStarted Jenkins' build of main at ${tip.slice(0, 12)}: the next landing prints its result.`, [tip]], true]);
 fs.rmSync(sandbox, { recursive: true, force: true });
 
 // The Jira tracker itself, against a local stub, so no check reaches Jira. Its checkout is this repository, where the

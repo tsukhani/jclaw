@@ -74,6 +74,25 @@ test("while the operator's check before a merge says no, nothing is merged and t
   assert.deepEqual([ticket.labels, stateOf("bg-BG-1"), stateOf("bg-GH-2")], [LANDED, "merged", "merged"]);
 });
 
+test("a merge waits as well while the operator's check cannot be asked, as with Jenkins out of reach or its script gone", async () => {
+  const bh = repository("bh", {}, { beforeMerge: "[ ! -e ../away ] || { echo Nobody answers; exit $(cat ../away); }" });
+  list(bh);
+  const away = path.join(bh.checkout, "../away");
+  const ticket = jira.add("BH-1", { labels });
+  const one = factory();
+  await once(one);
+  const before = mainOf(bh);
+  for (const code of ["2", "127"]) {
+    fs.writeFileSync(away, code);
+    await once(one);
+    assert.deepEqual([mainOf(bh), ticket.labels, stateOf("bh-BH-1")], [before, WAITS, "review"], `exit code ${code}`);
+  }
+  assert.match(lastComment(ticket), /^h3\. AFK factory: waits to be merged\nThe check that runs before a merge into main does not pass: Nobody answers\n/);
+  fs.rmSync(away);
+  await once(one);
+  assert.deepEqual([ticket.labels, stateOf("bh-BH-1")], [LANDED, "merged"]);
+});
+
 test("a merge whose second gate ends after the check has turned waits too, and leaves nothing behind", async () => {
   const red = path.join(HOME, "bf-red");
   const bf = repository("bf", { check: `[ ! -e moves.txt ] || touch ${red}` }, { beforeMerge: `[ ! -e ${red} ]` });

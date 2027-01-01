@@ -362,6 +362,20 @@ test("a test's name reaches the rerun as it is written, whatever the shell makes
   assert.equal(fs.existsSync(path.join(s.root, "branch/hacked")), false);
 });
 
+test("JClaw's failed Gradle tests run again by their class, since Gradle finds none by the name its report gives one", async () => {
+  const settings = parseSettings(fs.readFileSync(path.join(import.meta.dirname, "../..", SETTINGS_PATH), "utf8"));
+  const { select, ...backend } = settings.tests.find((t) => t.name === "backend")!;
+  assert.ok(select);
+  const s = story({}, {});
+  // As JUnit names a method, a case of a parameterized test and a test with a name of its own.
+  const report = `<testsuite>${["sums()", "[1] 5, true", "adds 'two' sums"].map((name) => `<testcase classname="MoneyTest" name="${name}"><failure message="wrong"/></testcase>`).join("")}</testsuite>`;
+  for (const side of ["main", "branch"]) {
+    fs.writeFileSync(path.join(s.root, side, "gradlew"), `#!/bin/sh\necho "${side} gradlew $*" >> ../asked\n${saves(report, "build/test-results/test/TEST-MoneyTest.xml")}; exit 1\n`, { mode: 0o755 });
+  }
+  assert.equal((await s.judge(settingsOf([backend]))).onBaseToo.length, 3);
+  assert.deepEqual(s.ran().filter((line) => line.includes("gradlew")), ["branch", "main"].flatMap((side) => [`${side} gradlew test --rerun`, `${side} gradlew test --rerun --tests MoneyTest`]));
+});
+
 test("more names than one command line takes run the whole suite again", async () => {
   const many = (count: number) => Array.from({ length: count }, (_, i) => `${String(i).padStart(93, "x")} failed`);
   for (const [count, how] of [[900, "tests-again"], [1000, "tests"]] as const) {

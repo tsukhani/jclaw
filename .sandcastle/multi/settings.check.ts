@@ -1,5 +1,6 @@
-import "./check-home.ts";
+import { HOME } from "./check-home.ts";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
@@ -34,14 +35,63 @@ test("leaveflow's file passes, as it is written", () => {
   assert.deepEqual(parseSettings(example), JSON.parse(example));
 });
 
+const ROOT = path.join(import.meta.dirname, "../..");
+const own = parseSettings(fs.readFileSync(path.join(ROOT, FILE), "utf8"));
+const tracked = gitIn(ROOT, "ls-files", "-z").split("\0").filter(Boolean);
+const isSensitive = (file: string) => own.sensitivePaths.some((p) => matching(p).test(file));
+
 test("the settings file of the repository this factory is kept in passes, and each path and script it names is there", () => {
-  const root = path.join(import.meta.dirname, "../..");
-  const { sensitivePaths, setup, tests } = parseSettings(fs.readFileSync(path.join(root, FILE), "utf8"));
-  const tracked = gitIn(root, "ls-files", "-z").split("\0");
+  const { sensitivePaths, setup, tests } = own;
   // Not there yet: a story that adds it would have an agent on your machine start what it names.
   assert.deepEqual(sensitivePaths.filter((p) => !tracked.some((file) => matching(p).test(file))), [".mcp.json"]);
   const scripts = [setup, ...tests.map((t) => t.select ?? "")].flatMap((text) => text.match(/\bbin\/[\w.-]+/g) ?? []);
-  assert.deepEqual([scripts.length, scripts.filter((file) => !sensitivePaths.some((p) => matching(p).test(file)) || !fs.existsSync(path.join(root, file)))], [3, []]);
+  assert.deepEqual([scripts.length, scripts.filter((file) => !isSensitive(file) || !fs.existsSync(path.join(ROOT, file)))], [3, []]);
+});
+
+test("JClaw's gate runs every test file in bin/", () => {
+  const folder = path.join(HOME, "bin-tests");
+  fs.mkdirSync(path.join(folder, "path"), { recursive: true });
+  fs.symlinkSync(path.join(ROOT, "bin"), path.join(folder, "bin"));
+  // The command as it stands, but for a Node that only says what it was given.
+  fs.writeFileSync(path.join(folder, "path/node"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n", { mode: 0o755 });
+  const { run } = own.tests.find((t) => t.name === "bin")!;
+  const given = execFileSync("/bin/sh", ["-c", run], { cwd: folder, encoding: "utf8", env: { PATH: `${folder}/path:/usr/bin:/bin` } }).split("\n");
+  const files = (fs.readdirSync(path.join(ROOT, "bin"), { recursive: true }) as string[]).filter((file) => file.endsWith(".test.mjs"));
+  assert.ok(files.length > 1);
+  assert.deepEqual(given.filter((word) => word.endsWith(".test.mjs")).sort(), files.map((file) => `bin/${file}`).sort());
+});
+
+// What the factory before this one, which served JClaw alone, held for a person to read: what runs on the operator's
+// machine or instructs later agents, and what makes or pins a trust decision. An automatic merge would take a change to
+// one that the settings file no longer names.
+const controllers = ["AgentAccess", "AgentAccessGate", "ApiAgentsController", "ApiAuthController", "ApiConversationsController", "ApiTasksController", "ApiToolsController", "AuthCheck", "LoadtestAuthCheck", "RequestPrincipal", "Webhook*Controller"];
+const channels = ["*AccessPolicy", "*ApprovalCallback", "*ApprovalService", "ApprovalRegistry", "SlackInbound", "TelegramInboundTurn", "TelegramReactionNotifier", "WhatsAppInbound"];
+const utils = ["ChannelOriginTrust", "CredentialCipher", "PasswordHasher", "ReleaseSignature", "SandboxHiddenRoots", "SecretRedactor", "ServedFiles", "SsrfGuard"];
+const GUARDS = [
+  ".githooks", ".claude", ".codex", "AGENTS.md", "CLAUDE.md", "docs/agents", "jclaw.sh", "install.sh", "install.ps1", "docker-entrypoint.sh", "Jenkinsfile*", "**/Dockerfile",
+  "build.gradle.kts", "settings.gradle.kts", "gradle/wrapper", "gradlew", "gradlew.bat", ".play-version", "**/package.json", "**/pnpm-lock.yaml",
+  "bin/policy-guard.mjs", "bin/sign-release.sh", "bin/main-build.mjs", "bin/jenkins-results.mjs", "bin/candidate-vouch.mjs",
+  "app/agents/DangerousActionGate.java", "app/agents/ParallelToolExecutor.java", "app/agents/ToolRegistry.java", "app/models/ToolApprovalGrant.java",
+  ...controllers.map((name) => `app/controllers/${name}.java`), ...channels.map((name) => `app/channels/${name}.java`), ...utils.map((name) => `app/utils/${name}.java`),
+  "app/services/AgentService.java", "app/services/ChromeBridgePolicy.java", "app/services/ConversationService.java", "app/services/PersonaFileApprovals.java", "app/services/printing/PrintTargetGuard.java",
+  "app/tools/HarnessSandbox.java", "app/tools/JClawApiTool.java", "test/CapabilityRulesTest.java", "test/CredentialReadGateConformanceTest.java", "test/JClawApiToolTest.java",
+  "archunit_store/filesystem-tool-paths", "archunit_store/shell-process-spawners",
+];
+
+test("JClaw's sensitive paths hold every guard the factory before this one held, and no ordinary file", () => {
+  const files = GUARDS.map((guard) => tracked.filter((file) => matching(guard).test(file)));
+  assert.deepEqual([GUARDS.filter((_, i) => files[i].length === 0), files.flat().filter((file) => !isSensitive(file))], [[], []]);
+  const ordinary = ["app/utils/Filenames.java", "app/services/ConfigService.java", "app/channels/TelegramInboundParser.java", "app/controllers/ApiSkillsController.java", "test/SsrfGuardTest.java", "README.md"];
+  assert.deepEqual(ordinary.filter((file) => !tracked.includes(file) || isSensitive(file)), []);
+});
+
+test("JClaw's sensitive paths hold what its Dockerfile copies into the image from outside the Dockerfile's folder", () => {
+  const dockerfile = fs.readFileSync(path.join(ROOT, ".devcontainer/Dockerfile"), "utf8").replaceAll("\\\n", " ");
+  // What another stage or another image gives is no file of the repository's.
+  const copied = [...dockerfile.matchAll(/^(?:COPY|ADD) +((?:--\S+ +)*)(.+) +\S+$/gim)].filter(([, flags]) => !flags.includes("--from=")).flatMap(([, , sources]) => sources.trim().split(/ +/));
+  const files = copied.map((source) => tracked.filter((file) => matching(source.replace(/^\.?\//, "")).test(file)));
+  assert.ok(copied.length > 0);
+  assert.deepEqual([copied.filter((_, i) => files[i].length === 0), files.flat().filter((file) => !file.startsWith(".devcontainer/") && !isSensitive(file))], [[], []]);
 });
 
 test("a missing value is refused by file, key and reason, whatever the key", () => {

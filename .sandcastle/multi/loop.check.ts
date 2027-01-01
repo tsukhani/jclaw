@@ -7,10 +7,10 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { ENV_FILE } from "../paths.ts";
 import { LOCK, boardOf, brief, but, entryOf, factory, fileOf, github, image, jira, killed, lastComment, later, lines, list, named, once, phases, points, pollUntil, repository, seen, stateOf, until, well, type Agent } from "./check-factory.ts";
-import { commit, gitIn } from "./check-repo.ts";
+import { commit, gitIn, newRepo } from "./check-repo.ts";
 import { ME } from "./check-tickets.ts";
 import type { Image, NotReady } from "./contract.ts";
-import { optionsFrom } from "./loop.ts";
+import { PARTS, optionsFrom } from "./loop.ts";
 import { REPOSITORIES_FILE } from "./repos.ts";
 
 const operator = (body: string) => ({ author: { displayName: "Operator" }, body });
@@ -253,6 +253,40 @@ test("under launchd it ends once nothing runs and its code or its settings chang
   jira.add("VF-2");
   void run(false);
   await until(() => lines.at(-1) === "[factory] its code or its settings changed; restart it to load the change");
+});
+
+test("its code is all of .sandcastle/ on its checkout's main, and its settings are settings.env", (t) => {
+  const own = newRepo("own-code");
+  commit(own, "main", { ".sandcastle/merge.ts": "1", ".sandcastle/multi/loop.ts": "1", "app/Code.java": "1" });
+  // Git then reads that repository, wherever this checkout is.
+  const look = () => {
+    process.env.GIT_DIR = path.join(own, ".git");
+    try {
+      return PARTS.version();
+    } finally {
+      delete process.env.GIT_DIR;
+    }
+  };
+  let last = look();
+  const changes = (what: () => void) => {
+    what();
+    const before = last;
+    last = look();
+    return last !== before;
+  };
+  const settings = path.join(HOME, "settings.env");
+  t.after(() => fs.rmSync(settings, { force: true }));
+  assert.deepEqual([
+    changes(() => commit(own, "main", { ".sandcastle/merge.ts": "2" })),
+    changes(() => commit(own, "main", { ".sandcastle/multi/loop.ts": "2" })),
+    changes(() => fs.writeFileSync(settings, "FACTORY_MAX_PARALLEL=1\n")),
+    changes(() => fs.writeFileSync(settings, "FACTORY_MAX_PARALLEL=2\n")),
+  ], all(4, true));
+  assert.deepEqual([
+    changes(() => commit(own, "main", { "app/Code.java": "2" })),
+    changes(() => commit(own, "agent/own-code-T-1", { ".sandcastle/merge.ts": "3" })),
+    changes(() => fs.writeFileSync(path.join(own, ".sandcastle/merge.ts"), "4")),
+  ], all(3, false));
 });
 
 test("named stories that wait for a slot or a file start once it is free, and one that cannot be read stops no other", async () => {

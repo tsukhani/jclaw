@@ -3,17 +3,20 @@
 import { HOME } from "./check-home.ts";
 import { commit, gitIn, newRepo } from "./check-repo.ts";
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeEach, test } from "node:test";
 import type { BindMountSandboxHandle, BindMountSandboxProvider, BindMountSandboxProviderConfig } from "@ai-hero/sandcastle";
 import type { Image, Network, Repository } from "./contract.ts";
 import { openRepository } from "./folders.ts";
-import { EGRESS_NETWORK, ensureNetwork, gatewayOf, networkOf, sandboxFor } from "./network.ts";
+import { EGRESS_NETWORK, END_LEFTOVERS, dockerMemoryGb, ensureNetwork, gatewayOf, networkOf, sandboxFor } from "./network.ts";
 import { ENV_FILE } from "../paths.ts";
 
 // It keeps each network and gateway as a file, whose text is what `docker inspect` prints of a gateway, and logs every
-// command but an inspect. A file `down` holds the error of a Docker that does not answer.
+// command but an inspect. A file `down` holds the error of a Docker that does not answer. Asked about Docker itself, it
+// gives the field a template names, and as Docker does an empty line and an error for one there is not.
 const DOCKER = path.join(HOME, "docker");
 fs.mkdirSync(path.join(DOCKER, "bin"), { recursive: true });
 fs.writeFileSync(path.join(DOCKER, "bin/docker"), `#!/bin/sh
@@ -24,6 +27,7 @@ case "$1 $2" in
   "network inspect") exec cat "net-$last" ;;
   "inspect "*) exec cat "$last" ;;
   "image inspect") echo 1000; exit ;;
+  "info --format") case "$3" in "{{.MemTotal}}") echo 17179869184; exit ;; *) echo; exit 1 ;; esac ;;
   "network create") touch "net-$last" ;;
   "rm "*) rm -f "$last" ;;
   "cp "*) case "$2" in *:/link) ln -s /etc/hosts "$3" ;; *:/folder) mkdir -p "$3/in" ;; *) echo text > "$3" ;; esac ;;
@@ -128,6 +132,35 @@ test("a gateway that is not running holds its repository back, and one the opera
 test("a Docker that does not answer is a reason, not an error", async () => {
   fs.writeFileSync(path.join(DOCKER, "down"), "Cannot connect to the Docker daemon.\n");
   assert.deepEqual(await ensureNetwork(one, true), { notReady: "its network is not ready: Cannot connect to the Docker daemon." });
+});
+
+test("Docker's memory is the total it reports, in GB, and not known when it does not answer", () => {
+  assert.equal(dockerMemoryGb(), 16);
+  fs.writeFileSync(path.join(DOCKER, "down"), "Cannot connect to the Docker daemon.\n");
+  assert.equal(dockerMemoryGb(), undefined);
+});
+
+// On processes of this machine, and a folder in place of Linux's /proc that names no others. isolation-check.ts runs the
+// same script in a container.
+test("what earlier commands left running is ended, even what ignores a request to end, and the container's own processes and the command's go on", async () => {
+  const proc = path.join(HOME, "proc");
+  const stat = (pid: number | string, name: string, session: number) => `${pid} (${name}) S 1 ${pid} ${session} 0 -1`;
+  const started = async (name: string, session: number) => {
+    const child = spawn("/bin/sh", ["-c", "trap '' TERM; echo ready; read -r line; exit 0"], { stdio: ["pipe", "pipe", "ignore"] });
+    const ended = once(child, "exit");
+    await once(child.stdout, "data");
+    fs.mkdirSync(path.join(proc, String(child.pid)), { recursive: true });
+    fs.writeFileSync(path.join(proc, String(child.pid), "stat"), `${stat(child.pid!, name, session)}\n`);
+    return { child, ended };
+  };
+  // A name can hold what ends one in that file.
+  const all = await Promise.all([started("sleep", 40), started("a) b", 41), started("tini", 1), started("sh", 77)]);
+  const itself = `mkdir "${proc}/$$"; echo "${stat("$$", "sh", 77)}" > "${proc}/$$/stat"`;
+  const { stdout } = spawnSync("/bin/sh", ["-c", `${itself}\n${END_LEFTOVERS.replaceAll("/proc", proc)}\necho goes on`], { encoding: "utf8" });
+  assert.equal(stdout, "goes on\n");
+  // One that was not ended now ends by itself.
+  for (const { child } of all) child.stdin.end();
+  assert.deepEqual(await Promise.all(all.map(({ ended }) => ended)), [[null, "SIGKILL"], [null, "SIGKILL"], [0, null], [0, null]]);
 });
 
 const image: Image = { name: "check:local", user: { uid: 1000, gid: 1000, home: "/home/node" }, env: { FROM_IMAGE: "yes", HTTPS_PROXY: "http://elsewhere:1" } };
