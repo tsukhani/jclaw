@@ -20,6 +20,7 @@ import utils.SsrfGuard;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -153,6 +154,44 @@ class TelegramFileDownloaderTest extends TransactionalUnitTest {
         } finally {
             TelegramChannel.clearForTest("TOKEN");
         }
+    }
+
+    @Test
+    void takesAFilesBytesFromTelegramsFileAddress() throws Exception {
+        var agent = AgentService.create("tg-downloader-address", "openrouter", "gpt-4.1");
+        var content = "fake-image-bytes".getBytes(StandardCharsets.UTF_8);
+        var getFile = "https://api.telegram.org/botTOKEN/getFile?file_id=FID";
+        var file = "https://api.telegram.org/file/botTOKEN/photos/file_1.jpg";
+        var asked = new ArrayList<String>();
+        var api = servingOnly(getFile, """
+                {"ok":true,"result":{"file_id":"FID","file_path":"photos/file_1.jpg","file_size":%d}}"""
+                .formatted(content.length).getBytes(StandardCharsets.UTF_8), asked);
+        DOWNLOAD_CLIENT_FIELD.set(null, servingOnly(file, content, asked));
+        var pending = new PendingAttachment("FID", "my-photo.jpg", "image/jpeg", 1, MessageAttachment.KIND_IMAGE);
+        try {
+            var result = HttpFactories.callWith(api,
+                    () -> TelegramFileDownloader.download("TOKEN", pending, agent.name));
+
+            assertEquals(List.of(getFile, file), asked);
+            var staged = assertInstanceOf(TelegramFileDownloader.Ok.class, result).input().attachmentId() + ".jpg";
+            assertArrayEquals(content, Files.readAllBytes(
+                    AgentService.workspacePath(agent.name).resolve("attachments/staging").resolve(staged)));
+        } finally {
+            TelegramChannel.clearForTest("TOKEN");
+        }
+    }
+
+    /** A client with no socket that notes each address it is asked for and, as Telegram does, has {@code body} at one. */
+    private static OkHttpClient servingOnly(String address, byte[] body, List<String> asked) {
+        return new OkHttpClient.Builder().addInterceptor(chain -> {
+            var url = chain.request().url().toString();
+            asked.add(url);
+            var found = url.equals(address);
+            return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(found ? 200 : 404).message(found ? "OK" : "Not Found")
+                    .body(ResponseBody.create(found ? body : new byte[0], MediaType.parse("application/octet-stream")))
+                    .build();
+        }).build();
     }
 
     @Test
