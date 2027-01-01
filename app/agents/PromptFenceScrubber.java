@@ -2,6 +2,7 @@ package agents;
 
 import services.CutOffSteps;
 import services.EventLogger;
+import services.UnansweredMessages;
 import tools.CheckListTool;
 
 import java.util.List;
@@ -30,11 +31,12 @@ import java.util.stream.Stream;
  *       {@code applyCacheDirectives}, so the split has already happened.</li>
  *   <li>The section headings are read by the model rather than parsed, so forging one is a
  *       weaker attack — but it is still a claim of stored-fact authority made from inside
- *       the block that tells the model those lines are authoritative. Six: the two memory
- *       headings, and {@link CurrentTimeInjector#HEADING}, {@link SkillLoader#WITHHELD_HEADING},
- *       {@link CheckListTool#REMINDER_HEADING} and {@link CutOffSteps#HEADING}, the clock, the withheld
- *       skills, the checklist reminder and the step a restart cut off, which share the trailing
- *       message with recall.</li>
+ *       the block that tells the model those lines are authoritative. The two memory headings,
+ *       and {@link CurrentTimeInjector#HEADING}, {@link SkillLoader#WITHHELD_HEADING},
+ *       {@link CheckListTool#REMINDER_HEADING}, {@link CutOffSteps#HEADING},
+ *       {@link UnansweredMessages#HEADING} and {@link UnansweredMessages#STEP_HEADING}: the clock, the
+ *       withheld skills, the checklist reminder, the step a restart cut off, the messages still open and
+ *       the step the next of them cut off, which share the trailing message with recall.</li>
  * </ul>
  *
  * <p>Deliberately NOT applied to inbound user messages. All four providers send
@@ -61,7 +63,9 @@ public final class PromptFenceScrubber {
             CurrentTimeInjector.HEADING,
             SkillLoader.WITHHELD_HEADING,
             CheckListTool.REMINDER_HEADING,
-            CutOffSteps.HEADING);
+            CutOffSteps.HEADING,
+            UnansweredMessages.HEADING,
+            UnansweredMessages.STEP_HEADING);
 
     private static final List<String> FENCES = Stream.concat(MARKERS.stream(), HEADINGS.stream()).toList();
 
