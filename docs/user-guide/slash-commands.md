@@ -72,7 +72,7 @@ In a group or a Slack channel:
 
 ## Choose whether new messages interrupt {#interrupt}
 
-On Telegram and Slack, your new message stops the reply to your last one and is answered next. The stopped reply is deleted, but it has already used a model call. Type `/interrupt off` to make new messages wait, and `/interrupt on` to go back.
+On Telegram and Slack, your new message stops the reply to your last one, and the agent answers both messages. The stopped reply is deleted, but it has already used a model call. Type `/interrupt off` to make new messages wait, and `/interrupt on` to go back.
 
 The choice applies to that chat, and `/new` keeps it. In a group, a new message stops only the reply to the same person. Only the owner can change the setting.
 

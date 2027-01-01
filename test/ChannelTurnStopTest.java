@@ -50,6 +50,7 @@ import services.RestartService;
 import services.RestartWarning;
 import services.SystemEvents;
 import services.Tx;
+import services.UnansweredMessages;
 import services.transcription.AsrSidecarClient;
 import services.tts.TtsEngine;
 import services.tts.TtsRouter;
@@ -2520,7 +2521,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     // --- Telegram interrupt (JF-1399) ---
 
     @Test
-    void aSecondTelegramMessageFromTheSameSenderStopsTheReplyAndIsAnsweredNext() throws Exception {
+    void aSecondTelegramMessageFromTheSameSenderStopsTheReplyAndBothAreAnswered() throws Exception {
         var convo = seedConversation("telegram");
         var release = new CountDownLatch(1);
         first = heldAfterFirstToken(release);
@@ -2539,14 +2540,87 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of("update Hel", "retract"), turn.events(),
-                "taken back with no notice, since the new message is answered in its place");
+                "taken back with no notice, since the new message's turn answers both");
         assertEquals(List.of("seal "), next.events(), "it runs next, so it is never told it was queued");
         answer.awaitEnd();
         assertEquals(List.of("update " + REPLY, "seal " + REPLY), answer.events(),
                 "its answer streams into a reply of its own, as an answer given at once does (JF-1404)");
         assertTrue(answer.typing, "with the typing cue while it is written");
-        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + NEXT,
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.INTERRUPT_MARKER_CONTENT, "user " + NEXT,
                 "assistant " + REPLY), rows(convo.id));
+        assertEquals(UNANSWERED, noteTheModelGot(), "JF-1821: the model is told that both are still open");
+    }
+
+    /** What the newest turn is told beside {@link #NEXT} when it cut in on the reply to {@link #ASK}. */
+    private static final String UNANSWERED = """
+            ## Messages not answered yet
+            The user sent these 2 messages one after the other, and none has an answer yet: each came in while you were \
+            answering the one before it. Read them as if they had been sent together, as one message, and reply to that:
+            1. %s
+            2. %s
+            """.formatted(ASK, NEXT);
+
+    /** The unanswered messages' note in the newest request's trailing message; empty when it has none. */
+    private String noteTheModelGot() {
+        var messages = JsonParser.parseString(requests.getLast()).getAsJsonObject().getAsJsonArray("messages");
+        var beside = messages.get(messages.size() - 1).getAsJsonObject().get("content").getAsString();
+        int at = beside.indexOf(UnansweredMessages.HEADING);
+        return at < 0 ? "" : beside.substring(at);
+    }
+
+    @Test
+    void aStepRunningWhenTheNextMessageCutInIsNamedSoThatTheAgentLooksBeforeItMakesTheCallAgain() throws Exception {
+        var convo = seedConversation("telegram");
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        ToolRegistry.publish(List.of(slowStep(entered, release), readOnly("read_menu")));
+        first = exchange -> LlmReplyFixture.send(exchange, twoCalls("read_menu", "slow_step"));
+        var turn = new RecordingSink();
+        var answer = new RecordingSink();
+        try {
+            streamInGroup(convo, ASK, turn, "4242", true);
+            assertTrue(entered.await(30, TimeUnit.SECONDS), "test precondition: the slow step runs");
+            streamInGroup(convo, NEXT, new RecordingSink(), answer, "4242", true);
+            answer.awaitEnd();
+        } finally {
+            release.countDown();
+        }
+        turn.awaitEnd();
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(UNANSWERED + """
+
+                ## A step their next message cut off
+                This call of yours was running when the user's next message came in, so its result was never seen:
+                - slow_step {}
+                It may already have worked, in whole or in part, and nobody asked for it to be done twice. Before you \
+                make it again, make a call that only reads, to see whether its change is already there. If any of it \
+                is, do not make the call again. If none of it is, make it. If you cannot tell, ask the user.
+                """, noteTheModelGot(), "and not read_menu, which only reads");
+    }
+
+    @Test
+    void aMessageSentOnceBothWereAnsweredIsToldOfNoneStillOpen() throws Exception {
+        var convo = seedConversation("telegram");
+        var release = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var turn = new RecordingSink();
+        var answer = new RecordingSink();
+        var later = new RecordingSink();
+        try {
+            streamInGroup(convo, ASK, turn, "4242", true);
+            turn.awaitEvent("update Hel");
+            streamInGroup(convo, NEXT, new RecordingSink(), answer, "4242", true);
+            answer.awaitEnd();
+        } finally {
+            release.countDown();
+        }
+        AwaitFixture.awaitIdle(convo.id);
+        streamInGroup(convo, THIRD, later, "4242", true);
+        later.awaitEnd();
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals("", noteTheModelGot());
     }
 
     @Test
@@ -2610,7 +2684,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         otherAnswer.awaitEnd();
         assertEquals(List.of("update " + REPLY, "seal " + REPLY), ownAnswer.events());
         assertEquals(List.of("update " + REPLY, "seal " + REPLY), otherAnswer.events(), "each member's answer streams into its own reply");
-        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + THIRD,
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.INTERRUPT_MARKER_CONTENT, "user " + THIRD,
                 "assistant " + REPLY, "user " + NEXT, "assistant " + REPLY), rows(convo.id),
                 "the asker's message ran first, and the other member's kept its place behind it");
     }
@@ -2648,12 +2722,12 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
                 assertFalse(TelegramApprovalService.isPending(approvalId), "a later tap answers nothing");
                 assertEquals(List.of("retract"), turn.events(),
-                        "the turn waiting on the question is taken back, as the new message is answered in its place");
+                        "the turn waiting on the question is taken back, as the new message's turn answers both");
                 assertEquals(List.of("seal "), next.events());
                 answer.awaitEnd();
                 assertEquals(List.of("update " + REPLY, "seal " + REPLY), answer.events());
                 assertEquals(2, calls.get(), "the stopped turn asks the model nothing more");
-                assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT,
+                assertEquals(List.of("user " + ASK, "assistant " + ConversationService.INTERRUPT_MARKER_CONTENT,
                         "user " + NEXT, "assistant " + REPLY), rows(convo.id));
             } finally {
                 TelegramChannel.clearForTest(token);
@@ -2662,7 +2736,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aSecondSlackMessageFromTheSameSenderStopsTheReplyAndIsAnsweredNext() throws Exception {
+    void aSecondSlackMessageFromTheSameSenderStopsTheReplyAndBothAreAnswered() throws Exception {
         var convo = seedConversation("slack");
         var release = new CountDownLatch(1);
         first = heldAfterFirstToken(release);
@@ -2685,8 +2759,9 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         answer.awaitEnd();
         assertEquals(List.of("update " + REPLY, "seal " + REPLY), answer.events());
         assertTrue(answer.typing);
-        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + NEXT,
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.INTERRUPT_MARKER_CONTENT, "user " + NEXT,
                 "assistant " + REPLY), rows(convo.id));
+        assertEquals(UNANSWERED, noteTheModelGot(), "JF-1821: the model is told that both are still open");
     }
 
     @Test
@@ -2722,7 +2797,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertEquals(List.of("update " + REPLY, "seal " + REPLY), sameAnswer.events());
         assertEquals(List.of("update " + REPLY, "seal " + REPLY), elsewhereAnswer.events(),
                 "the message that waited in another thread has its answer streamed into that thread's reply");
-        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + THIRD,
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.INTERRUPT_MARKER_CONTENT, "user " + THIRD,
                 "assistant " + REPLY, "user " + NEXT, "assistant " + REPLY), rows(convo.id));
     }
 
@@ -2856,7 +2931,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         AwaitFixture.awaitIdle(convo.id);
 
-        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + NEXT,
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.INTERRUPT_MARKER_CONTENT, "user " + NEXT,
                 "assistant Reply 1", "user " + THIRD, "assistant Reply 2"), rows(convo.id));
         assertEquals(List.of("seal "), third.events(), "it runs next, so it is never told it was queued");
         nextAnswer.awaitEnd();
@@ -2950,8 +3025,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertEquals(List.of("update Hel", "retract"), nextAnswer.events());
         lastAnswer.awaitEnd();
         assertEquals(List.of("update " + REPLY, "seal " + REPLY), lastAnswer.events());
-        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT,
-                "user " + NEXT, "assistant " + ConversationService.STOP_MARKER_CONTENT,
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.INTERRUPT_MARKER_CONTENT,
+                "user " + NEXT, "assistant " + ConversationService.INTERRUPT_MARKER_CONTENT,
                 "user " + batchOf(THIRD, last), "assistant " + REPLY), rows(convo.id));
     }
 
@@ -2987,6 +3062,12 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertEquals(List.of("seal Stopped."), stopReply.events());
         assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
         assertEquals(1, calls.get(), "the dropped message never reaches the model");
+
+        var later = new RecordingSink();
+        streamInGroup(convo, THIRD, later, "4242", !inAGroup);
+        later.awaitEnd();
+        AwaitFixture.awaitIdle(convo.id);
+        assertEquals("", noteTheModelGot(), "the stop covers the message it was typed after and the one before it");
     }
 
     // --- a waiting message's live reply (JF-1404) ---
@@ -3050,7 +3131,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertEquals(List.of("seal "), third.events());
         thirdAnswer.awaitEnd();
         assertEquals(List.of("update " + REPLY, "seal " + REPLY), thirdAnswer.events());
-        assertEquals(List.of("user " + NEXT, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + THIRD,
+        assertEquals(List.of("user " + NEXT, "assistant " + ConversationService.INTERRUPT_MARKER_CONTENT, "user " + THIRD,
                 "assistant " + REPLY), rows(convo.id));
     }
 

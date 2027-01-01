@@ -54,7 +54,7 @@ final class AgentPromptPreparer {
      * Read-only prologue data computed for the synchronous path in the prologue's
      * JPA transaction. Threads the resolved provider pair and the media bearers
      * through to the capability-rewrite step and the tool loop, and the turn's
-     * recalled memories, withheld skills and cut-off steps through to the trailing message.
+     * recalled memories, withheld skills and the history's notes through to the trailing message.
      */
     record PreparedData(
         List<ChatMessage> messages,
@@ -136,7 +136,7 @@ final class AgentPromptPreparer {
                     "Calling %s / %s".formatted(primary.config().name(), ModelResolver.effectiveModelId(agent, conv)));
 
             return Optional.of(new PreparedData(hydration.messages(), assembled.recalledMemories(),
-                    withheldFor(assembled, ownerReadsAlone) + hydration.cutOffSteps(), primary, fallback, tools,
+                    withheldFor(assembled, ownerReadsAlone) + hydration.notes(), primary, fallback, tools,
                     hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers(), null));
         });
     }
@@ -218,7 +218,7 @@ final class AgentPromptPreparer {
             var toolDefs = turnTools(agent, convo, ownerReadsAlone);
             var hydration = MessageHydrator.buildMessages(turnSystemPrompt(assembled0.systemPrompt(), convo), convo,
                     MediaAccess.forTurn(agent, toolDefs));
-            return new PreparedPrologue(assembled0, withheldFor(assembled0, ownerReadsAlone) + hydration.cutOffSteps(),
+            return new PreparedPrologue(assembled0, withheldFor(assembled0, ownerReadsAlone) + hydration.notes(),
                     hydration.messages(), toolDefs, disabledTools,
                     hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers(), null);
         });

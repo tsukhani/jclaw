@@ -92,6 +92,11 @@ public final class ConversationService {
     public static final String STOP_MARKER_CONTENT = "(Stopped by the user before replying.)";
     /** What follows the text a web turn had streamed on its stop marker, so the next turn's model reads it as cut off. */
     public static final String STOPPED_REPLY_NOTE = "(Stopped by the user before finishing this reply.)";
+    /**
+     * The marker of a reply that a newer message of the same person's stopped on Telegram or Slack: both are answered
+     * together (JF-1821), and a model that reads {@link #STOP_MARKER_CONTENT} there leaves the first one out.
+     */
+    public static final String INTERRUPT_MARKER_CONTENT = "(The user's next message arrived before this one was answered.)";
 
     /**
      * Run {@code body} with {@link #INLINE_SUBAGENT_RUN_ID} bound to
@@ -1184,6 +1189,35 @@ public final class ConversationService {
             msg.messageKind = MESSAGE_KIND_STOP_MARKER;
             if (warned != null) msg.metadata = CutOffSteps.toMetadata(shown.openCalls());
             return append(conversation, msg).id;
+        });
+    }
+
+    /**
+     * {@link #appendStopMarker} for a reply the same person's next message stopped. It keeps the calls that were running,
+     * since {@link UnansweredMessages} has the request answered after all.
+     */
+    static @Nullable Long appendInterruptMarker(Long conversationId, ConversationTurnStream.Unsaved shown) {
+        return Tx.run(() -> {
+            Conversation conversation = Conversation.findById(conversationId);
+            if (conversation == null || !isUnanswered(conversation)) return null;
+            var msg = unsaved(MessageRole.ASSISTANT, INTERRUPT_MARKER_CONTENT, null, null, null, null);
+            msg.messageKind = MESSAGE_KIND_STOP_MARKER;
+            msg.metadata = CutOffSteps.toMetadata(shown.openCalls());
+            return append(conversation, msg).id;
+        });
+    }
+
+    /**
+     * A person's stop of a message that had just cut in, before it was saved: the request it cut in on is stopped too,
+     * or their next message would have it answered after all.
+     */
+    static void stopInterrupted(Long conversationId) {
+        Tx.run(() -> {
+            Message newest = Message.find("conversation.id = ?1 ORDER BY createdAt DESC, id DESC", conversationId).first();
+            if (newest == null || !UnansweredMessages.isInterruptMarker(newest)) return;
+            newest.content = STOP_MARKER_CONTENT;
+            newest.metadata = null;
+            newest.save();
         });
     }
 

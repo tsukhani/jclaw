@@ -13,6 +13,7 @@ import services.ConversationTurnStream.Unsaved;
 import services.CutOffSteps;
 import services.RestartWarning;
 import services.Tx;
+import services.UnansweredMessages;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -69,6 +70,15 @@ class CutOffStepsTest extends UnitTest {
         assertEquals("", CutOffSteps.note(List.of(user(), reply(), user())));
         assertEquals("", CutOffSteps.note(List.of(user(), stopMarker(null), user())), "stopped between two calls");
         assertEquals("", CutOffSteps.note(List.of(user(), stopMarker("{not json"), user())));
+    }
+
+    /** {@link UnansweredMessages} names that call, with other rules: the request it belongs to is still open. */
+    @Test
+    void aCallThePersonsNextMessageCutOffIsNotOneOfTheRestarts() {
+        var interrupt = cutOff(exec(IMPORT));
+        interrupt.content = ConversationService.INTERRUPT_MARKER_CONTENT;
+
+        assertEquals("", CutOffSteps.note(List.of(user(), interrupt, user())));
     }
 
     @Test

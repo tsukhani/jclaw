@@ -741,7 +741,7 @@ public class ConversationQueue {
         var stopped = interrupt.stopped();
         if (stopped != null && interrupt.ownTurn()) {
             // As the sender's own /stop of that turn, unless it no longer answers them, but with its reply taken back
-            // and no notice: the message that stopped it is answered in its place (the operator's ruling, 2026-12-23).
+            // and no notice: the turn of the message that stopped it answers both (the operator's ruling, JF-1821).
             stopWhen(conversationId, conversationChannel, s -> operatorStoppable(s, conversationChannel),
                     StopWords.owing(ChannelStop.RETRACTED), stopped, new OwnMessageOnly(message.senderId()), message);
         } else if (stopped != null) {
@@ -1012,6 +1012,14 @@ public class ConversationQueue {
         String notice(ConversationTurnStream.Unsaved shown) {
             return warning != null ? RestartWarning.inChat(warning, shown) : AgentRunner.STOP_NOTICE;
         }
+
+        /** Writes the marker under the stopped request; null when a reply or a marker already follows it. */
+        @Nullable Long mark(Long conversationId, ConversationTurnStream.Unsaved shown) {
+            if (owed == ChannelStop.RETRACTED) return ConversationService.appendInterruptMarker(conversationId, shown);
+            var marker = ConversationService.appendStopMarker(conversationId, shown, warning);
+            if (marker == null && warning == null) ConversationService.stopInterrupted(conversationId);
+            return marker;
+        }
     }
 
     /** What the operator's stop found (JF-202). */
@@ -1037,8 +1045,8 @@ public class ConversationQueue {
         /** Owes the person nothing more: their own {@code /stop} answered them. */
         SILENT,
         /**
-         * A newer message of the same person's stopped it (JF-1399): the stopped turn takes its reply back, which
-         * that message is answered in place of, and sends nothing.
+         * A newer message of the same person's stopped it (JF-1399): the stopped turn takes its reply back and sends
+         * nothing, and that message's turn answers both.
          */
         RETRACTED
     }
@@ -1205,7 +1213,7 @@ public class ConversationQueue {
             try {
                 // The turn publishes no frame after this read but its terminal, so the marker keeps what was seen.
                 shown = ConversationTurnStream.holdForStop(conversationId, state.generation);
-                marker = ConversationService.appendStopMarker(conversationId, shown, words.warning());
+                marker = words.mark(conversationId, shown);
             } catch (RuntimeException e) {
                 markerFailure = e;
             }

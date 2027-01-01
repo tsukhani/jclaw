@@ -13,8 +13,12 @@ import utils.GsonHolder;
 import utils.SecretRedactor;
 import utils.Strings;
 
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * The calls a restart cut off (JF-1768). No row says they ran, so the stop marker of their turn keeps them, and the
@@ -74,15 +78,22 @@ public final class CutOffSteps {
      * restart cut a call off within their last {@link #USER_MESSAGES} messages and the agent has not made it since.
      */
     public static String note(List<Message> history) {
-        var cutOff = new LinkedHashSet<FunctionCall>();
         int asked = 0;
         int from = history.size();
         while (from > 0 && asked <= USER_MESSAGES) {
             if (MessageRole.USER.value.equals(history.get(--from).role)) asked++;
         }
-        for (var row : history.subList(from, history.size())) {
+        var cutOff = notMadeSince(history.subList(from, history.size()), row -> !UnansweredMessages.isInterruptMarker(row));
+        if (cutOff.isEmpty()) return "";
+        return "\n" + HEADING + '\n' + (cutOff.size() == 1 ? ONE : SEVERAL) + lines(cutOff) + RULES;
+    }
+
+    /** The calls kept by the stop markers in {@code rows} that {@code counts} takes, less each the agent has made since. */
+    static Set<FunctionCall> notMadeSince(List<Message> rows, Predicate<Message> counts) {
+        var cutOff = new LinkedHashSet<FunctionCall>();
+        for (var row : rows) {
             if (ConversationService.MESSAGE_KIND_STOP_MARKER.equals(row.messageKind)) {
-                cutOff.addAll(read(row.metadata));
+                if (counts.test(row)) cutOff.addAll(read(row.metadata));
             } else if (!cutOff.isEmpty() && row.toolCalls != null) {
                 for (var made : MessageHydrator.parseToolCalls(row.toolCalls)) {
                     if (made.function() == null) continue;
@@ -91,17 +102,19 @@ public final class CutOffSteps {
                 }
             }
         }
-        if (cutOff.isEmpty()) return "";
-        var note = new StringBuilder("\n").append(HEADING).append('\n').append(cutOff.size() == 1 ? ONE : SEVERAL);
-        cutOff.stream().skip(Math.max(0, cutOff.size() - MAX_CALLS))
-                .forEach(call -> note.append("- ").append(oneLine(call.name()))
-                        .append(' ').append(oneLine(call.arguments())).append('\n'));
-        return note.append(RULES).toString();
+        return cutOff;
     }
 
-    /** A model wrote {@code text}, perhaps after reading a page: it may neither open a section nor a line of its own. */
-    private static String oneLine(@Nullable String text) {
-        return Strings.truncate(text == null ? "" : PromptFenceScrubber.scrubForInjection(text, "cut-off step"),
+    /** The newest {@link #MAX_CALLS} of {@code calls}, one to a line. */
+    static String lines(Collection<FunctionCall> calls) {
+        return calls.stream().skip(Math.max(0, calls.size() - MAX_CALLS))
+                .map(call -> "- " + oneLine(call.name()) + ' ' + oneLine(call.arguments()) + '\n')
+                .collect(Collectors.joining());
+    }
+
+    /** A model or a person wrote {@code text}, perhaps from a page: it may neither open a section nor a line of its own. */
+    static String oneLine(@Nullable String text) {
+        return Strings.truncate(text == null ? "" : PromptFenceScrubber.scrubForInjection(text, "turn note"),
                 MAX_ARGUMENTS).replaceAll("\\R", " ");
     }
 

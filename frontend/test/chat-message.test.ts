@@ -356,6 +356,16 @@ describe('ChatMessage stop marker (JCLAW-1388)', () => {
     expect(c.find('button[aria-label="Read message aloud"]').exists()).toBe(false)
   })
 
+  it('says that the next message stopped the reply, with no reply actions (JF-1821)', async () => {
+    const marker = msg({ id: 7, role: 'assistant', messageKind: 'stop_marker',
+      content: '(The user\'s next message arrived before this one was answered.)' })
+    const c = await mountSuspended(ChatMessage, { props: props(marker) })
+    expect(c.find('[data-testid="stop-marker"]').text()).toBe('(stopped by the next message)')
+    expect(c.text()).toBe('(stopped by the next message)')
+    expect(c.find('button[title="Regenerate response"]').exists()).toBe(false)
+    expect(c.find('button[title="Delete message"]').exists()).toBe(false)
+  })
+
   it('renders a marker that kept a web turn\'s streamed text as the reply it began, with the reply actions (JF-217)', async () => {
     const marker = msg({ id: 7, role: 'assistant', messageKind: 'stop_marker',
       content: 'Half an **answer**\n\n(Stopped by the user before finishing this reply.)' })
@@ -373,7 +383,7 @@ describe('ChatMessage stop marker (JCLAW-1388)', () => {
     const c = await mountSuspended(ChatMessage, { props: props(marker) })
     expect(c.find('button[title="Collapse reasoning"]').text()).toBe('Thinking')
     expect(c.find('[data-reasoning-body]').element.innerHTML).toBe('<p>Which clock?</p>\n')
-    expect(c.text()).toBe('ThinkingCopyWhich clock?\n (stopped before any response)')
+    expect(c.text()).toBe('ThinkingCopyWhich clock?\n(stopped before any response)')
     expect(c.find('button[title="Delete message"]').exists()).toBe(false)
   })
 
@@ -382,7 +392,7 @@ describe('ChatMessage stop marker (JCLAW-1388)', () => {
       toolCalls: [{ id: 'tc1', name: 'exec', icon: 'wrench', arguments: '{}', resultText: 'partial', resultStructured: null,
         roundText: 'Let me check.' }] })
     const c = await mountSuspended(ChatMessage, { props: props(marker) })
-    expect(c.text()).toBe('1 tool callLet me check.Used tool: exec (stopped before any response)')
+    expect(c.text()).toBe('1 tool callLet me check.Used tool: exec(stopped before any response)')
     expect(c.find('button[title="Delete message"]').exists()).toBe(false)
   })
 

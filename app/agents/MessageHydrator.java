@@ -13,6 +13,7 @@ import org.jspecify.annotations.Nullable;
 import services.ConversationService;
 import services.CutOffSteps;
 import services.SessionCompactor;
+import services.UnansweredMessages;
 import tools.JclawEditRecords;
 import tools.SubagentSpawnTool;
 
@@ -73,15 +74,15 @@ public final class MessageHydrator {
      * plus the three attachment-bearer side-maps (audio / image / video) that
      * the post-Tx capability rewrites re-target.
      *
-     * @param cutOffSteps {@link CutOffSteps#note} of the rows read, for the turn's trailing message: a rebuild of the
-     *                    list drops it, so the prologue takes it from the first
+     * @param notes {@link UnansweredMessages#note} and {@link CutOffSteps#note} of the rows read, for the turn's trailing
+     *              message: a rebuild of the list drops them, so the prologue takes them from the first
      */
     public record Hydration(
             List<ChatMessage> messages,
             List<VisionAudioAssembler.AudioBearer> audioBearers,
             List<VisionAudioAssembler.ImageBearer> imageBearers,
             List<VisionAudioAssembler.VideoBearer> videoBearers,
-            String cutOffSteps) {
+            String notes) {
 
         public Hydration(List<ChatMessage> messages, List<VisionAudioAssembler.AudioBearer> audioBearers,
                          List<VisionAudioAssembler.ImageBearer> imageBearers,
@@ -197,7 +198,8 @@ public final class MessageHydrator {
         releaseHeld(messages, afterRound);
         if (cutOffResults > 0) CUT_OFF_RESULTS.put(messages.getFirst(), cutOffResults);
 
-        return new Hydration(messages, audioBearers, imageBearers, videoBearers, CutOffSteps.note(history));
+        return new Hydration(messages, audioBearers, imageBearers, videoBearers,
+                UnansweredMessages.note(history) + CutOffSteps.note(history));
     }
 
     /**

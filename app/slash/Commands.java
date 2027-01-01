@@ -113,8 +113,8 @@ public final class Commands {
             + "waits for the reply; /stop cuts in.";
 
     private static String interruptOn(String prefix) {
-        return "Interrupt is on: a new message of yours stops the reply to your last one, which is deleted, and is "
-                + "answered next. " + prefix + "interrupt off makes new messages wait instead.";
+        return "Interrupt is on: a new message of yours stops the reply to your last one, which is deleted, and both "
+                + "are answered together. " + prefix + "interrupt off makes new messages wait instead.";
     }
 
     private static String interruptOff(String prefix) {
