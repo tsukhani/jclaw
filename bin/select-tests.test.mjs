@@ -258,6 +258,22 @@ test("each way a test branches on the OS puts it in the Mac set; an OS it only n
   }
 });
 
+test("a test that asks whether the disk ignores letter case is in the Mac set, and so is one that skips itself over that or over macOS", () => {
+  const letterCase = "depends on the disk ignoring letter case";
+  for (const [source, why] of [
+    ['assertEquals(ignoresLetterCase() ? List.of(kept, "INFO Agent deleted") : List.of("INFO Agent deleted"), logged);', letterCase],
+    ['@Test @EnabledIf("ignoresLetterCase") void oneFolderHasBothNames() {}', letterCase],
+    ['assumeTrue(Files.exists(shouted), "this disk tells letter cases apart");', letterCase],
+    ['Assumptions.assumeTrue(Files.exists(dir.resolve("PROBE/a.json")),\n                "needs a case-insensitive file system");', letterCase],
+    ['assumeFalse(Files.exists(shouted), "needs a case-sensitive disk");', letterCase],
+    ['assumeTrue(Files.exists(DATA_VOLUME), "only macOS shows a folder at a second path");', "branches on the OS"],
+    ['assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");\n/** Found in any letter case, on macOS too. */', undefined],
+    ["void parseIsCaseInsensitive() { assertEquals(WEB, parse(\"Web\"), \"case-insensitive\"); }", undefined],
+  ]) {
+    strictEqual(macSelect(macGraph({ OneTest: source }), MAC_APP).reasons.OneTest, why, source);
+  }
+});
+
 test("a read of os.name acts on the OS unless it is only an argument of .formatted or String.format", () => {
   strictEqual(readsOsName('var os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);'), true);
   strictEqual(readsOsName('return tesseractCommand(System.getProperty("os.name", ""), Play.configuration);'), true);
@@ -274,6 +290,14 @@ test("in this tree, the live-browser classes of the Mac set are the six docs/age
   const { reasons } = macSelect({ edges: new Map(), tests: [...sources.keys()], testSources: sources, routes: "" }, new Map());
   deepStrictEqual(Object.keys(reasons).filter((t) => reasons[t] === "reads JCLAW_PLAYWRIGHT_TEST"),
     ["DatabaseCardReadoutBrowserTest", "JevRunTest", "LocalNetworkToolsTest", "PlaywrightToolTest", "StealthFingerprintTest", "StealthNetworkScreenTest"]);
+});
+
+test("in this tree, the classes that skip a test on Linux over letter case, and name no OS, are in the Mac set", () => {
+  const sources = readTestSources();
+  const { reasons } = macSelect({ edges: new Map(), tests: [...sources.keys()], testSources: sources, routes: "" }, new Map());
+  for (const test of ["AgentLetterCaseTwinsTest", "ApiSkillsControllerTest", "LinkedWorkspaceDeleteRenameTest", "SkillNameIsOneFolderTest"]) {
+    strictEqual(reasons[test], "depends on the disk ignoring letter case", test);
+  }
 });
 
 test("in this tree, the sandbox reads the OS to act on it, and the system prompt only prints it", () => {

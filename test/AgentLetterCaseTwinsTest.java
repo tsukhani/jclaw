@@ -1,3 +1,4 @@
+import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
 import org.junit.jupiter.api.AfterEach;
@@ -99,6 +100,21 @@ class AgentLetterCaseTwinsTest extends FunctionalTest {
         assertEquals(theirs, filesUnder(workspaces.resolve(pair.kept.name)));
         assertEquals(own, filesUnder(workspaces.resolve(RENAMED)));
         assertEquals(2, foldersIn(workspaces).size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void neitherOfAPairCanTakeTheOthersName(boolean older) throws IOException {
+        var pair = pair(older);
+        var before = filesUnder(workspaces);
+
+        var refused = rename(pair.changed, pair.kept.name);
+
+        assertStatus(409, refused);
+        assertEquals("An agent named '" + pair.kept.name + "' already exists",
+                JsonParser.parseString(getContent(refused)).getAsJsonObject().get("message").getAsString());
+        assertEquals(pair.changed.name, Tx.run(() -> Agent.<Agent>findById(pair.changed.id).name));
+        assertEquals(before, filesUnder(workspaces));
     }
 
     @Test

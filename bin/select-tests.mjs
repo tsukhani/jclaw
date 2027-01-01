@@ -174,9 +174,14 @@ export function asGradle(selection, changes, tests) {
 }
 
 // What only a Mac run tests (JF-1585). Jenkins runs every class on Linux, where a live-browser class skips, since
-// JCLAW_PLAYWRIGHT_TEST is unset there, and an OS-branching test takes its Linux side.
+// JCLAW_PLAYWRIGHT_TEST is unset there, and a test that branches on the OS, or on whether the disk ignores letter case
+// as a Mac's does, takes its Linux side.
 const BROWSER_GATE = '"JCLAW_PLAYWRIGHT_TEST"';
-const OS_CONDITION = /@(?:Enabled|Disabled)OnOs\b|\bOS\.current\(\)|\bOS\.[A-Z]+\.isCurrentOs\(\)/;
+const OS_CONDITION =
+  /@(?:Enabled|Disabled)OnOs\b|\bOS\.current\(\)|\bOS\.[A-Z]+\.isCurrentOs\(\)|\bassume(?:True|False)\([^;]*?\b(?:macOS|Mac)\b/;
+// A probe of the disk names neither an OS nor letter case, so the name of the helper that makes it, or the message of
+// the assumption, is what tells it from any other Files.exists.
+const LETTER_CASE = /\bignoresLetterCase\b|\bassume(?:True|False)\([^;]*?(?:\bletter cases?\b|\bcase-(?:in)?sensitive\b)/;
 const OS_NAME_READ = /getProperty\("os\.name"/g;
 const MESSAGE_CALL = /(?:\.formatted|\bString\.format)\s*$/;
 
@@ -207,8 +212,9 @@ export function readsOsName(source) {
 }
 
 /**
- * The test classes only this Mac tests: those that read {@code JCLAW_PLAYWRIGHT_TEST}, those that branch on the OS,
- * and those that depend on an app/ class that does. {@code appSources} maps each app/ class to its source.
+ * The test classes only this Mac tests: those that read {@code JCLAW_PLAYWRIGHT_TEST}, those that branch on the OS or on
+ * whether the disk ignores letter case, and those that depend on an app/ class that branches on the OS.
+ * {@code appSources} maps each app/ class to its source.
  */
 export function macSelect(graph, appSources) {
   const osReaders = [...appSources].filter(([, source]) => readsOsName(source)).map(([cls]) => cls).sort();
@@ -220,6 +226,7 @@ export function macSelect(graph, appSources) {
     const reader = osReaders.find((cls) => graph.edges.get(test)?.has(cls));
     if (source.includes(BROWSER_GATE)) reasons.set(test, "reads JCLAW_PLAYWRIGHT_TEST");
     else if (OS_CONDITION.test(source) || readsOsName(source)) reasons.set(test, "branches on the OS");
+    else if (LETTER_CASE.test(source)) reasons.set(test, "depends on the disk ignoring letter case");
     else if (reader) reasons.set(test, `depends on ${reader}, which reads the OS`);
   }
   const tests = [...reasons.keys()].sort();

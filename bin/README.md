@@ -203,16 +203,21 @@ runs every class on Linux (JF-1585); `--json` gives each one's reason. A class i
 
 - its source reads `JCLAW_PLAYWRIGHT_TEST` as the string `"JCLAW_PLAYWRIGHT_TEST"`: the live-browser classes, which
   skip where it is unset, as on Jenkins;
-- its source branches on the OS: `@EnabledOnOs`, `@DisabledOnOs`, `OS.<NAME>.isCurrentOs()`, `OS.current()`, or a
-  read of `System.getProperty("os.name")` that is not only an argument of `.formatted` or `String.format`, which
-  prints the OS rather than acting on it;
-- it depends directly, by the jdeps graph, on an `app/` class that reads `os.name` by that same rule. Within two
-  hops, 432 of the 1,127 classes depended on one, against 63 directly (2026-12-27).
+- its source branches on the OS: `@EnabledOnOs`, `@DisabledOnOs`, `OS.<NAME>.isCurrentOs()`, `OS.current()`, an
+  `assumeTrue` or `assumeFalse` whose message names macOS or a Mac, or a read of `System.getProperty("os.name")` that
+  is not only an argument of `.formatted` or `String.format`, which prints the OS rather than acting on it;
+- its source depends on whether the disk ignores letter case, as a Mac's does and Jenkins' does not: it names a helper
+  `ignoresLetterCase`, or has an `assumeTrue` or `assumeFalse` whose message says "letter case", "case-sensitive" or
+  "case-insensitive" (JF-44). Name a new probe of the disk so, or word its assumption so;
+- it depends directly, by the jdeps graph, on an `app/` class that reads `os.name` to act on it. Within two hops, 432
+  of the 1,127 classes depended on one, against 63 directly (2026-12-27).
 
-A class whose OS-specific behaviour names no OS, such as one relying on a path only macOS has, is outside the set:
-a macOS-only failure there shows only in a Mac run that includes that class, such as the tests of the ticket that
-changes it, a risk the 2026-12-27 agent-setup audit judged medium-low. On 2026-12-27 the set was 70 of 1,127
-classes: 5 live-browser, 30 branching on the OS, 35 through an `app/` class that reads it.
+A class whose OS-specific behaviour names neither an OS nor letter case, such as one relying on a path only macOS has,
+is outside the set: a macOS-only failure there shows only in a Mac run that includes that class, such as the tests of
+the ticket that changes it, a risk the 2026-12-27 agent-setup audit judged medium-low. On 2026-12-27 the set was 70 of
+1,127 classes: 5 live-browser, 30 branching on the OS, 35 through an `app/` class that reads it. On 2027-01-01 it was
+96 of 1,188, and of the 41 classes in which a Jenkins run of `main` skipped a test it left out three, which skip for
+what a Mac may lack too: the built SPA, scanner API keys and downloaded image weights.
 
 Exit 0 printed a selection; exit 2 means there were no compiled classes, or git or jdeps failed.
 

@@ -935,6 +935,23 @@ class ApiAgentsControllerTest extends FunctionalTest {
     }
 
     @Test
+    void aPutRefusedOnAHalfSetAutocapturePairSavesNoneOfItsOtherFields() {
+        login();
+        seedFallbackProvider();
+        var id = createAgent("jf44-half-pair");
+        var before = getContent(GET("/api/agents/" + id));
+
+        var refused = PUT("/api/agents/" + id, "application/json", """
+                {"acpAllowed": true, "compressionEnabled": true, "memoryAutocaptureEnabled": false,
+                 "compactionProvider": "together", "compactionModel": "fb-model",
+                 "memoryAutocaptureProvider": "together", "description": "changed"}
+                """);
+
+        assertEquals(HALF_SET_AUTOCAPTURE, refusal(refused));
+        assertEquals(before, getContent(GET("/api/agents/" + id)));
+    }
+
+    @Test
     void aPutRefusedWithAConflictSavesNoneOfItsOtherFields() {
         login();
         createAgent("jf294-taken");
@@ -1409,6 +1426,21 @@ class ApiAgentsControllerTest extends FunctionalTest {
                 """.formatted(name))));
         assertEquals(reason, refusal(PUT("/api/agents/" + id, "application/json", "{\"name\": \"" + name + "\"}")));
         assertEquals(List.of("jf44-plain"), agentNames());
+    }
+
+    /** The agent form sends the name with every save, so the rules a stored name breaks must not meet it again. */
+    @Test
+    void anAgentWhoseStoredNameBreaksTheNameRuleStillSavesItsOtherFields() {
+        login();
+        var id = createAgentNamed("Jf44 old.name");
+
+        assertIsOk(PUT("/api/agents/" + id, "application/json",
+                "{\"name\": \"Jf44 old.name\", \"description\": \"saved\", \"memoryAutocaptureEnabled\": false}"));
+
+        assertEquals(List.of("Jf44 old.name", "saved", false), Tx.run(() -> {
+            var agent = Agent.<Agent>findById(id);
+            return List.of(agent.name, agent.description, agent.memoryAutocaptureEnabled);
+        }));
     }
 
     private static List<String> agentNames() {
