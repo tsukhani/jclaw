@@ -159,6 +159,11 @@ public final class SecretProxyFixture implements AutoCloseable {
         });
     }
 
+    /** Take every request to {@code path} whole and close its connection without an answer. */
+    public void hangUpOn(String path) {
+        cutShort.put(path, HttpExchange::close);
+    }
+
     /** Answer every path no route names, the path as the stub decodes it, with what {@code respond} returns. */
     public void replyToEveryOtherPath(Function<Received, Reply> respond) {
         everyOtherPath = respond;

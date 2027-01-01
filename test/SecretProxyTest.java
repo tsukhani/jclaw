@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import play.test.UnitTest;
 import services.EventLogger;
@@ -416,11 +417,11 @@ class SecretProxyTest extends UnitTest {
         }
     }
 
-    /** 5 s is how long Node's and Apache's servers keep an idle connection by default (JF-1815). */
+    /** 2 s is gunicorn's default, the shortest a common server has: Node's and Apache's are 5 s (JF-1815). */
     @ParameterizedTest
     @ValueSource(strings = {"GET", "POST"})
     void aRequestIsAnsweredAlthoughTheServiceClosesConnectionsLeftIdle(String method) throws Exception {
-        try (var service = stub.idleClosingService(Duration.ofSeconds(5));
+        try (var service = stub.idleClosingService(Duration.ofSeconds(2));
              var own = SecretGrants.openForTest(List.of(new SkillSecrets.Usable("demo", "API_KEY", VALUE,
                      List.of(SecretProxyFixture.BOUND + ":" + service.port()))), stub.upstream())) {
             var command = SecretProxyFixture.through(own);
@@ -1050,18 +1051,40 @@ class SecretProxyTest extends UnitTest {
         assertEquals(List.of("helloworld"), bodiesReceived());
     }
 
-    @Test
-    void aStreamedUploadTheServiceAsksToHaveAgainAtOnceIsSentOnceAndTheCommandGetsThe503() throws Exception {
+    /** None, a few bytes, the longest body the proxy reads whole, and one it streams. */
+    private static IntStream uploadSizes() throws Exception {
+        return IntStream.of(0, 10, bufferedBodyLimit(), bufferedBodyLimit() + 5_000);
+    }
+
+    @ParameterizedTest
+    @MethodSource("uploadSizes")
+    void anUploadTheServiceAsksToHaveAgainAtOnceIsSentOnceAndTheCommandGetsThe503(int size) throws Exception {
         stub.replyToEveryOtherPath(_ -> stub.received.size() == 1
                 ? new SecretProxyFixture.Reply(503, Map.of("Retry-After", "0"), "busy".getBytes(StandardCharsets.US_ASCII))
                 : new SecretProxyFixture.Reply(200, Map.of(), "stored".getBytes(StandardCharsets.US_ASCII)));
-        var upload = "a".repeat(bufferedBodyLimit() + 5_000);
+        var upload = "a".repeat(size);
         var end = tunnelEnd(stub.port(), "POST /upload HTTP/1.1\r\nHost: " + SecretProxyFixture.BOUND + ":" + stub.port()
                 + "\r\nContent-Length: " + upload.length() + "\r\n\r\n" + upload, "TLSv1.3");
 
         assertEquals(List.of(upload.length()), bodiesReceived().stream().map(String::length).toList());
         assertEquals("HTTP/1.1 503 Service Unavailable", end.statusLine());
         assertEquals("busy", dechunked(end.body()));
+    }
+
+    /** At two addresses, as most services are: OkHttp's retry sends the request again only when it has another to try. */
+    @ParameterizedTest
+    @ValueSource(strings = {"GET", "POST"})
+    void aRequestTheServiceTakesAndNeverAnswersIsSentOnceAndTheCommandGetsA502(String method) throws Exception {
+        stub.hangUpOn("/hang-up");
+        var loopback = InetAddress.getLoopbackAddress();
+        var twoAddresses = stub.upstream().newBuilder().dns(_ -> List.of(loopback, loopback)).build();
+        try (var own = SecretGrants.openForTest(List.of(), twoAddresses)) {
+            var body = method.equals("POST") ? RequestBody.create("a".getBytes(StandardCharsets.US_ASCII)) : null;
+            assertEquals("502 JClaw could not reach " + SecretProxyFixture.BOUND + ": IOException\n",
+                    answer(SecretProxyFixture.through(own), new Request.Builder().method(method, body)
+                            .url(url(SecretProxyFixture.BOUND, "/hang-up")).build()));
+        }
+        assertEquals(List.of(method + " /hang-up"), stub.received.stream().map(r -> r.method() + " " + r.target()).toList());
     }
 
     @Test

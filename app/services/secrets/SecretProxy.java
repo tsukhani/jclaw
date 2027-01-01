@@ -497,14 +497,14 @@ public final class SecretProxy {
         var media = contentType == null ? null : MediaType.parse(contentType);
         var encoding = contentType == null ? PlaceholderRewriter.Encoding.RAW : PlaceholderRewriter.bodyEncoding(contentType);
         if (!chunked && length == 0) {
-            return new Body(needsBody(head.method()) ? RequestBody.create(new byte[0], media) : null, new byte[0]);
+            return new Body(needsBody(head.method()) ? new WholeBody(media, new byte[0]) : null, new byte[0]);
         }
         BodySource source = chunked ? new ChunkedIn(in) : new LimitedIn(in, length);
         var first = readUpTo(source, BUFFERED_BODY_LIMIT + 1);
         if (first.length <= BUFFERED_BODY_LIMIT) {
             var out = new ByteArrayOutputStream(first.length + 64);
             new PlaceholderRewriter.Substituter(grant, where, encoding, replaced).feed(first, first.length, true, out);
-            return new Body(RequestBody.create(out.toByteArray(), media), first);
+            return new Body(new WholeBody(media, out.toByteArray()), first);
         }
         return new Body(new StreamingBody(media, first, source,
                 new PlaceholderRewriter.Substituter(grant, where, encoding, replaced)), null);
@@ -552,18 +552,12 @@ public final class SecretProxy {
         return method.equals("POST") || method.equals("PUT") || method.equals("PATCH");
     }
 
-    /** A long body, rewritten as it streams; a refused placeholder found partway aborts the upload. */
-    private static final class StreamingBody extends RequestBody {
+    /** A request body OkHttp may send only once, even to a service that asks for it again. */
+    private abstract static class SentOnce extends RequestBody {
         private final @Nullable MediaType media;
-        private final byte[] first;
-        private final BodySource rest;
-        private final PlaceholderRewriter.Substituter substituter;
 
-        StreamingBody(@Nullable MediaType media, byte[] first, BodySource rest, PlaceholderRewriter.Substituter substituter) {
+        SentOnce(@Nullable MediaType media) {
             this.media = media;
-            this.first = first;
-            this.rest = rest;
-            this.substituter = substituter;
         }
 
         @Override
@@ -571,15 +565,52 @@ public final class SecretProxy {
             return media;
         }
 
-        @Override
-        public long contentLength() {
-            return -1;
-        }
-
-        /** Else OkHttp sends the body again on a 503 with Retry-After: 0, and {@code rest} is spent by then. */
+        /**
+         * Else OkHttp sends the request again on a 503 with Retry-After: 0, whatever {@code retryOnConnectionFailure}
+         * says: the command never learns of the 503 (JF-1815), and a streamed body is spent by then (JF-1783).
+         */
         @Override
         public boolean isOneShot() {
             return true;
+        }
+    }
+
+    /** A body read and rewritten whole, sent with its length. */
+    private static final class WholeBody extends SentOnce {
+        private final byte[] bytes;
+
+        WholeBody(@Nullable MediaType media, byte[] bytes) {
+            super(media);
+            this.bytes = bytes;
+        }
+
+        @Override
+        public long contentLength() {
+            return bytes.length;
+        }
+
+        @Override
+        public void writeTo(BufferedSink sink) throws IOException {
+            sink.write(bytes);
+        }
+    }
+
+    /** A long body, rewritten as it streams; a refused placeholder found partway aborts the upload. */
+    private static final class StreamingBody extends SentOnce {
+        private final byte[] first;
+        private final BodySource rest;
+        private final PlaceholderRewriter.Substituter substituter;
+
+        StreamingBody(@Nullable MediaType media, byte[] first, BodySource rest, PlaceholderRewriter.Substituter substituter) {
+            super(media);
+            this.first = first;
+            this.rest = rest;
+            this.substituter = substituter;
+        }
+
+        @Override
+        public long contentLength() {
+            return -1;
         }
 
         @Override
