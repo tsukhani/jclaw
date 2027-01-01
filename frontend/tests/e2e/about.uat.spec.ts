@@ -17,7 +17,7 @@ test.describe('UAT-32 About dialog', () => {
     const dialog = page.getByRole('dialog', { name, exact: true })
     await expect(dialog.getByTestId('about-version')).toHaveText(`Version ${status.applicationVersion}`)
     await expect(dialog.getByRole('link', { name: 'Release Notes' }))
-      .toHaveAttribute('href', new RegExp(`/releases/tag/v${status.applicationVersion.replaceAll('.', String.raw`\.`)}$`))
+      .toHaveAttribute('href', new RegExp(`/releases/tag/v${status.applicationVersion.replaceAll('.', '[.]')}$`))
 
     const detail = (label: string) => dialog.getByTestId('about-details').locator('div', { hasText: label }).locator('dd')
     await expect(detail('Framework')).toHaveText(status.frameworkVersion)
