@@ -611,6 +611,16 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
     }
 
     @Test
+    void thePageOfAProviderWithNoModelsNamesItByItsLabel() {
+        seedProvider("vllm", "");
+
+        openProviderPage("vllm");
+
+        assertEquals("⚙️ <b>Model Configuration</b>\n\nProvider: <b>vLLM</b>\n<i>No models configured for this provider.</i>",
+                sentText("editMessageText"));
+    }
+
+    @Test
     void everyBuiltInLabelIsShownAndNoneIsWrittenAgainInTheKeyboard() throws Exception {
         var source = Files.readString(Path.of("app/channels/TelegramModelKeyboard.java"));
         ProviderLabels.BUILT_IN.forEach((name, label) -> {
