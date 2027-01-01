@@ -130,6 +130,29 @@ class TaskRunCancelRaceTest extends FunctionalTest {
         assertEquals("COMPLETED The report.", statusAndSummary());
     }
 
+    /** JF-1805: a run that has ended closes its task no more, so a task brought back to RUNNING would stay there. */
+    @Test
+    void aCanceledTaskBroughtBackWhileTheEndOfItsRunIsBeingSavedGoesBackToWaiting() {
+        Long taskId = Tx.run(() -> TaskRun.<TaskRun>findById(runId).task.id);
+        assertTrue(TaskRunRegistry.tryClaimTask(taskId), "as the fire holds it until it has delivered");
+        try {
+            Tx.run(() -> {
+                Task task = Task.findById(taskId);
+                task.status = Task.Status.CANCELLED;
+                task.save();
+            });
+
+            var response = RaceFixture.whileSaving(() -> sink().onComplete("The report."),
+                    () -> POST("/api/tasks/" + taskId + "/reenable", "application/json", ""));
+
+            assertIsOk(response);
+        } finally {
+            TaskRunRegistry.releaseTask(taskId);
+        }
+        assertEquals(Task.Status.ACTIVE, Tx.run(() -> Task.<Task>findById(taskId).status));
+        assertEquals("COMPLETED The report.", statusAndSummary());
+    }
+
     /** A stopped JVM leaves its run RUNNING until the boot sweep closes it, and nothing here would close the task. */
     @Test
     void aCanceledTaskWhoseRunNoFireHereHoldsGoesBackToWaiting() {
