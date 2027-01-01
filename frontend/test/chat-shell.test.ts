@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
+import { compileStyle, parse } from '@vue/compiler-sfc'
 import { defineComponent, h, nextTick, ref, type Ref } from 'vue'
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
 import ChatShellToggle from '~/components/chat/shell/ChatShellToggle.vue'
@@ -12,6 +13,7 @@ import { ARRIVAL_SETTLE_MS, createChatShell, placeSlots, provideChatShell, type 
 import type { ChecklistProgress } from '~/composables/useChatChecklist'
 import type { ConversationOutline } from '~/types/api'
 import { clickWithPointer, stubFocusVisible } from './focus-visible'
+import { frontendSource } from './list-markers'
 
 // jsdom lays nothing out, so the frame's ResizeObserver is fed the sizes a browser would measure.
 const observers: Array<{ callback: ResizeObserverCallback, targets: Element[] }> = []
@@ -605,6 +607,33 @@ describe('ChatShell', () => {
     expect(wrapper.find('[data-testid="chat-dock"]').text()).toBe('Submit answer')
     expect(wrapper.find('[data-testid="composer"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-overlay-host"]').classes()).toContain('flex-1')
+  })
+
+  it('is out of sight for 400 ms while a chat opens, and then shows by itself, however slow the messages are', async () => {
+    const Page = defineComponent({
+      setup() {
+        provideChatShell(createChatShell())
+        return () => h(ChatShell, { opening: true })
+      },
+    })
+    const wrapper = await mountSuspended(Page, { attachTo: document.body })
+    mounted.push(wrapper)
+    const shell = wrapper.get('[data-testid="chat-shell"]').element
+    const id = [...shell.attributes].map(attribute => attribute.name).find(name => name.startsWith('data-v-'))!
+    const [style] = parse(frontendSource('components/chat/shell/ChatShell.vue')).descriptor.styles
+    const sheet = document.createElement('style')
+    sheet.textContent = compileStyle({ id, source: style!.content, filename: 'ChatShell.vue', scoped: style!.scoped }).code
+    document.head.append(sheet)
+    mounted.push({ unmount: () => sheet.remove() })
+
+    // jsdom runs no animation, so this reads what it does. Its one keyframe is the first, so once it ends the frame has
+    // its own opacity again.
+    const { animationName, animationDelay, animationDuration, animationTimingFunction, animationIterationCount, animationPlayState, opacity } = getComputedStyle(shell)
+    expect({ animationDelay, animationDuration, animationTimingFunction, animationIterationCount, animationPlayState, opacity }).toEqual({
+      animationDelay: '0s', animationDuration: '0.4s', animationTimingFunction: 'steps(1)', animationIterationCount: '1', animationPlayState: 'running', opacity: '1',
+    })
+    const keyframes = [...sheet.sheet!.cssRules].filter(rule => rule instanceof CSSKeyframesRule).map(rule => rule.cssText.replace(/\s+/g, ' '))
+    expect(keyframes).toEqual([`@keyframes ${animationName} { 0% { opacity: 0; } }`])
   })
 
   it('keeps the overlay host from growing, and shows no slot or toggle, while no conversation is open', async () => {

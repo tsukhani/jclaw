@@ -1822,8 +1822,11 @@ describe('Chat page — address bar', () => {
 describe('Chat page — a chat opened by its link', () => {
   const HERO = 'Chat with your agent'
 
-  /** Serves conversation 971, which the web chats of the selected agent do not list, once `release` is called. */
-  function setupLinkedChat() {
+  /**
+   * Serves conversation 971, which the web chats of the selected agent do not list, once `release` is called, and its
+   * messages once `messages` is over.
+   */
+  function setupLinkedChat(messages: Promise<unknown> = Promise.resolve()) {
     setupBaseChatApi()
     let release!: () => void
     const held = new Promise<void>(resolve => (release = resolve))
@@ -1840,10 +1843,13 @@ describe('Chat page — a chat opened by its link', () => {
         preview: 'from Telegram', createdAt: '2026-05-16T10:00:00Z', updatedAt: '2026-05-16T10:00:01Z',
       }
     })
-    registerEndpoint('/api/conversations/971/messages', () => [
-      { id: 2700, role: 'user', content: 'a message from Telegram', createdAt: '2026-05-16T10:00:00Z' },
-    ])
-    return { release, refuse: () => {
+    const askedForMessages = vi.fn()
+    registerEndpoint('/api/conversations/971/messages', async () => {
+      askedForMessages()
+      await messages
+      return [{ id: 2700, role: 'user', content: 'a message from Telegram', createdAt: '2026-05-16T10:00:00Z' }]
+    })
+    return { release, askedForMessages, refuse: () => {
       status = 404
       release()
     } }
@@ -1940,6 +1946,23 @@ describe('Chat page — a chat opened by its link', () => {
     expect(shellClasses(component)).toContain('chat-opening')
 
     link.release()
+    await vi.waitFor(() => expect(component.text()).toContain('a message from Telegram'))
+    expect(shellClasses(component)).not.toContain('chat-opening')
+  })
+
+  it('keeps the chat out of sight once it is found, for as long as its messages have not arrived', async () => {
+    let arrive!: () => void
+    const link = setupLinkedChat(new Promise<void>(resolve => (arrive = resolve)))
+    const component = await open()
+    await flushPromises()
+
+    link.release()
+    // The page asks for the messages of a chat it has found.
+    await vi.waitFor(() => expect(link.askedForMessages).toHaveBeenCalled())
+    await flushPromises()
+    expect(shellClasses(component)).toContain('chat-opening')
+
+    arrive()
     await vi.waitFor(() => expect(component.text()).toContain('a message from Telegram'))
     expect(shellClasses(component)).not.toContain('chat-opening')
   })
