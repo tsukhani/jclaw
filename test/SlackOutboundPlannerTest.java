@@ -43,7 +43,8 @@ class SlackOutboundPlannerTest extends TransactionalUnitTest {
         var files = SlackOutboundPlanner.fileSegments("See [the report](<report.pdf>).", agent.name);
 
         assertEquals(1, files.size());
-        assertTrue(files.getFirst().file().getName().contains("report"));
+        assertEquals("report.pdf", files.getFirst().sentName());
+        assertEquals("See the report", files.getFirst().caption());
     }
 
     @Test

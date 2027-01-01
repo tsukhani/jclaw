@@ -306,7 +306,7 @@ final class TelegramMediaSender {
         return IntStream.range(0, items.size()).mapToObj(i -> {
             var fs = items.get(i);
             var file = fs.file();
-            var name = fs.displayName() != null ? fs.displayName() : file.getName();
+            var name = fs.sentName();
             String itemCaption = i == 0 && caption != null && !caption.isBlank() ? caption : null;
             return buildInputMedia(fs.kind(), file, name, itemCaption);
         }).toList();

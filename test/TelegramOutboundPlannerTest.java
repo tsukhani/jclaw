@@ -1,8 +1,12 @@
 import channels.TelegramOutboundPlanner;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import services.AgentService;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.IntStream;
 
 /**
@@ -528,6 +532,70 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         assertEquals(2, group.items().size());
         assertEquals("Here are the shots:", group.caption(),
                 "lead-in prose must become the album caption (first item)");
+    }
+
+    @Test
+    void anAlbumsCaptionKeepsEachPhotosLinkTextAsTheSentenceRead() {
+        var agent = AgentService.create("planner-phrases", "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "a.png", "a");
+        AgentService.writeWorkspaceFile(agent.name, "b.png", "b");
+
+        var phrases = TelegramOutboundPlanner.plan("Here are [the front](<a.png>) and [the back](<b.png>)", agent.name);
+        var names = TelegramOutboundPlanner.plan("Here are [a.png](<a.png>) and [b.png](<b.png>)", agent.name);
+
+        assertEquals("Here are the front and the back", onlyMediaGroup(phrases).caption());
+        assertEquals("Here are", onlyMediaGroup(names).caption());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1024, 1", "1025, 0"})
+    void photosShareAnAlbumOnlyWhileTheirLinkTextsFitOneCaption(int captionLength, int albums) {
+        var agent = AgentService.create("planner-album-cap-" + captionLength, "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "a.png", "a");
+        AgentService.writeWorkspaceFile(agent.name, "b.png", "b");
+        var front = "f".repeat(600);
+        var back = "b".repeat(captionLength - front.length() - 1);
+
+        var segments = TelegramOutboundPlanner.plan(
+                "[" + front + "](<a.png>) [" + back + "](<b.png>)", agent.name);
+
+        assertEquals(albums, mediaGroupCount(segments));
+        assertEquals(albums == 1 ? List.of(front + " " + back) : List.of(front, back), captions(segments));
+    }
+
+    @Test
+    void aPhraseTooLongForACaptionWithItsProseStaysInTheProse() {
+        var agent = AgentService.create("planner-long-phrase", "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "r.pdf", "x");
+        // 1,024 characters fit a caption; the link's text takes this past it.
+        var prose = "p".repeat(1020) + " ";
+
+        var segments = TelegramOutboundPlanner.plan(prose + "[the report](<r.pdf>)", agent.name);
+
+        assertEquals(new TelegramOutboundPlanner.TextSegment(prose + "the report"), segments.getFirst());
+        assertEquals(List.of(), captions(segments));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[report.pdf](<out/report.pdf>)", "[report](<out/report.pdf>)", "[`report.pdf`](<out/report.pdf>)",
+            "[out/report.pdf](<out/report.pdf>)", "[Q3 Report.pdf](<out/report.pdf>)", "![Screenshot](<out/shot.png>)"})
+    void linkTextThatOnlyNamesTheFileOrDescribesAnImageAddsNoCaption(String link) {
+        var agent = AgentService.create("planner-names-" + System.nanoTime(), "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "out/report.pdf", "x");
+        AgentService.writeWorkspaceFile(agent.name, "out/shot.png", "x");
+
+        var segments = TelegramOutboundPlanner.plan(link, agent.name);
+
+        assertEquals(List.of(), captions(segments));
+        assertTrue(segments.stream().allMatch(TelegramOutboundPlanner.FileSegment.class::isInstance), segments::toString);
+    }
+
+    private static List<String> captions(List<TelegramOutboundPlanner.Segment> segments) {
+        return segments.stream().map(s -> switch (s) {
+            case TelegramOutboundPlanner.FileSegment fs -> fs.caption();
+            case TelegramOutboundPlanner.MediaGroupSegment mg -> mg.caption();
+            case TelegramOutboundPlanner.TextSegment _ -> null;
+        }).filter(Objects::nonNull).toList();
     }
 
     @Test

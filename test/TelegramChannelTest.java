@@ -8,6 +8,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.commands.BotCommand;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
@@ -26,7 +28,9 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * Unit tests for {@link TelegramChannel} outbound paths (photo upload
@@ -1719,6 +1723,52 @@ class TelegramChannelTest extends TransactionalUnitTest {
         } finally {
             TelegramChannel.clearForTest(token);
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"sendDocument, report.pdf", "sendAudio, report.mp3", "sendVideo, report.mp4", "sendVoice, report.ogg",
+            "sendPhoto, report.png"})
+    void aFileLinkedByAPhraseArrivesUnderItsOwnNameWithThePhraseAboveIt(String method, String fileName) {
+        String token = "link-name-" + System.nanoTime();
+        var agent = AgentService.create("link-name-agent-" + System.nanoTime(), "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "out/" + fileName, "x");
+        try {
+            TelegramChannel.installForTest(token, mock.telegramUrl());
+            assertTrue(TelegramChannel.forToken(token)
+                    .sendText("12345", "Here it is: [the report](<out/" + fileName + ">)", agent).ok());
+
+            assertEquals(List.of(fileName), fileNamesSentTo(method));
+            assertTrue(firstBodyFor(method).contains("\r\n\r\nHere it is: the report\r\n"),
+                    () -> "the caption must read as the sentence did: " + firstBodyFor(method));
+        } finally {
+            TelegramChannel.clearForTest(token);
+        }
+    }
+
+    @Test
+    void anAlbumsPhotosArriveUnderTheirOwnNames() {
+        String token = "album-names-" + System.nanoTime();
+        var agent = AgentService.create("album-names-agent", "openrouter", "gpt-4.1");
+        var items = Stream.of("a.png", "b.png").map(name -> {
+            AgentService.writeWorkspaceFile(agent.name, name, "x");
+            return new TelegramOutboundPlanner.FileSegment("a view",
+                    AgentService.workspacePath(agent.name).resolve(name).toFile(), true, false,
+                    TelegramOutboundPlanner.MediaKind.PHOTO);
+        }).toList();
+        try {
+            TelegramChannel.installForTest(token, mock.telegramUrl());
+            assertTrue(TelegramChannel.forToken(token).sendMediaGroup("12345", items, null, null, null));
+
+            assertEquals(List.of("a.png", "b.png"), fileNamesSentTo("sendMediaGroup"));
+        } finally {
+            TelegramChannel.clearForTest(token);
+        }
+    }
+
+    /** The name each file of the first {@code methodName} request was uploaded under, in order. */
+    private List<String> fileNamesSentTo(String methodName) {
+        return Pattern.compile("filename=\"([^\"]*)\"").matcher(firstBodyFor(methodName)).results()
+                .map(m -> m.group(1)).toList();
     }
 
     @Test

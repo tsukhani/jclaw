@@ -491,7 +491,7 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
     private void uploadLinkedFiles(String fullText) {
         if (agentName == null || fullText.isBlank()) return;
         for (var fs : SlackOutboundPlanner.fileSegments(fullText, agentName)) {
-            upload(fs.file(), fs.displayName(), SlackOutboundPlanner.caption(fs));
+            upload(fs.file(), fs.sentName(), SlackOutboundPlanner.caption(fs));
         }
     }
 

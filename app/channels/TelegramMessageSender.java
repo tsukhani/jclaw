@@ -345,7 +345,7 @@ final class TelegramMessageSender {
                                     boolean firstChunk, String mode) {
         var reply = TelegramSendPolicy.replyParamsFor(replyToMessageId, firstChunk, mode);
         var file = fs.file();
-        var name = fs.displayName();
+        var name = fs.sentName();
         var caption = fs.caption();
         try {
             return switch (fs.kind()) {

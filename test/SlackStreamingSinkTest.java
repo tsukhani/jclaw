@@ -309,7 +309,7 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         var f = new FakeSlacker();
         var sink = new SlackStreamingSink("C-linked", null, "U1", f, 0L, agent.name);
 
-        sink.seal("The story is saved as [annealing.md](annealing.md), and again [here](annealing.md).");
+        sink.seal("The story is saved as [the story](annealing.md), and again [here](annealing.md).");
 
         assertEquals(List.of("annealing.md"), f.uploaded);
     }

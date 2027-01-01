@@ -240,6 +240,9 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
         assertEquals(1, server.countRequests("sendVoice"),
                 "a generated .ogg clip must route to sendVoice by extension; requests=" + server.requests());
         assertEquals(0, server.countRequests("sendPhoto"), "a voice clip must not go out as a photo");
+        // Stored as <uuid>.png, since the store knows no audio type: the name sent is the tool's.
+        var voice = server.requests().stream().filter(r -> r.method().equalsIgnoreCase("sendVoice")).findFirst().orElseThrow();
+        assertTrue(voice.body().contains("filename=\"speaker-1.ogg\""), voice.body());
     }
 
     @Test
@@ -404,11 +407,11 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
         sink.seal(finalResponse);
     }
 
-    private void assertUploadedOnce(String label) {
+    private void assertUploadedOnce(String fileName) {
         assertEquals(1, server.countRequests("deleteMessage"), "the placeholder goes: " + server.requests());
         assertEquals(1, server.countRequests("sendDocument"), "the file is uploaded: " + server.requests());
         var upload = server.requests().stream().filter(r -> r.method().equalsIgnoreCase("sendDocument")).findFirst().orElseThrow();
-        assertTrue(upload.body().contains("filename=\"" + label + "\""), upload.body());
+        assertTrue(upload.body().contains("filename=\"" + fileName + "\""), upload.body());
     }
 
     private void assertEditedInPlace() {
@@ -432,7 +435,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
 
         sealStreamed("Here it is: [the report](/api/agents/" + agent.id + "/files/report-1809.csv)");
 
-        assertUploadedOnce("the report");
+        assertUploadedOnce("report-1809.csv");
     }
 
     @Test

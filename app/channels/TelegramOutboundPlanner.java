@@ -4,6 +4,7 @@ import org.jspecify.annotations.Nullable;
 import services.AgentService;
 import services.EventLogger;
 import services.WorkspaceFiles;
+import utils.Filenames;
 import utils.WorkspacePathGuard;
 
 import java.io.File;
@@ -12,11 +13,15 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Gatherers;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * Segments an outbound agent response into ordered text + file chunks so the
@@ -130,7 +135,8 @@ public final class TelegramOutboundPlanner {
      * File segment dispatched via the matching {@code trySend*} method per
      * {@link #kind}.
      *
-     * @param displayName  filename hint shown to the user
+     * @param displayName  the link's text; {@link #sentName} is the file's
+     *                     name as the channel sends it
      * @param file         on-disk file to upload
      * @param isImage      true when the file should ride as a photo (rendered
      *                     inline) vs a document (file chip). Retained alongside
@@ -162,6 +168,14 @@ public final class TelegramOutboundPlanner {
         /** Return a copy of this segment with {@code newCaption} attached. */
         public FileSegment withCaption(@Nullable String newCaption) {
             return new FileSegment(displayName, file, isImage, isBackground, kind, newCaption);
+        }
+
+        /**
+         * The link's text when it names the file, with the same extension, and otherwise the file's own name: a file
+         * saved as "the report" opens in nothing.
+         */
+        public String sentName() {
+            return namesFile(displayName, file) ? displayName : file.getName();
         }
     }
 
@@ -235,7 +249,7 @@ public final class TelegramOutboundPlanner {
             while (j < segments.size()) {
                 var seg = segments.get(j);
                 if (seg instanceof FileSegment fs
-                        && (isGroupEligible(fs) || (fs.isBackground() && !run.isEmpty()))) {
+                        && (joinsRun(fs, run) || (fs.isBackground() && !run.isEmpty()))) {
                     if (fs.isBackground()) trailingBg.add(fs); else run.add(fs);
                     j++;
                 } else if (seg instanceof TextSegment(String prose)
@@ -260,6 +274,40 @@ public final class TelegramOutboundPlanner {
         return out;
     }
 
+    private static boolean namesFile(String linkText, File file) {
+        var extension = Filenames.extensionOf(file.getName());
+        return !extension.isEmpty() && extension.equalsIgnoreCase(Filenames.extensionOf(linkText))
+                && linkText.indexOf('/') < 0 && linkText.indexOf('\\') < 0;
+    }
+
+    /** Whether {@code linkText} tells the reader more than {@link FileSegment#sentName} does. */
+    private static boolean saysMoreThanName(String linkText, File file) {
+        var name = file.getName();
+        var stem = name.substring(0, name.length() - Filenames.extensionOf(name).length());
+        return !namesFile(linkText, file) && !linkText.contains(name) && !linkText.equalsIgnoreCase(stem);
+    }
+
+    private static boolean joinsRun(FileSegment fs, List<FileSegment> run) {
+        if (!isGroupEligible(fs)) return false;
+        var caption = albumCaption(Stream.concat(run.stream(), Stream.of(fs)).toList());
+        return caption == null || caption.length() <= CAPTION_MAX;
+    }
+
+    /**
+     * Telegram shows an album's first caption alone, so a later item's joins it when it ends in that item's link text
+     * ({@link #processMatch}); one that is only the prose between two links, such as "and", does not.
+     */
+    private static @Nullable String albumCaption(List<FileSegment> items) {
+        var kept = IntStream.range(0, items.size())
+                .filter(i -> i == 0 || endsInLinkText(items.get(i)))
+                .mapToObj(i -> items.get(i).caption()).filter(Objects::nonNull).collect(Collectors.joining(" "));
+        return kept.isEmpty() ? null : kept;
+    }
+
+    private static boolean endsInLinkText(FileSegment fs) {
+        return fs.caption() != null && fs.caption().endsWith(fs.displayName());
+    }
+
     /** A foreground photo or video FileSegment — the only kinds Telegram bundles into an album. */
     private static boolean isGroupEligible(FileSegment fs) {
         return !fs.isBackground()
@@ -268,8 +316,7 @@ public final class TelegramOutboundPlanner {
 
     /**
      * Emit {@code run} as one or more {@link MediaGroupSegment}s, chunked at
-     * {@link #MEDIA_GROUP_MAX}. The first item's folded caption becomes the
-     * album caption (Telegram surfaces the first item's caption as the album's).
+     * {@link #MEDIA_GROUP_MAX}, each captioned by {@link #albumCaption}.
      */
     private static void emitGroups(List<Segment> out, List<FileSegment> run) {
         for (var chunk : run.stream().gather(Gatherers.windowFixed(MEDIA_GROUP_MAX)).toList()) {
@@ -279,7 +326,7 @@ public final class TelegramOutboundPlanner {
             if (chunk.size() == 1) {
                 out.add(chunk.getFirst());
             } else {
-                out.add(new MediaGroupSegment(chunk, chunk.getFirst().caption()));
+                out.add(new MediaGroupSegment(chunk, albumCaption(chunk)));
             }
         }
     }
@@ -344,13 +391,18 @@ public final class TelegramOutboundPlanner {
         // /api/agents/... URL — a visible-but-broken link in Telegram.
         // Cutting the match out uniformly means the surrounding text stays
         // clean regardless of how many times the LLM mentions the file.
+        boolean firstMention = seenFiles.add(canonicalPath(resolved));
         String before = markdown.substring(cursor, matcher.start());
+        // An image's alt text stands in for the picture, so it is not prose.
+        if (firstMention && !matcher.group().startsWith("!") && saysMoreThanName(display, resolved)) {
+            before += display;
+        }
         if (!before.isEmpty()) {
             appendOrMergeText(segments, before);
         }
         int newCursor = matcher.end();
 
-        if (!seenFiles.add(canonicalPath(resolved))) return newCursor;
+        if (!firstMention) return newCursor;
 
         MediaKind kind = classify(resolved.getName());
         boolean isImage = kind == MediaKind.PHOTO;
