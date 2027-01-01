@@ -55,8 +55,8 @@ const exchanges = (prompts: number): Row[] => Array.from({ length: prompts * 2 }
   createdAt: NOW, toolCalls: null, toolResults: null,
 }))
 // Each reply runs to several lines, so a column a docking slot narrows rewraps it and the transcript grows; past three
-// screens at either width, it shows the outline by its height.
-const longMessages: Row[] = Array.from({ length: 30 }, (_, i) => ({
+// screens in a window of common height, it shows the outline by its height; its 20 prompts show it in a taller one.
+const longMessages: Row[] = Array.from({ length: 40 }, (_, i) => ({
   ...exchanges(1)[i % 2]!,
   id: 101 + i,
   content: i % 2
@@ -421,9 +421,9 @@ const midSession: MidSession[] = [
   },
   {
     slot: 'outline',
-    size: { width: 1440, height: 900 },
-    // Background work docks the rail as the conversation opens, and the outline's read answers only after the reader
-    // has settled.
+    // Under three screens in so tall a window, so the outline waits for its read to count the prompts: by its height it
+    // would dock with the messages. Background work docks the rail as the conversation opens.
+    size: { width: 1440, height: 3000 },
     setup: { running: 3, held: ['outline'] },
     already: 'rail',
     arrive: (server) => {
@@ -592,9 +592,10 @@ for (const scheme of ['light', 'dark'] as const) test.describe(`UAT-27 Chat side
   })
 
   test('focus inside the docked outline moves to its toggle as narrower windows slim it and then leave it no room', async ({ page }) => {
-    // At 1440 both fit, so whichever read answers first docks first, and a narrower window keeps the first one's dock:
-    // the outline slims only beside a rail that was there before it.
-    const server = await openChat(page, { width: 1440, height: 900 }, { ...BUSY, held: ['outline'] })
+    // At 1440 both fit, so whichever arrives first docks first, and a narrower window keeps the first one's dock: the
+    // outline slims only beside a rail that was there before it. In so tall a window the transcript is under three
+    // screens, so the outline waits for its read.
+    const server = await openChat(page, { width: 1440, height: 3000 }, { ...BUSY, held: ['outline'] })
     await expect(docked(page, 'rail')).toBeVisible()
     server.answer('outline')
     await expect(docked(page, 'outline')).toBeVisible()
