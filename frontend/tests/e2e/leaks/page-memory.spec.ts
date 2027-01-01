@@ -43,7 +43,7 @@ const ADDRESSES = process.env.JCLAW_LEAK_PAGES?.split(',') ?? [
   ...PAGES.flatMap(p => p.includes('[[') ? [p.replace(/\/\[\[\w+\]\]$/, ''), p] : [p]),
   '/chat?conversation=[id]',
   ...SECTIONS,
-].sort()
+].sort((a, b) => a.localeCompare(b))
 
 /** Where an address names a record, the one to open: the page that lists them says which there are. */
 const RECORDS: Record<string, { list: string, key: string, size?: string }> = {
@@ -65,7 +65,7 @@ async function addressOf(page: Page, address: string) {
   test.skip(rows.length === 0, `no record to open ${address} with`)
   const size = record.size
   if (size) rows.sort((a, b) => Number(b[size] ?? 0) - Number(a[size] ?? 0))
-  return address.replace(/\[+\w+\]+/, encodeURIComponent(rows[0]![record.key]!))
+  return address.replace(/\[\[?\w+\]\]?/, encodeURIComponent(rows[0]![record.key]!))
 }
 
 /** Counts the page's API calls by path, which shows that its polls ran. */
