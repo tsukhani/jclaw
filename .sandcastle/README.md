@@ -825,7 +825,8 @@ repository's settings file has its `limits`.
 Run from `.sandcastle/`. None makes a model call.
 
 - `pnpm run check`: typecheck plus the offline logic checks, `check.ts` and every `multi/*.check.ts`. One of the latter
-  imports `multi/check-home.ts` first, which gives it a throwaway `FACTORY_HOME`.
+  imports `multi/check-home.ts` first, which gives it a throwaway `FACTORY_HOME`. `./jclaw.sh land` runs it for a branch
+  that changes a file it reads ([land-checks.mjs](../bin/README.md#land-checksmjs)).
 - `pnpm exec tsx multi/isolation-check.ts` runs containers of two made-up repositories at once, in about a minute. Each must
   reach its own hosts, code and caches and none of the other's, write no more of the clone's `.git` than a commit needs,
   and keep running when the other breaks. Run it before merging a new version of Sandcastle.

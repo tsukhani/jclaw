@@ -40,7 +40,25 @@ class LandCommandScriptTest extends UnitTest {
               process.exit(Number(readFileSync(`exit-${command}`, "utf8")));
             }
             """;
-    private static final String EVERY_CHECK = "check --backend-only\nsonar\ntests\ncheck-arch\n";
+    private static final String UP_TO_CHECK_ARCH = "check --backend-only\nsonar\ntests\ncheck-arch\n";
+    private static final String EVERY_CHECK = UP_TO_CHECK_ARCH + "factory\n";
+
+    /** Gradle, for the real {@code check-arch}: each test class it is asked for passes, {@code BTest} aside. */
+    private static final String GRADLEW = """
+            #!/bin/sh
+            echo "gradlew $*" >> "$LAND_TEST_CALLS"
+            mkdir -p build/test-results/test
+            failures=0
+            for class in "$@"; do
+              case "$class" in
+                BTest) failures=1; echo "BTest > aLimitHolds() FAILED" ;;
+                *Test) ;;
+                *) continue ;;
+              esac
+              echo "<testsuite name=\\"$class\\" tests=\\"1\\" failures=\\"$failures\\" errors=\\"0\\">" > "build/test-results/test/TEST-$class.xml"
+            done
+            exit $failures
+            """;
 
     @TempDir Path tmp;
     private Path main;
@@ -67,8 +85,7 @@ class LandCommandScriptTest extends UnitTest {
         write(main, "app/A.java", "class A {}\n");
         commit(main, "base");
         git(main, "worktree", "add", "-q", "-b", BRANCH, worktree.toString(), "main");
-        write(worktree, "jclaw.sh", STAND_IN);
-        Files.setPosixFilePermissions(worktree.resolve("jclaw.sh"), PosixFilePermissions.fromString("rwxr-xr-x"));
+        executable(worktree.resolve("jclaw.sh"), STAND_IN);
         write(worktree, "app/B.java", "class B {}\n");
         commit(worktree, "the ticket's change");
     }
@@ -122,7 +139,7 @@ class LandCommandScriptTest extends UnitTest {
         var run = land(BRANCH);
 
         assertEquals(1, run.exit(), run.out());
-        assertEquals(EVERY_CHECK, Files.readString(calls));
+        assertEquals(UP_TO_CHECK_ARCH, Files.readString(calls));
     }
 
     @Test
@@ -148,7 +165,7 @@ class LandCommandScriptTest extends UnitTest {
 
         assertEquals(1, run.exit(), run.out());
         assertEquals(before, git(main, "rev-parse", "main"));
-        assertEquals(EVERY_CHECK, Files.readString(calls));
+        assertEquals(UP_TO_CHECK_ARCH, Files.readString(calls));
         assertEquals("Not landed: ./jclaw.sh check-arch failed on " + BRANCH + ", and main has not moved. The failing "
                 + "step's log:\n  " + worktree.resolve("logs/test-backend.log") + "\n", lastTwoLines(run.out()));
     }
@@ -161,7 +178,7 @@ class LandCommandScriptTest extends UnitTest {
         var run = land(BRANCH);
 
         assertEquals(0, run.exit(), run.out());
-        assertEquals("check --backend-only\nsonar\ntests\nwait\ncheck-arch with ATest,BTest\n", Files.readString(calls));
+        assertEquals("check --backend-only\nsonar\ntests\nwait\ncheck-arch with ATest,BTest\nfactory\n", Files.readString(calls));
     }
 
     @Test
@@ -180,6 +197,56 @@ class LandCommandScriptTest extends UnitTest {
         assertTrue(run.out().endsWith("Not landed: ./jclaw.sh check-arch failed on " + BRANCH + ", and main has not moved. "
                 + "The failing step's log:\n  " + worktree.resolve("logs/test-backend.log")
                 + "\nIts failed tests:\n  ATest > aLimitHolds()\n  BTest > theNames[2] ab > c\n"), run.out());
+    }
+
+    /** The worktree's check-arch is this checkout's here: it has to add the branch's own classes to the rule checks. */
+    @Test
+    void theBranchsOwnFailingTestRefusesTheLanding() throws Exception {
+        Files.copy(REPO.resolve("jclaw.sh"), worktree.resolve("real-jclaw.sh"));
+        write(worktree, "jclaw.sh", STAND_IN + """
+                if [ "$1" = check-arch ]; then
+                  exec env PATH="$PWD/prerequisites:$PATH" JCLAW_PLAYWRIGHT_TEST=0 /bin/bash ./real-jclaw.sh "$@"
+                fi
+                """);
+        executable(worktree.resolve("prerequisites/java"), "#!/bin/sh\necho 'openjdk version \"25\"' >&2\n");
+        executable(worktree.resolve("prerequisites/play"), "#!/bin/sh\n");
+        Files.copy(REPO.resolve("bin/select-tests.mjs"), worktree.resolve("bin/select-tests.mjs"));
+        executable(worktree.resolve("gradlew"), GRADLEW);
+        write(worktree, "test/ArchitectureTest.java", "");
+        write(worktree, "own-tests", "ATest,BTest");
+        commit(worktree, "two tests, one of which fails");
+        var before = git(main, "rev-parse", "main");
+
+        var run = land(BRANCH);
+
+        assertEquals(1, run.exit(), run.out());
+        assertEquals(before, git(main, "rev-parse", "main"));
+        assertEquals("""
+                check --backend-only
+                sonar
+                tests
+                wait
+                check-arch with ATest,BTest
+                gradlew test --rerun --tests ArchitectureTest --tests ATest --tests BTest
+                """, Files.readString(calls));
+        assertTrue(run.out().endsWith("Not landed: ./jclaw.sh check-arch failed on " + BRANCH + ", and main has not moved. "
+                + "The failing step's log:\n  " + worktree.resolve("logs/test-backend.log")
+                + "\nIts failed tests:\n  BTest > aLimitHolds()\n"), run.out());
+    }
+
+    @Test
+    void aFailedCheckOfTheFactorysOwnStopsTheLandingAndMainDoesNotMove() throws Exception {
+        write(worktree, "exit-factory", "1");
+        commit(worktree, "a fault in the factory");
+        var before = git(main, "rev-parse", "main");
+
+        var run = land(BRANCH);
+
+        assertEquals(1, run.exit(), run.out());
+        assertEquals(before, git(main, "rev-parse", "main"));
+        assertEquals(EVERY_CHECK, Files.readString(calls));
+        assertEquals("factory says why\nNot landed: the software factory's own checks did not pass on " + BRANCH
+                + ", for the reason above, and main has not moved.\n", lastTwoLines(run.out()));
     }
 
     @Test
@@ -239,7 +306,7 @@ class LandCommandScriptTest extends UnitTest {
         var run = land(BRANCH, "--sonar-accept", "java:S2160,java:S3400");
 
         assertEquals(0, run.exit(), run.out());
-        assertEquals("check --backend-only\nsonar --accept java:S2160,java:S3400\ntests\ncheck-arch\n", Files.readString(calls));
+        assertEquals("check --backend-only\nsonar --accept java:S2160,java:S3400\ntests\ncheck-arch\nfactory\n", Files.readString(calls));
     }
 
     @Test
@@ -250,7 +317,7 @@ class LandCommandScriptTest extends UnitTest {
         var run = land(BRANCH);
 
         assertEquals(0, run.exit(), run.out());
-        assertEquals("check\nsonar\ntests\ncheck-arch\n", Files.readString(calls));
+        assertEquals("check\nsonar\ntests\ncheck-arch\nfactory\n", Files.readString(calls));
     }
 
     @Test
@@ -345,6 +412,12 @@ class LandCommandScriptTest extends UnitTest {
         Files.writeString(dir.resolve(file), text);
     }
 
+    private static void executable(Path file, String text) throws Exception {
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, text);
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"));
+    }
+
     private void commit(Path dir, String message) throws Exception {
         git(dir, "add", "-A");
         git(dir, "commit", "-q", "-m", message);
@@ -367,7 +440,8 @@ class LandCommandScriptTest extends UnitTest {
     private Run run(Path dir, List<String> command) throws Exception {
         var pb = new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(true);
         var env = pb.environment();
-        env.keySet().removeIf(variable -> variable.startsWith("GIT_"));
+        // A landing of this class's own branch runs it with JCLAW_TEST_ALSO set.
+        env.keySet().removeIf(variable -> variable.startsWith("GIT_") || variable.startsWith("JCLAW_"));
         env.put("GIT_CONFIG_GLOBAL", "/dev/null");
         env.put("GIT_CONFIG_NOSYSTEM", "1");
         env.put("LAND_TEST_CALLS", calls.toString());

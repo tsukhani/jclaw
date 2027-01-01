@@ -237,9 +237,9 @@ Commands:
             typecheck. --backend-only leaves the frontend out.
   check-arch
             Run the ArchUnit and conformance test classes alone.
-  land      Land a branch on main: check, Sonar, check-arch and the tests it
-            changes on its tip in its worktree, then a fast-forward of the
-            main checkout.
+  land      Land a branch on main: check, Sonar, check-arch, the tests it
+            changes and, for a change to it, the software factory's checks on
+            its tip in its worktree, then a fast-forward of the main checkout.
   test      Run backend tests (./gradlew test), frontend tests (pnpm test),
             and frontend quality gates (stylelint, lint, typecheck), and
             report a consolidated pass/fail summary. Exits non-zero on any
@@ -1451,13 +1451,16 @@ worktree, on its tip, it runs '${INVOKE} check' (with --backend-only unless the
 branch changes a frontend input, as the pre-push hook decides), Sonar on the
 Java files the branch changes, and '${INVOKE} check-arch' with the test classes
 the branch adds or changes; once all pass, it fast-forwards the main checkout to
-that commit. Each check's output is kept in logs/land-<check>.log there.
+that commit. When the branch changes a file the software factory's own checks
+read, such as one in .sandcastle/, it runs those too, in two to four minutes
+more. Each check's output is kept in logs/land-<check>.log there.
 
 A Sonar issue main does not have refuses the landing. --sonar-accept lets one
 rule's issues through when Sonar is wrong: mark each with /sonar once Jenkins
 has analysed main, or main stays red. When Sonar cannot be asked, the landing
-goes on and says so. Before the branch's own tests it waits, up to 15 minutes,
-for a full test suite or a pre-push hook running on this machine to end.
+goes on and says so. Before the branch's own tests and the factory's checks it
+waits, up to 15 minutes, for a full test suite or a pre-push hook running on
+this machine to end.
 
 Then, where bin/main-build.mjs can reach Jenkins, it prints the result of the
 last build of main and starts one of the new commit, unless one or a release is
@@ -6475,6 +6478,8 @@ do_land() {
         (cd "$wt" && node bin/land-checks.mjs wait) || land_refuse "another test run on this machine has not ended: land again once it has."
     fi
     JCLAW_TEST_ALSO="$tests" land_step "$wt" check-arch
+    (cd "$wt" && node bin/land-checks.mjs factory) \
+        || land_refuse "the software factory's own checks did not pass on $branch, for the reason above, and main has not moved."
     [[ "$(/usr/bin/git -C "$main_root" rev-parse "refs/heads/$branch" || true)" == "$tip" ]] \
         || land_refuse "$branch moved during the checks: land it again."
     /usr/bin/git -C "$main_root" merge-base --is-ancestor refs/heads/main "$tip" \

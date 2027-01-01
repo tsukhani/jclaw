@@ -26,21 +26,33 @@ test("the Java files are those under app/ and test/ that the branch leaves in pl
   deepStrictEqual(ownTests(changes), ["BTest"]);
 });
 
-test("an issue main has is not new when its line moved, its file did or its line was edited, and a second copy of it is", () => {
+test("an issue main has is not new when its line moved, its line was edited or it left its file, and a second copy of it is", () => {
   const known = [issue("S1", "app/A.java", 10, "h1"), issue("S2", "app/A.java", 20, "h2"), issue("S3", "app/A.java", 30, "h3", "Reviewed.")];
   const same = [issue("S1", "app/A.java", 90, "h1"), issue("S2", "app/New.java", 1, "h2"), issue("S3", "app/A.java", 31, "h3b", "Reviewed.")];
-  deepStrictEqual(newIssues(same, known), []);
+  const changed = ["app/A.java", "app/B.java", "app/New.java"];
+  deepStrictEqual(newIssues(same, known, changed), []);
   const second = issue("S1", "app/A.java", 11, "h1");
-  deepStrictEqual(newIssues([...same, second], known), [second]);
+  deepStrictEqual(newIssues([...same, second], known, changed), [second]);
   const others = [issue("S9", "app/A.java", 10, "h1"), issue("S1", "app/A.java", 10, "h9", "Another."), issue("S3", "app/B.java", 30, "h9", "Reviewed.")];
-  deepStrictEqual(newIssues(others, known), others);
+  deepStrictEqual(newIssues(others, known, changed), others);
   // A hotspot has no hash, and must not match an issue that has none either.
   const bare = { ...issue("S4", "app/B.java", 1), hash: undefined };
-  deepStrictEqual(newIssues([bare], [{ ...bare, component: "abundent:jclaw:app/C.java" }]), [bare]);
+  deepStrictEqual(newIssues([bare], [{ ...bare, component: "abundent:jclaw:app/C.java" }], ["app/B.java", "app/C.java"]), [bare]);
 });
 
-// A repository whose branch changes `files`, and a stub that answers as Sonar does with `found` in the new project.
-async function land(args, { ps, files = { "app/B.java": "class B {}\n" }, found = [], known = [], hotspots = [], left = [], gradle = 0, server: up = true, status = "SUCCESS", config } = {}) {
+test("an issue in another file is main's only when main's own is no longer where it was, and then only one of them is", () => {
+  const old = issue("S1181", "app/Old.java", 10, "h1");
+  const [one, two] = [issue("S1181", "app/New.java", 5, "h1"), issue("S1181", "app/Newer.java", 7, "h1")];
+  deepStrictEqual(newIssues([one], [old], ["app/New.java"]), [one], "Old.java is not touched");
+  deepStrictEqual(newIssues([one, { ...old, line: 12 }], [old], ["app/New.java", "app/Old.java"]), [one], "Old.java still holds it");
+  deepStrictEqual(newIssues([one, { ...old, line: 12, hash: "h2" }], [old], ["app/New.java", "app/Old.java"]), [one], "Old.java holds it on an edited line");
+  deepStrictEqual(newIssues([one], [old], ["app/New.java", "app/Old.java"]), [], "it left Old.java, or Old.java is gone");
+  deepStrictEqual(newIssues([one, two], [old], ["app/New.java", "app/Newer.java", "app/Old.java"]), [two]);
+});
+
+// A repository that holds `base`, whose branch changes `files` and deletes those `gone`, and a stub that answers as Sonar
+// does with `found` in the new project.
+async function land(args, { ps, base = {}, gone = [], files = { "app/B.java": "class B {}\n" }, standIns = {}, env = {}, found = [], known = [], hotspots = [], left = [], gradle = 0, server: up = true, status = "SUCCESS", config } = {}) {
   const root = mkdtempSync(join(tmpdir(), "land-checks-"));
   const git = (...a) => execFileSync("/usr/bin/git", ["-c", "user.name=Land", "-c", "user.email=land@example.invalid", "-c", "commit.gpgsign=false", ...a], { cwd: root, stdio: "pipe" });
   const put = (name, text, mode) => {
@@ -56,7 +68,8 @@ async function land(args, { ps, files = { "app/B.java": "class B {}\n" }, found 
     "POST /api/qualityprofiles/add_project": () => ({}),
     "GET /api/ce/component": () => ({ queue: [], current: { status } }),
     "GET /api/issues/search": (q) => {
-      const all = q.components === "abundent:jclaw" ? known.filter((i) => q.rules.split(",").includes(i.rule)) : found;
+      const all = (q.components === "abundent:jclaw" ? known.filter((i) => q.rules.split(",").includes(i.rule)) : found)
+        .filter(({ issueStatus = "OPEN" }) => q.issueStatuses.split(",").includes(issueStatus));
       return { paging: { total: all.length }, issues: all.slice((q.p - 1) * q.ps, q.p * q.ps) };
     },
     "GET /api/hotspots/search": (q) => ({ paging: { total: hotspots.length }, hotspots: q.status === "REVIEWED" ? hotspots : [] }),
@@ -78,24 +91,26 @@ async function land(args, { ps, files = { "app/B.java": "class B {}\n" }, found 
     git("init", "-q", "-b", "main");
     put(".gitignore", "logs/\nclaude.json\n");
     put("gradlew", `#!/bin/sh\nprintf '%s\\n' "$SONAR_HOST_URL" "$SONAR_TOKEN" "$@" > logs/gradlew-ran\nexit ${gradle}\n`, 0o755);
+    for (const [name, text] of Object.entries(base)) put(name, text, text.startsWith("#!") ? 0o755 : undefined);
     git("add", "-A");
     git("commit", "-q", "-m", "base");
     git("switch", "-q", "-c", "branch");
     for (const [name, text] of Object.entries(files)) put(name, text);
+    for (const name of gone) rmSync(join(root, name));
     git("add", "-A");
     git("commit", "-q", "-m", "change");
-    if (ps !== undefined) put("stand-ins/ps", ps, 0o755);
+    for (const [name, text] of Object.entries({ ...standIns, ...(ps === undefined ? {} : { ps }) })) put(`stand-ins/${name}`, text, 0o755);
     put("claude.json", config ?? JSON.stringify({ mcpServers: { sonarqube: { env: { SONARQUBE_URL: `http://127.0.0.1:${port}`, SONARQUBE_TOKEN: TOKEN } } } }));
     const { code, out } = await new Promise((settle) => {
-      const child = spawn(process.execPath, [SCRIPT, ...args], { cwd: root, env: { ...process.env, PATH: `${join(root, "stand-ins")}:${process.env.PATH}`, JCLAW_CLAUDE_JSON: join(root, "claude.json") } });
+      const child = spawn(process.execPath, [SCRIPT, ...args], { cwd: root, env: { ...process.env, PATH: `${join(root, "stand-ins")}:${process.env.PATH}`, JCLAW_CLAUDE_JSON: join(root, "claude.json"), ...env } });
       let text = "";
       child.stdout.on("data", (d) => { text += d; });
       child.stderr.on("data", (d) => { text += d; });
       child.on("close", (exit) => settle({ code: exit, out: text.replaceAll(root, "<root>") }));
     });
     strictEqual(out.includes(TOKEN), false, "the token is never printed");
-    const ran = join(root, "logs/gradlew-ran");
-    return { code, out, asked, projects: [...projects], gradlew: existsSync(ran) ? readFileSync(ran, "utf8").trim().split("\n") : undefined };
+    const lines = (name) => (existsSync(join(root, "logs", name)) ? readFileSync(join(root, "logs", name), "utf8").trim().split("\n") : undefined);
+    return { code, out, asked, projects: [...projects], gradlew: lines("gradlew-ran"), calls: lines("calls") };
   } finally {
     if (up) await new Promise((closed) => server.close(closed));
     rmSync(root, { recursive: true, force: true });
@@ -123,11 +138,26 @@ test("a new issue refuses the landing with its rule, file, line and message, and
   for (const option of ["sonar", `-Dsonar.projectKey=${created.project}`, "-Dsonar.inclusions=app/B.java", "-Dsonar.test.inclusions=test/BTest.java"]) strictEqual(run.gradlew.includes(option), true, option);
 });
 
-test("issues main has accepted, or reviewed as a hotspot, do not hold the landing", async () => {
-  const accepted = Array.from({ length: 501 }, (_, i) => issue("S2160", `app/N${i}.java`, 1, `h${i}`));
+test("issues main holds as open, accepted, false positive or a reviewed hotspot do not hold the landing, and one it has fixed does", async () => {
+  const accepted = Array.from({ length: 501 }, (_, i) => ({ ...issue("S2160", "app/B.java", i, `h${i}`, `Number ${i}.`), issueStatus: "ACCEPTED" }));
+  const others = ["OPEN", "CONFIRMED", "FALSE_POSITIVE"].map((issueStatus, i) => ({ ...issue(`S10${i}`, "app/B.java", i, `o${i}`), issueStatus }));
   const hotspot = issue("S2077", "app/B.java", 1500, "h", "Make sure this query is safe.");
-  const run = await land(["sonar"], { found: [accepted[500], hotspot], known: accepted,
-    hotspots: [{ ruleKey: hotspot.rule, component: hotspot.component, message: hotspot.message, line: 1494 }] });
+  const open = (i) => ({ ...i, issueStatus: "OPEN" });
+  const main = { known: [...accepted, ...others], hotspots: [{ ruleKey: hotspot.rule, component: hotspot.component, message: hotspot.message, line: 1494 }] };
+  const run = await land(["sonar"], { ...main, found: [open(accepted[500]), ...others.map(open), hotspot] });
+  deepStrictEqual([run.code, run.out], [0, `${HEADER}Sonar found no new issue.\n`]);
+
+  const fixed = issue("S2160", "app/B.java", 9, "f", "Fixed on main.");
+  const back = await land(["sonar"], { known: [{ ...fixed, issueStatus: "FIXED" }], found: [fixed] });
+  deepStrictEqual([back.code, back.out], [1, `${HEADER}Sonar issues main does not have:\n  java:S2160 app/B.java:9 Fixed on main.\n`]);
+});
+
+test("a fault copied into a new file refuses the landing though main has accepted it in a file the branch leaves alone, and one moved there does not", async () => {
+  const old = { ...issue("S1181", "app/Old.java", 10, "h1", "Catch Exception."), issueStatus: "ACCEPTED" };
+  const moved = { base: { "app/Old.java": "class Old {}\n" }, files: { "app/New.java": "class New {}\n" }, known: [old], found: [issue("S1181", "app/New.java", 5, "h1", "Catch Exception.")] };
+  const copied = await land(["sonar"], moved);
+  deepStrictEqual([copied.code, copied.out], [1, `${HEADER}Sonar issues main does not have:\n  java:S1181 app/New.java:5 Catch Exception.\n`]);
+  const run = await land(["sonar"], { ...moved, gone: ["app/Old.java"] });
   deepStrictEqual([run.code, run.out], [0, `${HEADER}Sonar found no new issue.\n`]);
 });
 
@@ -166,9 +196,9 @@ test("a landing deletes the project of one cut off over an hour ago, and leaves 
 });
 
 test("anything else prints the usage and exits 2", async () => {
-  for (const args of [[], ["tests", "x"], ["sonar", "--accept"], ["sonar", "--accept", "S1"], ["sonar", "--accept", "java:S1", "x"], ["sonar", "x"]]) {
+  for (const args of [[], ["tests", "x"], ["sonar", "--accept"], ["sonar", "--accept", "S1"], ["sonar", "--accept", "java:S1", "x"], ["sonar", "x"], ["factory", "x"]]) {
     const run = await land(args);
-    deepStrictEqual([run.code, run.out], [2, "usage: land-checks.mjs tests | wait | sonar [--accept <rule>[,<rule>]]\n"], args.join(" "));
+    deepStrictEqual([run.code, run.out], [2, "usage: land-checks.mjs tests | wait | factory | sonar [--accept <rule>[,<rule>]]\n"], args.join(" "));
   }
 });
 
@@ -179,4 +209,75 @@ test("the branch's tests wait for a full suite elsewhere to end, and say for wha
   deepStrictEqual([run.code, run.out], [0, "Waiting for a full test suite in /work/other (pid 900) to end before the branch's tests start.\n"]);
   const free = await land(["wait"], { ps: `#!/bin/sh\necho '${suite} --tests ATest'\n` });
   deepStrictEqual([free.code, free.out], [0, ""]);
+});
+
+// A clock that moves only when the script sleeps, by 14 minutes each time.
+const CLOCK = `--import=data:text/javascript,${encodeURIComponent(`
+  import timers from "node:timers/promises";
+  import { syncBuiltinESMExports } from "node:module";
+  let now = 0;
+  Date.now = () => now;
+  timers.setTimeout = async () => { now += 14 * 60_000; };
+  syncBuiltinESMExports();
+`)}`;
+const ENDLESS_SUITE = "#!/bin/sh\nmkdir -p logs; echo asked >> logs/calls\necho '900 1 /jdk/bin/java -jar /work/other/gradle/wrapper/gradle-wrapper.jar test --rerun'\n";
+
+test("a full suite that has not ended after 15 minutes stops the landing, and one still running after 14 is waited for", async () => {
+  const run = await land(["wait"], { ps: ENDLESS_SUITE, env: { NODE_OPTIONS: CLOCK } });
+  deepStrictEqual([run.code, run.out, run.calls], [1, "Waiting for a full test suite in /work/other (pid 900) to end before the branch's tests start.\n"
+    + "Still running after 15 minutes: a full test suite in /work/other (pid 900).\n", ["asked", "asked", "asked"]]);
+});
+
+// The factory's folder and what its checks read, with stand-ins for its installer and for pnpm, which print what `says` holds.
+const factory = ({ says = "", fail = "", ps = "#!/bin/sh\n", ...rest }) => land(["factory"], { ps, ...rest,
+  base: { ".sandcastle/run.sh": `#!/bin/sh\necho "run.sh $*" >> ../logs/calls\n[ '${fail}' != install ]\n`,
+    ".sandcastle/multi/settings.check.ts": 'const GUARDS = ["bin/guard.mjs", ...["Gate"].map((name) => `app/${name}.java`)];', ".sandcastle/multi/loop.ts": "// Plain\n",
+    ".software-factory.json": JSON.stringify({ setup: "sh bin/setup.sh", sensitivePaths: ["bin", "app/*Policy.java", "docs/agents", ".mcp.json"] }), ".devcontainer/Dockerfile": "COPY tools/version /opt/\n",
+    ...Object.fromEntries(["bin/main-build.mjs", "bin/guard.mjs", "bin/setup.sh", "bin/a.mjs", "bin/a.test.mjs", "app/Gate.java", "app/Plain.java", "app/OnePolicy.java", "app/TwoPolicy.java", "docs/agents/only.md", "tools/version"].map((name) => [name, ""])), ...rest.base },
+  standIns: { pnpm: `#!/bin/sh\necho "pnpm $* in $(basename "$PWD")" >> ../logs/calls\ncat <<'END'\n${says}\nEND\n[ '${fail}' != check ]\n` } });
+const FACTORY = "==> The software factory's own checks, which take two to four minutes\n";
+
+test("the factory's own checks run when the branch changes a file they read, or deletes one they need to be there", async () => {
+  const gone = (...names) => ({ files: {}, gone: names });
+  for (const change of [
+    ...[".sandcastle/multi/loop.ts", ".software-factory.json", ".mcp.json", ".devcontainer/Dockerfile", "bin/main-build.mjs", "bin/fixtures/new.test.mjs"].map((name) => ({ files: { [name]: "{}" } })),
+    gone(".sandcastle/multi/loop.ts"),
+    // Named by a check, by its path and as a class, by the settings and by the Dockerfile.
+    gone("bin/guard.mjs"), gone("app/Gate.java"), gone("bin/setup.sh"), gone("tools/version"),
+    // The last that a sensitive path matched, one with a wildcard and a folder.
+    gone("app/OnePolicy.java", "app/TwoPolicy.java"), gone("docs/agents/only.md"),
+  ]) {
+    const run = await factory(change);
+    deepStrictEqual([run.code, run.out, run.calls], [0, `${FACTORY}They passed.\n`, ["run.sh --install-only", "pnpm run check in .sandcastle"]], JSON.stringify(change));
+  }
+});
+
+test("no other change runs the factory's own checks, a new test in bin/ or a sensitive file fewer included", async () => {
+  for (const change of [
+    { files: { "app/B.java": "", "app/Gate.java": "1", "bin/new.test.mjs": "", "bin/a.mjs": "1", "bin/guard.mjs": "1", ".devcontainer/devcontainer.json": "{}", "docs/.sandcastle.md": "" } },
+    { files: {}, gone: ["app/Plain.java", "app/OnePolicy.java", "bin/a.mjs", "bin/a.test.mjs"] },
+    { base: { ".software-factory.json": "{}" }, files: {}, gone: ["app/Plain.java"] },
+  ]) {
+    const run = await factory({ ...change, ps: ENDLESS_SUITE, env: { NODE_OPTIONS: CLOCK } });
+    deepStrictEqual([run.code, run.out, run.calls], [0, "", undefined], JSON.stringify(change));
+  }
+  // As in a repository without the factory.
+  const none = await land(["factory"], { base: { "app/A.java": "" }, files: {}, gone: ["app/A.java"] });
+  deepStrictEqual([none.code, none.out], [0, ""]);
+});
+
+test("a failed check of the factory's own refuses the landing, named, as does an install that fails", async () => {
+  const files = { ".sandcastle/board.ts": "" };
+  const says = "ok   a story waits: 1\nFAIL a story lands: 2\nboard.ts(3,5): error TS2322: Type 'a' is not 'b'.\n✔ the first (1ms)\n✖ the second (2ms)\n✖ failing tests:\n✖ the second (2ms)";
+  const run = await factory({ files, says, fail: "check" });
+  const plain = ({ out }) => out.replace(/\/private(?=<root>)/, "");
+  deepStrictEqual([run.code, plain(run)], [1, `${FACTORY}They failed: <root>/logs/land-factory.log\n  FAIL a story lands: 2\n  board.ts(3,5): error TS2322: Type 'a' is not 'b'.\n  ✖ the second (2ms)\n`]);
+  const install = await factory({ files, fail: "install" });
+  deepStrictEqual([install.code, plain(install), install.calls], [1, `${FACTORY}They failed: <root>/logs/land-factory.log\n`, ["run.sh --install-only"]]);
+});
+
+test("the factory's own checks do not start beside a full suite that does not end", async () => {
+  const run = await factory({ files: { ".sandcastle/board.ts": "" }, ps: ENDLESS_SUITE, env: { NODE_OPTIONS: CLOCK } });
+  deepStrictEqual([run.code, run.out, run.calls], [1, "Waiting for a full test suite in /work/other (pid 900) to end before the factory's checks start.\n"
+    + "Still running after 15 minutes: a full test suite in /work/other (pid 900).\n", ["asked", "asked", "asked"]]);
 });

@@ -94,6 +94,28 @@ test("JClaw's sensitive paths hold what its Dockerfile copies into the image fro
   assert.deepEqual([copied.filter((_, i) => files[i].length === 0), files.flat().filter((file) => !file.startsWith(".devcontainer/") && !isSensitive(file))], [[], []]);
 });
 
+test("`./jclaw.sh land` runs these checks for a change to any file they read outside this folder", async () => {
+  const text = (file: string) => fs.readFileSync(path.join(ROOT, file), "utf8");
+  // Each path these files join to the repository's root, by whichever name one has for it, or import. Of those held in a
+  // variable it knows FILE alone.
+  const named = tracked.filter((file) => /^\.sandcastle\/.*\.ts$/.test(file)).flatMap((file) => {
+    const names = [...text(file).matchAll(/const (\w+) = path\.join\(import\.meta\.dirname, "\.\.\/\.\."\)/g)].map(([, name]) => name);
+    const roots = ["REPO_ROOT", 'import\\.meta\\.dirname, "\\.\\./\\.\\."', ...names].join("|");
+    const joined = [...text(file).matchAll(new RegExp(`path\\.join\\((?:${roots}), "([^"]+)"`, "g"))].map(([, name]) => name);
+    const imported = [...text(file).matchAll(/(?:from |import\()"(\.[^"]+)"/g)].map(([, name]) => path.posix.join(path.posix.dirname(file), name));
+    return [...joined, ...imported.filter((name) => !name.startsWith(".sandcastle/"))];
+  });
+  const { beforeMerge, afterMerge } = JSON.parse(text(".sandcastle/first-repositories.json")).repositories[0] as { beforeMerge: string; afterMerge: string };
+  const read = new Set([FILE, ...named, ...`${beforeMerge} ${afterMerge}`.match(/\bbin\/[\w.-]+/g)!]);
+  // A set goes on to what is added to it meanwhile, so this follows the scripts' own imports to the end.
+  for (const file of read) if (file.endsWith(".mjs")) for (const [, name] of text(file).matchAll(/ from "\.\/([^"]+)"/g)) read.add(`bin/${name}`);
+  assert.deepEqual([".devcontainer/Dockerfile", "bin/jenkins-results.mjs"].filter((file) => !read.has(file)), []);
+  const { FACTORY_INPUTS } = (await import(path.join(ROOT, "bin/factory-inputs.mjs"))) as { FACTORY_INPUTS: string[] };
+  const inputs = gitIn(ROOT, "ls-files", "-z", "--", ...FACTORY_INPUTS).split("\0");
+  // Of a folder, such as bin/, the list has what matters there.
+  assert.deepEqual([...read].filter((file) => !inputs.some((input) => input === file || input.startsWith(`${file}/`))), []);
+});
+
 test("a missing value is refused by file, key and reason, whatever the key", () => {
   const required = [
     "baseBranch", "container", "setup", "check", "tests", "sensitivePaths", "hosts", "limits", "tickets",

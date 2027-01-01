@@ -9,8 +9,9 @@ trees. Nothing here ships in a `play dist` tarball.
 | `diagnostics.test.mjs` | Its parser tests: `node --test bin/diagnostics.test.mjs` |
 | `select-tests.mjs` | The backend test classes a change can reach, for the pre-push hook and the software factory's gate, and those only this Mac tests, for `/release-check` — see below |
 | `select-tests.test.mjs` | Its tests: `node --test bin/select-tests.test.mjs` |
-| `land-checks.mjs` | What `./jclaw.sh land` asks of a branch besides `check` and `check-arch`: its own tests, and Sonar — see below |
+| `land-checks.mjs` | What `./jclaw.sh land` asks of a branch besides `check` and `check-arch`: its own tests, Sonar, and the software factory's checks — see below |
 | `land-checks.test.mjs` | Its tests: `node --test bin/land-checks.test.mjs`; the landing's use of it is tested in `LandCommandScriptTest` |
+| `factory-inputs.mjs` | The files the software factory's own checks read, a change to which has `./jclaw.sh land` run them: `land-checks.mjs` below |
 | `frontend-inputs.mjs` | Whether a change touches an input of the frontend's checks, for the pre-push hook, `./jclaw.sh land` and the software factory — see below |
 | `frontend-inputs.test.mjs` | Its tests: `node --test bin/frontend-inputs.test.mjs` |
 | `policy-guard.mjs` | Enforces AGENTS.md's Policy block for Claude Code, Codex and `.githooks/pre-push` — see below |
@@ -238,27 +239,39 @@ means git could not compare the two, and every caller then runs the checks.
 ```bash
 node bin/land-checks.mjs tests                      # the test classes the branch adds or changes, comma-separated
 node bin/land-checks.mjs wait                       # returns once no full suite or pre-push hook runs elsewhere
+node bin/land-checks.mjs factory                    # the software factory's own checks, when the branch changes a file they read
 node bin/land-checks.mjs sonar                      # Sonar on the Java files the branch changes
 node bin/land-checks.mjs sonar --accept java:S2160  # the same, letting one rule's issues through
 ```
 
-`./jclaw.sh land` runs it in the branch's worktree, so that a failing test of the branch's own or a Sonar issue it
-brings stops the landing rather than turning `main` red (JF-1810). The branch is `refs/heads/main...HEAD`.
+`./jclaw.sh land` runs it in the branch's worktree, so that a failing test of the branch's own, a Sonar issue it
+brings or a fault in the software factory stops the landing rather than turning `main` red (JF-1810). The branch is
+`refs/heads/main...HEAD`.
 
 - `tests` leaves out the rule checks, which `check-arch` runs whatever the change, and every other test the change can
   reach: for JF-1291 `select-tests.mjs` picked 748 classes, close to the whole suite. Jenkins runs those.
 - `wait` says what it waits for, and exits 1 after 15 minutes.
+- `factory` runs `pnpm run check` in `.sandcastle/`, once `run.sh --install-only` there has installed what it needs. It
+  prints nothing and runs nothing unless the branch can turn one of those checks. It does when it changes a file they
+  read, by the list in `factory-inputs.mjs`: a new test in `bin/` is not on it, since the gate's command finds that by
+  itself. It also does when it deletes a file they need to be there, which is one that a check, `.software-factory.json`
+  or the container's Dockerfile names, or the last one that an entry of `sensitivePaths` matched. The factory's
+  `multi/settings.check.ts` fails when a check names a file to read that the list leaves out. `factory` waits first, as
+  `wait` does. The pre-push hook and Jenkins do not run these checks. Their output is in `logs/land-factory.log`, and a
+  failure prints the lines that name one.
 - `sonar` needs the classes `check` compiled. It analyses into a project of its own, `abundent:jclaw-land-<time>-<pid>`,
   under the profile `JClaw Java`, and deletes the project afterwards. It also deletes those over an hour old, which a
   landing that was cut off left. Its address and token are the `sonarqube` MCP server's, from Claude Code's config.
 - **What counts as new:** an issue `main` does not hold as open, accepted, false positive or reviewed hotspot. The new
-  project shows each of those as open. They are matched by the rule and the line's hash, in any file, then by the rule,
-  the file and the message, so a moved or edited line is still `main`'s.
+  project shows each of those as open. They are matched within a file by the rule and the line's hash, then by the
+  rule and the message, so a moved or edited line is still `main`'s. One in another file is `main`'s only when `main`'s
+  own is no longer where it was: the branch changes or deletes that file, and the issue is not in it any more. Each of
+  `main`'s answers for one.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Nothing holds the landing |
-| 1 | `sonar` names issues `main` does not have, or `wait` gave up |
+| 1 | `sonar` names issues `main` does not have, a check of the `factory`'s failed, or the wait gave up |
 | 2 | Wrong arguments |
 | 3 | `sonar` could not check: no config or token, Sonar out of reach, or a failed analysis. The landing goes on |
 
