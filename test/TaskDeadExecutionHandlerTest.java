@@ -2,6 +2,9 @@ import models.Agent;
 import models.Task;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.OperatorAlerts;
 import services.RestartCutOff;
@@ -132,6 +135,26 @@ class TaskDeadExecutionHandlerTest extends TransactionalUnitTest {
         var task = recurring("jf355-canceled", Task.Status.CANCELLED, Instant.now());
 
         assertEquals(new Decision.Stop(), TaskDeadExecutionHandler.decide(task.id, false));
+        assertEquals(Task.Status.CANCELLED, ((Task) Task.findById(task.id)).status);
+    }
+
+    /** JF-1813: closed over the cancel, a recurring one would move on to its next occurrence and fire again. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aTaskWhoseCancelIsBeingSavedAsItsDeadFireIsClosedStaysCanceledAndIsRemoved(boolean recurring) {
+        var task = recurring ? recurring("jf1813-dead", Task.Status.RUNNING, Instant.now())
+                : oneShot("jf1813-dead", Task.Status.RUNNING);
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+
+        var decision = RaceFixture.whileSaving(() -> {
+            Task canceled = Task.findById(task.id);
+            canceled.status = Task.Status.CANCELLED;
+            canceled.save();
+        }, () -> TaskDeadExecutionHandler.decide(task.id, false));
+
+        assertEquals(new Decision.Stop(), decision);
+        JPA.em().clear();
         assertEquals(Task.Status.CANCELLED, ((Task) Task.findById(task.id)).status);
     }
 

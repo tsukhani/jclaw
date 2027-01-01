@@ -69,7 +69,7 @@ public final class TaskDeadExecutionHandler implements DeadExecutionHandler<Void
         record Outcome(Decision decision, @Nullable String agentName, @Nullable Task closed,
                        @Nullable TaskRun latestRun) {}
         var outcome = Tx.run(() -> {
-            var task = (Task) Task.findById(taskId);
+            var task = TaskService.findLocked(taskId);
             if (task == null) return new Outcome(new Decision.Stop(), null, null, null);
             var agentName = task.agent != null ? task.agent.name : null;
             // A fire moves its task to RUNNING as it opens its run, so a one-shot still PENDING had started

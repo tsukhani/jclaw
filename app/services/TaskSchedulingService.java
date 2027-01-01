@@ -245,7 +245,7 @@ public final class TaskSchedulingService {
      */
     static void armAfterMidFireEdit(Task seen) {
         var task = Tx.inOwnTransaction(() -> {
-            var fresh = JPA.em().find(Task.class, seen.id, LockModeType.PESSIMISTIC_WRITE);
+            var fresh = TaskService.findLocked(seen.id);
             // RUNNING is a new fire, started by the row the edit armed itself.
             if (fresh == null || fresh.status == Task.Status.RUNNING) return null;
             if (fresh.status == Task.Status.CANCELLED) {
@@ -344,7 +344,7 @@ public final class TaskSchedulingService {
      */
     private static void reviveIfCanceledWithItsRun(Long taskId) {
         boolean canceled = Tx.inOwnTransaction(() -> {
-            var task = JPA.em().find(Task.class, taskId, LockModeType.PESSIMISTIC_WRITE);
+            var task = TaskService.findLocked(taskId);
             return task != null && canceledWithItsRun(task);
         });
         if (!canceled) return;

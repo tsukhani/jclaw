@@ -1,5 +1,6 @@
 package jobs;
 
+import play.db.jpa.NoTransaction;
 import play.jobs.Every;
 import services.EventLogger;
 
@@ -21,8 +22,12 @@ import services.EventLogger;
  * ({@code EventLogCleanupJob}, {@code ConversationQueueEvictionJob}).
  * Idempotent — a Task already holding a row is skipped, so a tick that
  * overlaps the boot sweep is a harmless no-op.
+ *
+ * <p>{@code @NoTransaction}: each task commits on its own, so its row is not held for the whole sweep and one that
+ * fails costs only itself.
  */
 @Every("1h")
+@NoTransaction
 public class OrphanReArmJob extends PeriodicJob {
 
     @Override

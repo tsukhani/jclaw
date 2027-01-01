@@ -3,7 +3,10 @@ import models.Task;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import play.db.DB;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.EventLogger;
 import services.LostTaskDetector;
@@ -86,6 +89,46 @@ class LostTaskDetectorTest extends TransactionalUnitTest {
                 "non-RUNNING Tasks must not be flipped to LOST");
         var reloaded = (Task) Task.findById(task.id);
         assertEquals(Task.Status.PENDING, reloaded.status);
+    }
+
+    /** A heartbeat stalls while its fire goes on, as on a laptop that slept, so the two can meet. */
+    @ParameterizedTest
+    @EnumSource(value = Task.Status.class, names = {"COMPLETED", "CANCELLED"})
+    void aTaskWhoseEndIsBeingSavedAsItIsFoundLostKeepsThatEnd(Task.Status end) {
+        var task = persistTask("ends-as-it-is-lost", Task.Status.RUNNING);
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+
+        int flipped = RaceFixture.whileSaving(() -> {
+            Task ending = Task.findById(task.id);
+            ending.status = end;
+            ending.save();
+        }, () -> LostTaskDetector.markLost(List.of(new LostTaskDetector.StaleRow(task.id, null))));
+
+        assertEquals(0, flipped);
+        JPA.em().clear();
+        assertEquals(end, ((Task) Task.findById(task.id)).status);
+    }
+
+    @Test
+    void aTaskThatCannotBeMarkedLostLeavesTheNextOneToBeMarkedAndRecorded() {
+        var held = persistTask("held", Task.Status.RUNNING);
+        var next = persistTask("next", Task.Status.RUNNING);
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+
+        var lost = EventLogger.captureMatchingForTest(e -> "TASK_LOST".equals(e.category()), _ ->
+                assertEquals(1, RaceFixture.whileHolding(
+                        () -> JPA.em().createQuery("UPDATE Task SET description = 'Held' WHERE id = :id")
+                                .setParameter("id", held.id).executeUpdate(),
+                        () -> LostTaskDetector.markLost(List.of(new LostTaskDetector.StaleRow(held.id, null),
+                                new LostTaskDetector.StaleRow(next.id, null))))));
+
+        assertEquals(1, lost.size());
+        assertTrue(lost.getFirst().message().startsWith("Task 'next' marked LOST "), lost.getFirst().message());
+        JPA.em().clear();
+        assertEquals(List.of(Task.Status.RUNNING, Task.Status.LOST), List.of(
+                ((Task) Task.findById(held.id)).status, ((Task) Task.findById(next.id)).status));
     }
 
     @Test

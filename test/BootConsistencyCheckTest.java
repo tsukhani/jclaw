@@ -1,8 +1,12 @@
 import com.github.kagkarlsson.scheduler.ScheduledExecution;
+import com.github.kagkarlsson.scheduler.Scheduler;
 import com.github.kagkarlsson.scheduler.SchedulerClient;
 import com.github.kagkarlsson.scheduler.task.Execution;
 import com.github.kagkarlsson.scheduler.task.TaskInstance;
 import jobs.BootConsistencyCheck;
+import jobs.DbSchedulerBootstrapJob;
+import jobs.LostTaskScanJob;
+import jobs.OrphanReArmJob;
 import models.Agent;
 import models.MessageRole;
 import models.Task;
@@ -11,6 +15,8 @@ import models.TaskRunMessage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import play.db.DB;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
@@ -32,6 +38,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 /**
  * Functional test for {@link BootConsistencyCheck#sweep}, driven directly with a
@@ -333,6 +341,171 @@ class BootConsistencyCheckTest extends TransactionalUnitTest {
         var later = OperatorAlerts.captureTaskAlertsForTest(() -> decision[0] = TaskDeadExecutionHandler.decide(task.id, false));
         assertEquals(new TaskDeadExecutionHandler.Decision.NextOccurrence(closed.nextRunAt), decision[0]);
         assertEquals(List.of(), alertsNaming(later, "jf355-recurring"));
+    }
+
+    // === JF-1813: a cancel being saved as the sweep closes what it canceled stands ===
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aTaskWhoseCancelIsBeingSavedAsTheSweepClosesItsRunStaysCanceled(boolean recurring) {
+        var task = recurring ? persistRecurringTask("jf1813-task", Task.Status.RUNNING)
+                : persistTask("jf1813-task", Task.Status.RUNNING);
+        var runId = persistRun(task, Instant.now().minusSeconds(30), TaskRun.Status.RUNNING, null);
+        commitAndReopen();
+
+        int closed = RaceFixture.whileSaving(() -> saveCanceled(task.id),
+                () -> BootConsistencyCheck.reconcileOrphanedRuns(Instant.now()));
+
+        assertEquals(1, closed);
+        JPA.em().clear();
+        assertEquals(TaskRun.Status.FAILED, ((TaskRun) TaskRun.findById(runId)).status);
+        assertEquals(Task.Status.CANCELLED, ((Task) Task.findById(task.id)).status);
+    }
+
+    @Test
+    void aRunWhoseCancelIsBeingSavedAsTheSweepFindsItStaysCanceled() {
+        var task = persistRecurringTask("jf1813-run", Task.Status.RUNNING);
+        var runId = persistRun(task, Instant.now().minusSeconds(30), TaskRun.Status.RUNNING, null);
+        commitAndReopen();
+
+        int closed = RaceFixture.whileSaving(() -> {
+            TaskRun run = TaskRun.findById(runId);
+            run.status = TaskRun.Status.CANCELLED;
+            run.save();
+        }, () -> BootConsistencyCheck.reconcileOrphanedRuns(Instant.now()));
+
+        assertEquals(0, closed);
+        JPA.em().clear();
+        assertEquals(TaskRun.Status.CANCELLED, ((TaskRun) TaskRun.findById(runId)).status);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStrandedTaskWhoseCancelIsBeingSavedAsTheSweepSettlesItStaysCanceled(boolean recurring) {
+        var task = recurring ? persistRecurringTask("jf1813-stranded", Task.Status.RUNNING)
+                : persistTask("jf1813-stranded", Task.Status.RUNNING);
+        commitAndReopen();
+
+        int settled = RaceFixture.whileSaving(() -> saveCanceled(task.id),
+                () -> BootConsistencyCheck.reconcileStrandedRunning(Set.of(), Instant.now().plusSeconds(60)));
+
+        assertEquals(0, settled);
+        JPA.em().clear();
+        assertEquals(Task.Status.CANCELLED, ((Task) Task.findById(task.id)).status);
+    }
+
+    /** Through the job as Play runs it: the transaction Play can open around a job has read the task before its lock. */
+    @Test
+    void aStrandedTaskWhoseCancelIsBeingSavedAsTheHourlyJobSettlesItStaysCanceled() throws Exception {
+        var task = persistRecurringTask("jf1813-hourly", Task.Status.RUNNING);
+        ageUpdatedAt(task.id, Instant.now().minusSeconds(600));
+        commitAndReopen();
+        var published = DbSchedulerBootstrapJob.class.getDeclaredField("LIFECYCLE");
+        published.setAccessible(true);
+        var lifecycle = (DbSchedulerBootstrapJob.Lifecycle) published.get(null);
+        lifecycle.publish(Scheduler.create(DB.getDataSource()).build());
+        try {
+            RaceFixture.whileSaving(() -> saveCanceled(task.id), () -> {
+                try {
+                    return new OrphanReArmJob().now().get(10, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+        } finally {
+            lifecycle.stop(() -> {});
+        }
+
+        JPA.em().clear();
+        assertEquals(Task.Status.CANCELLED, ((Task) Task.findById(task.id)).status);
+        assertEquals(0, stub.schedules.size());
+    }
+
+    /** In one transaction for all, every row stays locked until the last is done, and one that fails undoes the others. */
+    @Test
+    void theSweepsThatRunOnATimerFindNoTransactionOpen() throws Exception {
+        assertFalse(JobInvocation.findsATransaction(new OrphanReArmJob().getInvocationContext()));
+        assertFalse(JobInvocation.findsATransaction(new LostTaskScanJob().getInvocationContext()));
+    }
+
+    @Test
+    void aRunBeingDeletedAsTheSweepFindsItLeavesTheOthersClosedAndAnnounced() {
+        var runs = threeOrphanedRuns();
+
+        var alerts = OperatorAlerts.captureTaskAlertsForTest(() -> assertEquals(2, RaceFixture.whileSaving(
+                () -> JPA.em().createQuery("DELETE FROM TaskRun WHERE id = :id").setParameter("id", runs.get(1)).executeUpdate(),
+                () -> BootConsistencyCheck.reconcileOrphanedRuns(Instant.now()))));
+
+        assertEquals(List.of("jf1813-first", "jf1813-third"), tasksNamedBy(alerts));
+        JPA.em().clear();
+        assertEquals(List.of(TaskRun.Status.FAILED, TaskRun.Status.FAILED), statuses(List.of(runs.get(0), runs.get(2))));
+    }
+
+    @Test
+    void aRunThatCannotBeClosedIsLoggedAndLeftForTheNextSweepWhileTheOthersAreClosedAndAnnounced() {
+        var runs = threeOrphanedRuns();
+        var logged = new ArrayList<EventLogger.Captured>();
+
+        var alerts = OperatorAlerts.captureTaskAlertsForTest(() -> logged.addAll(EventLogger.captureMatchingForTest(
+                e -> e.message().startsWith("BootConsistencyCheck: could not close "), _ ->
+                        assertEquals(2, RaceFixture.whileHolding(() -> touchRun(runs.get(1)),
+                                () -> BootConsistencyCheck.reconcileOrphanedRuns(Instant.now()))))));
+
+        assertEquals(List.of("jf1813-first", "jf1813-third"), tasksNamedBy(alerts));
+        assertEquals(1, logged.size());
+        assertTrue(logged.getFirst().message().startsWith("BootConsistencyCheck: could not close task run " + runs.get(1)),
+                logged.getFirst().message());
+        JPA.em().clear();
+        assertEquals(List.of(TaskRun.Status.FAILED, TaskRun.Status.RUNNING, TaskRun.Status.FAILED), statuses(runs));
+
+        var later = OperatorAlerts.captureTaskAlertsForTest(
+                () -> assertEquals(1, BootConsistencyCheck.reconcileOrphanedRuns(Instant.now())));
+
+        assertEquals(List.of("jf1813-second"), tasksNamedBy(later));
+    }
+
+    @Test
+    void aStrandedTaskThatCannotBeSettledIsLeftForTheNextSweepWhileTheOthersAreSettledAndAnnounced() {
+        var tasks = Stream.of("jf1813-first", "jf1813-second", "jf1813-third")
+                .map(name -> persistTask(name, Task.Status.RUNNING).id).toList();
+        commitAndReopen();
+
+        var alerts = OperatorAlerts.captureTaskAlertsForTest(() -> assertEquals(2, RaceFixture.whileHolding(
+                () -> JPA.em().createQuery("UPDATE Task SET description = 'Held' WHERE id = :id")
+                        .setParameter("id", tasks.get(1)).executeUpdate(),
+                () -> BootConsistencyCheck.reconcileStrandedRunning(Set.of(), Instant.now().plusSeconds(60)))));
+
+        assertEquals(List.of("jf1813-first", "jf1813-third"), tasksNamedBy(alerts));
+        JPA.em().clear();
+        assertEquals(List.of(Task.Status.FAILED, Task.Status.RUNNING, Task.Status.FAILED),
+                tasks.stream().map(id -> ((Task) Task.findById(id)).status).toList());
+    }
+
+    private List<Long> threeOrphanedRuns() {
+        var runs = Stream.of("jf1813-first", "jf1813-second", "jf1813-third")
+                .map(name -> persistRun(persistTask(name, Task.Status.RUNNING), Instant.now().minusSeconds(30),
+                        TaskRun.Status.RUNNING, null)).toList();
+        commitAndReopen();
+        return runs;
+    }
+
+    private static void touchRun(Long runId) {
+        JPA.em().createQuery("UPDATE TaskRun SET outputSummary = 'Held' WHERE id = :id").setParameter("id", runId)
+                .executeUpdate();
+    }
+
+    private static List<TaskRun.Status> statuses(List<Long> runs) {
+        return runs.stream().map(id -> ((TaskRun) TaskRun.findById(id)).status).toList();
+    }
+
+    private static List<String> tasksNamedBy(List<String> alerts) {
+        return alerts.stream().map(alert -> alert.split("'")[1]).toList();
+    }
+
+    private static void saveCanceled(Long taskId) {
+        Task task = Task.findById(taskId);
+        task.status = Task.Status.CANCELLED;
+        task.save();
     }
 
     private void assertCutOffOneShot(Long taskId, Long runId, List<String> alerts, String name) {

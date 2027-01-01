@@ -266,7 +266,7 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
                                  int failedOccurrences, boolean paused) {}
 
     /**
-     * Single read+write step run inside one transaction: load the Task,
+     * Single read+write step run inside one transaction: load the Task under its row's lock,
      * classify, mutate (retryCount bump on retry, status=FAILED on permanent,
      * or on to the next occurrence for a recurring Task),
      * and on the terminal path also load the latest TaskRun for the lifecycle
@@ -278,7 +278,7 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
     private static @Nullable DecideOutcome mutateAndDecide(Long jclawTaskId, boolean isTransient, String errorMessage,
                                                            int pauseAfter, @Nullable Instant due,
                                                            @Nullable Instant refusedUntil) {
-        var task = (Task) Task.findById(jclawTaskId);
+        var task = TaskService.findLocked(jclawTaskId);
         if (task == null) return null;
 
         int currentRetry = task.retryCount;

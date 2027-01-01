@@ -3,7 +3,6 @@ package services;
 import agents.AgentRunner;
 import agents.RunCancelledException;
 import agents.TaskRunSink;
-import jakarta.persistence.LockModeType;
 import llm.LlmTypes;
 import models.Agent;
 import models.MessageRole;
@@ -307,7 +306,7 @@ public final class TaskExecutor {
      */
     private static void completeOccurrence(Long taskId) {
         Tx.run(() -> {
-            var fresh = (Task) Task.findById(taskId);
+            var fresh = TaskService.findLocked(taskId);
             if (fresh == null) return null;
             fresh.retryCount = 0;
             fresh.failedOccurrences = 0;
@@ -337,8 +336,7 @@ public final class TaskExecutor {
 
     private static void leaveRunning(Long taskId, Function<Task, Task.Status> to) {
         Tx.run(() -> {
-            // Locked: a cancel or a run-now being saved as the run ends is waited for, not overwritten or missed.
-            var fresh = JPA.em().find(Task.class, taskId, LockModeType.PESSIMISTIC_WRITE);
+            var fresh = TaskService.findLocked(taskId);
             if (fresh != null && fresh.status == Task.Status.RUNNING) {
                 fresh.status = to.apply(fresh);
                 fresh.save();
@@ -560,8 +558,8 @@ public final class TaskExecutor {
             // ends RUNNING → COMPLETED — terminal; a fired one-shot is done. A
             // recurring (CRON/INTERVAL) ends RUNNING → ACTIVE, ready for its next
             // fire (the scheduled_tasks row carries the next time; per-fire
-            // history lives in task_run rows). Both guarded on still-RUNNING so a
-            // concurrent operator cancel (→ CANCELLED) is not clobbered.
+            // history lives in task_run rows). Both guarded on still-RUNNING, read
+            // under the task's lock, so a concurrent operator cancel (→ CANCELLED) is not clobbered.
             // Symmetric with JClawFailureHandler's RUNNING → FAILED on terminal
             // failure.
             if (task.type == Task.Type.IMMEDIATE || task.type == Task.Type.SCHEDULED) {

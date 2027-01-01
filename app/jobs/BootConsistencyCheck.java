@@ -10,6 +10,7 @@ import services.RestartCutOff;
 import services.TaskExecutionHandler;
 import services.TaskRunRegistry;
 import services.TaskSchedulingService;
+import services.TaskService;
 import services.Tx;
 import utils.AppClock;
 
@@ -17,7 +18,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -159,33 +162,61 @@ public final class BootConsistencyCheck {
      * @return number of run rows flipped to FAILED
      */
     public static int reconcileOrphanedRuns(Instant bootCutoff) {
-        var closedRuns = new ArrayList<TaskRun>();
-        int count = Tx.run(() -> {
-            var now = AppClock.now();
-            int closed = 0;
-            for (Object o : TaskRun.find("status = ?1 and startedAt < ?2",
-                    TaskRun.Status.RUNNING, bootCutoff).fetch()) {
-                var run = (TaskRun) o;
-                run.status = TaskRun.Status.FAILED;
-                run.completedAt = now;
-                run.durationMs = Duration.between(run.startedAt, now).toMillis();
-                if (run.error == null || run.error.isBlank()) run.error = RestartCutOff.runError(run.task);
-                run.save();
-                // JF-355: the task goes with its run, before reArmOrphans below would arm a one-shot again.
-                if (!TaskRunRegistry.isTaskActive(run.task.id) && RestartCutOff.close(run.task)) closedRuns.add(run);
-                closed++;
-            }
-            return closed;
-        });
-        for (var run : closedRuns) RestartCutOff.announce(run.task, run);
+        List<Long> orphaned = Tx.run(() -> TaskRun.find("status = ?1 and startedAt < ?2",
+                TaskRun.Status.RUNNING, bootCutoff).<TaskRun>fetch().stream().map(run -> run.id).toList());
+        int count = 0;
+        int recurring = 0;
+        int oneShot = 0;
+        for (var runId : orphaned) {
+            var closed = onItsOwn("task run", runId, () -> closeOrphanedRun(runId));
+            if (closed == null) continue;
+            count++;
+            if (!closed.withItsTask()) continue;
+            var task = closed.run().task;
+            RestartCutOff.announce(task, closed.run());
+            if (RestartCutOff.isRecurring(task)) recurring++;
+            else oneShot++;
+        }
         if (count > 0) {
-            long recurring = closedRuns.stream().filter(r -> RestartCutOff.isRecurring(r.task)).count();
             EventLogger.info("task", null, null,
                     ("BootConsistencyCheck: closed %d task run(s) a stop of JClaw cut off, none run again: %d one-shot"
                             + " task(s) end FAILED, %d recurring task(s) wait for their next occurrence")
-                            .formatted(count, closedRuns.size() - recurring, recurring));
+                            .formatted(count, oneShot, recurring));
         }
         return count;
+    }
+
+    /**
+     * What {@code close} answers, in a transaction of its own, so that a row it cannot close, such as one another
+     * transaction holds for too long, costs only itself: that is logged, answered as null and left for a later sweep.
+     */
+    private static <T> @Nullable T onItsOwn(String what, Long id, Supplier<@Nullable T> close) {
+        try {
+            return Tx.run(close::get);
+        } catch (RuntimeException e) {
+            EventLogger.warn("task", null, null,
+                    "BootConsistencyCheck: could not close %s %d, left for a later sweep: %s"
+                            .formatted(what, id, e.getMessage()));
+            return null;
+        }
+    }
+
+    private record ClosedRun(TaskRun run, boolean withItsTask) {}
+
+    /** Close one orphaned run, and its task when that was still open; null when a cancel or a delete came first. */
+    private static @Nullable ClosedRun closeOrphanedRun(Long runId) {
+        var run = TaskService.findRunLocked(runId);
+        if (run == null || run.status != TaskRun.Status.RUNNING) return null;
+        var now = AppClock.now();
+        run.status = TaskRun.Status.FAILED;
+        run.completedAt = now;
+        run.durationMs = Duration.between(run.startedAt, now).toMillis();
+        if (run.error == null || run.error.isBlank()) run.error = RestartCutOff.runError(run.task);
+        run.save();
+        if (TaskRunRegistry.isTaskActive(run.task.id)) return new ClosedRun(run, false);
+        // JF-355: the task goes with its run, before reArmOrphans below would arm a one-shot again.
+        var task = TaskService.findLocked(run.task.id);
+        return new ClosedRun(run, task != null && RestartCutOff.close(task));
     }
 
     /**
@@ -213,40 +244,49 @@ public final class BootConsistencyCheck {
      * @return number of Tasks settled
      */
     public static int reconcileStrandedRunning(Set<String> alreadyScheduled, Instant staleBefore) {
-        var endedOneShots = new ArrayList<Task>();
-        int reconciled = Tx.run(() -> {
-            int count = 0;
-            for (var task : Task.findByStatus(Task.Status.RUNNING)) {
-                if (alreadyScheduled.contains(task.id.toString())
-                        || TaskRunRegistry.isTaskActive(task.id)
-                        || task.updatedAt == null
-                        || task.updatedAt.isAfter(staleBefore)) {
-                    continue;
-                }
-                long strandedSeconds = Duration.between(task.updatedAt, AppClock.now()).toSeconds();
-                // A one-shot task enters RUNNING only when its fire starts, so one stranded here was cut off,
-                // and arming it again would run it twice (JF-355). A recurring task re-arms for its next fire.
-                if (RestartCutOff.isRecurring(task)) {
-                    task.transitionTo(Task.initialStatusFor(task.type));
-                    task.save();
-                } else if (RestartCutOff.close(task)) {
-                    endedOneShots.add(task);
-                }
-                EventLogger.warn("task",
-                        task.agent != null ? task.agent.name : null, null,
-                        ("BootConsistencyCheck: Task '%s' (id=%d) stranded in RUNNING with no schedule "
-                                + "row for %ds; now %s")
-                                .formatted(task.name, task.id, strandedSeconds, task.status));
-                count++;
-            }
-            return count;
-        });
-        for (var task : endedOneShots) RestartCutOff.announce(task, latestRun(task.id));
+        List<Long> stranded = Tx.run(() -> Task.findByStatus(Task.Status.RUNNING).stream()
+                .filter(task -> isStranded(task, alreadyScheduled, staleBefore)).map(task -> task.id).toList());
+        int reconciled = 0;
+        for (var taskId : stranded) {
+            var settled = onItsOwn("task", taskId, () -> settleStranded(taskId, alreadyScheduled, staleBefore));
+            if (settled == null) continue;
+            reconciled++;
+            var task = settled.task();
+            EventLogger.warn("task",
+                    task.agent != null ? task.agent.name : null, null,
+                    ("BootConsistencyCheck: Task '%s' (id=%d) stranded in RUNNING with no schedule "
+                            + "row for %ds; now %s")
+                            .formatted(task.name, task.id, settled.strandedSeconds(), task.status));
+            if (settled.cutOff()) RestartCutOff.announce(task, settled.latestRun());
+        }
         return reconciled;
     }
 
-    private static @Nullable TaskRun latestRun(Long taskId) {
-        return Tx.run(() -> (TaskRun) TaskRun.find("task.id = ?1 ORDER BY startedAt DESC", taskId).first());
+    private static boolean isStranded(Task task, Set<String> alreadyScheduled, Instant staleBefore) {
+        return task.status == Task.Status.RUNNING
+                && !alreadyScheduled.contains(task.id.toString())
+                && !TaskRunRegistry.isTaskActive(task.id)
+                && task.updatedAt != null
+                && !task.updatedAt.isAfter(staleBefore);
+    }
+
+    private record Settled(Task task, long strandedSeconds, boolean cutOff, @Nullable TaskRun latestRun) {}
+
+    /** Settle one stranded task; null when it is no longer stranded, so a cancel saved meanwhile stands. */
+    private static @Nullable Settled settleStranded(Long taskId, Set<String> alreadyScheduled, Instant staleBefore) {
+        var task = TaskService.findLocked(taskId);
+        if (task == null || !isStranded(task, alreadyScheduled, staleBefore)) return null;
+        long strandedSeconds = Duration.between(task.updatedAt, AppClock.now()).toSeconds();
+        // A one-shot task enters RUNNING only when its fire starts, so one stranded here was cut off,
+        // and arming it again would run it twice (JF-355). A recurring task re-arms for its next fire.
+        if (RestartCutOff.isRecurring(task)) {
+            task.transitionTo(Task.initialStatusFor(task.type));
+            task.save();
+            return new Settled(task, strandedSeconds, false, null);
+        }
+        boolean cutOff = RestartCutOff.close(task);
+        return new Settled(task, strandedSeconds, cutOff,
+                TaskRun.find("task.id = ?1 ORDER BY startedAt DESC", taskId).first());
     }
 
     /**

@@ -34,6 +34,33 @@ public final class RaceFixture {
         return result;
     }
 
+    /**
+     * {@code other}'s outcome, when {@code save} is written but not committed as {@code other} runs: the commit comes once
+     * {@code other} waits on a row {@code save} wrote.
+     */
+    public static <T> T whileSaving(Runnable save, Supplier<T> other) {
+        // Apart, so that it commits for a test class that holds a transaction of its own as well.
+        return SeparateTx.run(() -> {
+            save.run();
+            JPA.em().flush();
+            var running = fork(other);
+            awaitASessionWaitingOnThisTransaction();
+            return running;
+        }).orTimeout(TEN_SECONDS.toSeconds(), TimeUnit.SECONDS).join();
+    }
+
+    /**
+     * {@code other}'s outcome, run to its end while {@code save} stays uncommitted: a row {@code save} wrote is waited for
+     * until the database gives up, 2 s on.
+     */
+    public static <T> T whileHolding(Runnable save, Supplier<T> other) {
+        return SeparateTx.run(() -> {
+            save.run();
+            JPA.em().flush();
+            return fork(other).orTimeout(TEN_SECONDS.toSeconds(), TimeUnit.SECONDS).join();
+        });
+    }
+
     /** Waits for {@code latch}, failing after 10 s. */
     public static void awaitLatch(CountDownLatch latch) {
         try {

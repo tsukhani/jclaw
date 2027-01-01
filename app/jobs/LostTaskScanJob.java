@@ -1,6 +1,7 @@
 package jobs;
 
 import play.Play;
+import play.db.jpa.NoTransaction;
 import play.jobs.Every;
 import services.EventLogger;
 import services.LostTaskDetector;
@@ -21,8 +22,12 @@ import services.LostTaskDetector;
  * {@link LostTaskDetector#detect()} once at startup, so a
  * crash-then-restart surfaces LOST tasks within the first sweep
  * rather than waiting up to 30 s for this job's first tick.
+ *
+ * <p>{@code @NoTransaction}: each task commits on its own, so its row is not held for the whole sweep and one that
+ * fails costs only itself.
  */
 @Every("30s")
+@NoTransaction
 public class LostTaskScanJob extends PeriodicJob {
 
     @Override

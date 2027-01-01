@@ -853,6 +853,44 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"now, SAYS_NOTHING", "now, REFUSES", NINE_DAILY + ", SAYS_NOTHING", NINE_DAILY + ", REFUSES"})
+    void aTaskWhoseCancelIsBeingSavedAsItsFailureIsDecidedStaysCanceledWithNoRow(String schedule, Model answer)
+            throws Exception {
+        model = answer;
+        var task = taskOn(schedule);
+        var execution = picked(task);
+        var body = startAndAwaitTheModelCall(execution);
+        released.countDown();
+        var failed = body.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        assertNotNull(failed.failure());
+
+        RaceFixture.whileSaving(() -> saveCanceled(task), () -> {
+            end(execution, failed);
+            return true;
+        });
+
+        assertEquals(List.of(TaskRun.Status.FAILED), runStatuses(task));
+        assertCanceledWithNoRow(task);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"now", NINE_DAILY})
+    void aTaskWhoseCancelIsBeingSavedAsItsRunCompletesStaysCanceledWithNoRow(String schedule) throws Exception {
+        var task = taskOn(schedule);
+        var execution = picked(task);
+        var body = startAndAwaitTheModelCall(execution);
+
+        var completed = RaceFixture.whileSaving(() -> saveCanceled(task), () -> {
+            released.countDown();
+            return body.join();
+        });
+        end(execution, completed);
+
+        assertEquals(List.of(TaskRun.Status.COMPLETED), runStatuses(task));
+        assertCanceledWithNoRow(task);
+    }
+
+    @ParameterizedTest
     @CsvSource({THREE_DAILY + ", ACTIVE", LATER + ", PENDING"})
     void anEditThatLandsJustBeforeTheNextRunIsSetMovesThatRunToTheNewSchedule(String to, Task.Status waiting)
             throws Exception {
@@ -1069,6 +1107,12 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
     private void cancel() {
         assertEquals("Task '" + NAME + "' canceled.", new TaskTool().execute("""
                 {"action":"cancelTask","name":"%s"}""".formatted(NAME), agent));
+    }
+
+    private static void saveCanceled(Long taskId) {
+        Task task = Task.findById(taskId);
+        task.status = Task.Status.CANCELLED;
+        task.save();
     }
 
     private void runNowAndCancelBeforeItsCommit(Long taskId) {
@@ -1333,6 +1377,8 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
         /** Runs once, ahead of the next call; an insert it makes comes after that call's own, whose row is in its way. */
         private volatile @Nullable Runnable beforeTheNextCall;
         private volatile boolean anInsertIsUnderWay;
+        /** When that hook's own insert would fire: it goes in the moment the row in its way is canceled. */
+        private volatile @Nullable Instant insertInWaiting;
 
         SchedulerClient client() {
             return (SchedulerClient) Proxy.newProxyInstance(SchedulerClient.class.getClassLoader(),
@@ -1349,6 +1395,7 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
             }
             return switch (method.getName()) {
                 case "scheduleIfNotExists" -> {
+                    if (anInsertIsUnderWay) insertInWaiting = (Instant) args[1];
                     if (fireAt != null || anInsertIsUnderWay) yield false;
                     fireAt = (Instant) args[1];
                     yield true;
@@ -1379,7 +1426,8 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
                     var id = (TaskInstanceId) args[0];
                     if (picked) throw new TaskInstanceCurrentlyExecutingException(id.getTaskName(), id.getId());
                     if (fireAt == null) throw new TaskInstanceNotFoundException(id.getTaskName(), id.getId());
-                    fireAt = null;
+                    fireAt = insertInWaiting;
+                    insertInWaiting = null;
                     yield null;
                 }
                 default -> throw new UnsupportedOperationException(method.getName());

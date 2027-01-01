@@ -37,7 +37,8 @@ public final class RestartCutOff {
     }
 
     /**
-     * End a task whose fire was cut off, inside the caller's transaction. Only a task still
+     * End a task whose fire was cut off, inside the caller's transaction, which has read it under its row's lock
+     * ({@link TaskService#findLocked}). Only a task still
      * {@link Task.Status#RUNNING} or {@link Task.Status#LOST} changes: a recurring one returns to
      * {@link Task.Status#ACTIVE} with {@link Task#nextRunAt} set to its next occurrence, a one-shot one
      * ends {@link Task.Status#FAILED}.

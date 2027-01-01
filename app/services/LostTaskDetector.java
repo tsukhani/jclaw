@@ -122,21 +122,28 @@ public final class LostTaskDetector {
             long staleSeconds = row.lastHeartbeat() != null
                     ? Math.max(0L, Duration.between(row.lastHeartbeat(), now).toSeconds())
                     : STALE_THRESHOLD.toSeconds();
-            // Flip and record the event in one transaction. recordLost
-            // traverses lazy-loaded agent.name, so it must run while the
-            // Task is still attached — hoisting the entity out to a second
-            // Tx would detach it and risk a LazyInitializationException.
-            boolean changed = Boolean.TRUE.equals(Tx.run(() -> {
-                var task = (Task) Task.findById(row.taskId());
-                if (task == null || task.status != Task.Status.RUNNING) return false;
-                task.status = Task.Status.LOST;
-                task.save();
-                TaskLifecycleEvents.recordLost(task, staleSeconds);
-                return true;
-            }));
-            if (changed) flipped++;
+            Task lost;
+            try {
+                lost = Tx.run(() -> flipToLost(row.taskId()));
+            } catch (RuntimeException e) {
+                // Such as a row another transaction holds for too long: the next scan takes it, and this one the others.
+                EventLogger.warn("task", null, null, "LostTaskDetector: could not mark Task id %d LOST: %s"
+                        .formatted(row.taskId(), e.getMessage()));
+                continue;
+            }
+            if (lost == null) continue;
+            TaskLifecycleEvents.recordLost(lost, staleSeconds);
+            flipped++;
         }
         return flipped;
+    }
+
+    private static @Nullable Task flipToLost(Long taskId) {
+        var task = TaskService.findLocked(taskId);
+        if (task == null || task.status != Task.Status.RUNNING) return null;
+        task.status = Task.Status.LOST;
+        task.save();
+        return task;
     }
 
     /**
