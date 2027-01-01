@@ -110,8 +110,8 @@ onBeforeUnmount(() => {
       Software Factory
     </h2>
     <p class="text-xs text-fg-muted">
-      The optional AFK factory builds Jira stories labelled <span class="font-mono">afk</span> unattended in
-      sandboxes on this Mac and hands each back as a local <span class="font-mono">agent/&lt;KEY&gt;</span> branch.
+      The optional AFK factory builds Jira stories and GitHub issues labelled <span class="font-mono">afk</span>
+      unattended in sandboxes on this Mac and hands each back as a local branch.
     </p>
     <FactorySetupSection
       :repositories="installed ? repositories : []"

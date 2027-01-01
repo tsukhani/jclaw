@@ -16,26 +16,20 @@ import java.util.regex.Pattern;
 import static utils.GsonHolder.GSON;
 
 /**
- * The repositories whose boards the Software Factory page shows (JF-1765), and where a story's ticket is. Until JF-1762
- * joins them, two factories write boards: {@code .sandcastle/} keeps this checkout's in {@code board.json}, and
- * {@code .sandcastle/multi/} lists its repositories in {@code served.json}, whose shape is {@code ServedRepositories} in
- * its {@code contract.ts}.
+ * The repositories whose boards the Software Factory page shows (JF-1765), and where a story's ticket is. The factory
+ * lists them in {@code served.json}, whose shape is {@code ServedRepositories} in {@code .sandcastle/multi/contract.ts}.
  */
 final class FactoryRepositories {
 
     static final int SCHEMA = 1;
     static final long MAX_BYTES = 4L * 1024 * 1024;
 
-    /** This checkout's repository, which its own factory's board and keys do not name. */
-    static final String THIS_CHECKOUT = "jclaw";
-
     // As multi/keys.ts splits one: a repository's name has no capital letter, and a ticket's key starts with one.
     private static final Pattern KEY = Pattern.compile("(?:([a-z][a-z0-9-]*)-)?([A-Z][A-Z0-9_]*-(\\d+))");
-    private static final Pattern GITHUB_REMOTE = Pattern.compile("github\\.com[:/]([^/]+/[^/]+?)(?:\\.git)?$");
     private static final Pattern GITHUB_REPOSITORY = Pattern.compile("[\\w-]+/[\\w.-]+");
     private static final String GITHUB_KEY = "GH-";
 
-    /** A file a factory writes for readers outside it. */
+    /** A file the factory writes for readers outside it. */
     interface Versioned {
         int schema();
     }
@@ -52,13 +46,10 @@ final class FactoryRepositories {
 
     private record Served(int schema, @Nullable List<@Nullable Entry> repositories) implements Versioned {}
 
-    /**
-     * @param board   its board file, with its stories' logs beside it in {@code logs/}; null when {@code refused}
-     * @param tickets null for this checkout's own factory
-     */
+    /** @param board its board file, with its stories' logs beside it in {@code logs/}; null when {@code refused} */
     record Repository(String name, @Nullable String refused, @Nullable Path board, @Nullable Tickets tickets) {}
 
-    /** @param reason why {@code served.json} could not be read, null when it was or there is none */
+    /** @param reason why {@code served.json} could not be read, null when it was */
     record Listing(List<Repository> repositories, @Nullable String reason) {}
 
     /** A story's key split: {@code repository} is null when the key names none. */
@@ -71,25 +62,25 @@ final class FactoryRepositories {
 
     private FactoryRepositories() {}
 
-    /** This checkout's repository, unless {@code served.json} names it, then that file's in its order. */
+    /** The repositories {@code served.json} lists, in its order. */
     static Listing list() {
-        var thisCheckout = new Repository(THIS_CHECKOUT, null, FactoryHome.boardFile(), null);
         var file = FactoryHome.servedFile();
-        if (!Files.isRegularFile(file)) return new Listing(List.of(thisCheckout), null);
+        if (!Files.isRegularFile(file)) {
+            return new Listing(List.of(), "The factory lists no repositories yet. If that does not change in a few minutes, press Run installer.");
+        }
         var read = read(file, Served.class);
         var served = read.value();
-        if (served == null) return new Listing(List.of(thisCheckout), read.reason());
+        if (served == null) return new Listing(List.of(), read.reason());
         var entries = served.repositories();
         var out = new ArrayList<Repository>();
         for (var e : entries == null ? List.<@Nullable Entry>of() : entries) {
             if (e == null || e.name() == null || (e.board() == null && e.refused() == null)) {
-                return new Listing(List.of(thisCheckout),
+                return new Listing(List.of(),
                         "served.json has a repository without a name, or with neither a board nor a reason.");
             }
             var board = e.refused() == null && e.board() != null ? FactoryHome.home().resolve(e.board()) : null;
             out.add(new Repository(e.name(), e.refused(), board, e.tickets()));
         }
-        if (out.stream().noneMatch(r -> r.name().equals(THIS_CHECKOUT))) out.addFirst(thisCheckout);
         return new Listing(out, null);
     }
 
@@ -139,21 +130,6 @@ final class FactoryRepositories {
         } catch (URISyntaxException _) {
             return null;
         }
-    }
-
-    /**
-     * The GitHub repository of {@code r}'s issues, or null when it has none. This checkout's comes from where its factory
-     * finds it ({@code .sandcastle/github.ts}), and git is asked only for a board that holds an issue.
-     */
-    static @Nullable String github(Repository r, List<String> keys) {
-        var tickets = r.tickets();
-        if (tickets != null) return tickets.repository();
-        if (keys.stream().noneMatch(k -> k.startsWith(GITHUB_KEY))) return null;
-        var configured = env(FactoryHome.githubEnvFile(), "GITHUB_REPO");
-        if (configured != null) return configured;
-        var res = FactoryProcess.run(List.of("git", "remote", "get-url", "github"), FactoryStatus.PROBE_TIMEOUT);
-        var m = GITHUB_REMOTE.matcher(res.output().strip());
-        return res.ok() && m.find() ? m.group(1) : null;
     }
 
     private static @Nullable String env(Path file, String key) {

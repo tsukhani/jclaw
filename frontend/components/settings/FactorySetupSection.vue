@@ -181,7 +181,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div
-        v-if="repositories.length > 0"
+        v-if="repositories.length > 0 || repositoriesReason"
         class="space-y-1"
         data-testid="factory-repositories"
       >

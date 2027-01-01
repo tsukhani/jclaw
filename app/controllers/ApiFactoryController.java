@@ -20,7 +20,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.regex.Pattern;
 
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
@@ -28,7 +27,7 @@ import static utils.GsonHolder.GSON;
 
 /**
  * Software Factory status (JCLAW-1391) and controls (JCLAW-1392): read the factory's state, board
- * and story logs; start or stop the AFK harness, pause or resume its gateway, stop one sandbox,
+ * and story logs; start or stop the AFK harness, pause or resume its gateways, stop one sandbox,
  * and read or edit {@code settings.env}. The terminal equivalents are
  * in {@code .sandcastle/README.md} under Operating and Settings.
  */
@@ -106,21 +105,28 @@ public class ApiFactoryController extends Controller {
                 exclusive("stop the harness", List.of(installer, "--remove"), REMOVE_TIMEOUT), "");
     }
 
-    /** POST /api/factory/gateway/pause — {@code docker stop} on every gateway of the factory. */
+    /** POST /api/factory/gateway/pause — {@code docker stop} on every repository's gateway. */
     @AgentAccess(value = OPERATOR_ONLY, reason = "pauses the factory, failing stories already running")
     public static void gatewayPause() {
-        renderCommand("gateway pause", onGateways("stop"), PAUSE_MESSAGE);
+        renderCommand("gateway pause", onGateways("stop", "pause the factory"), PAUSE_MESSAGE);
     }
 
-    /** POST /api/factory/gateway/resume — {@code docker start} on every gateway of the factory. */
-    @AgentAccess(value = OPERATOR_ONLY, reason = "resumes the factory's model and egress gateway")
+    /** POST /api/factory/gateway/resume — {@code docker start} on every repository's gateway. */
+    @AgentAccess(value = OPERATOR_ONLY, reason = "resumes the factory's model and egress gateways")
     public static void gatewayResume() {
-        renderCommand("gateway resume", onGateways("start"), "Gateway resumed.");
+        renderCommand("gateway resume", onGateways("start", "resume the factory"), "Gateway resumed.");
     }
 
-    private static FactoryProcess.ExecResult onGateways(String action) {
-        var command = new ArrayList<>(List.of(DOCKER, action));
-        command.addAll(FactoryStatus.gateways());
+    private static FactoryProcess.ExecResult onGateways(String dockerAction, String action) {
+        var all = FactoryProcess.run(List.of(DOCKER, "ps", "-a", "--format", "{{.Names}}"), DOCKER_QUERY_TIMEOUT);
+        if (!all.ok()) return all;
+        var prefix = FactoryHome.gatewayPrefix();
+        var gateways = all.output().lines().filter(name -> name.startsWith(prefix)).toList();
+        if (gateways.isEmpty()) {
+            throw refuse(409, ApiResponses.CONFLICT, action, "it has no gateway yet: it makes one for each repository it serves");
+        }
+        var command = new ArrayList<>(List.of(DOCKER, dockerAction));
+        command.addAll(gateways);
         return FactoryProcess.run(command, DOCKER_ACTION_TIMEOUT);
     }
 
@@ -141,7 +147,7 @@ public class ApiFactoryController extends Controller {
         renderJSON(GSON.toJson(new SandboxStopResult(res.exitCode(), res.timedOut(), res.tail(), message, story)));
     }
 
-    /** GET /api/factory/settings — the four settings with their values and defaults. */
+    /** GET /api/factory/settings — the settings with their values and defaults. */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = SettingsView.class)))
     @AgentAccess(OPERATOR_ONLY)
     public static void settings() {
@@ -162,8 +168,7 @@ public class ApiFactoryController extends Controller {
             }
             updates.put(e.getKey(), e.getValue().getAsString());
         }
-        var cpus = updates.containsKey(FactoryHome.KEY_CPUS) ? dockerCpus().orElse(null) : null;
-        var invalid = FactoryHome.validate(updates, cpus);
+        var invalid = FactoryHome.validate(updates);
         if (invalid != null) throw refuse(400, ApiResponses.INVALID_REQUEST, action, invalid);
         if (!Files.isDirectory(FactoryHome.home())) {
             throw refuse(409, ApiResponses.CONFLICT, action, "the factory home " + FactoryHome.home() + " does not exist");
@@ -224,22 +229,6 @@ public class ApiFactoryController extends Controller {
                 List.of(DOCKER, "ps", "--filter", "name=^" + name + "$", "--format", "{{.Names}}"),
                 DOCKER_QUERY_TIMEOUT);
         return res.ok() && res.output().lines().map(String::trim).anyMatch(name::equals);
-    }
-
-    private static Optional<Integer> dockerCpus() {
-        var res = FactoryProcess.run(List.of(DOCKER, "info", "--format", "{{.NCPU}}"), DOCKER_QUERY_TIMEOUT);
-        if (!res.ok()) return Optional.empty();
-        // stderr is merged in, so skip any WARNING lines docker prints around the count.
-        for (var line : res.output().lines().map(String::trim).toList()) {
-            if (!line.matches("\\d+")) continue;
-            try {
-                var n = Integer.parseInt(line);
-                if (n >= 1) return Optional.of(n);
-            } catch (NumberFormatException _) {
-                // beyond int range: not a CPU count
-            }
-        }
-        return Optional.empty();
     }
 
     private static AssertionError refuse(int status, String code, String action, String reason) {

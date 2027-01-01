@@ -100,7 +100,6 @@ function installed(over: Partial<StatusView> = {}): StatusView {
 
 const SETTINGS = [
   { key: 'FACTORY_MAX_PARALLEL', value: '2', defaultValue: '2', set: false },
-  { key: 'FACTORY_CPUS', value: '6', defaultValue: '6', set: false },
   { key: 'FACTORY_POLL_SECONDS', value: '120', defaultValue: '120', set: false },
   { key: 'FACTORY_MODEL', value: 'claude-opus-5-5', defaultValue: 'claude-opus-5-5', set: false },
 ]
@@ -122,7 +121,7 @@ registerEndpoint('/api/factory/settings', { method: 'GET', handler: () => ({ set
 registerEndpoint('/api/factory/settings', { method: 'PUT', handler: async (event) => {
   const { readBody } = await import('h3')
   puts.push(await readBody(event))
-  if (refuseSettings) throw createError({ statusCode: 400, statusMessage: 'FACTORY_CPUS is more than the 4 CPUs Docker has.' })
+  if (refuseSettings) throw createError({ statusCode: 400, statusMessage: 'FACTORY_MAX_PARALLEL must be a positive integer.' })
   return { settings: SETTINGS, message: 'Saved; applies once the factory is idle.' }
 } })
 for (const path of ['harness/start', 'harness/stop', 'gateway/pause', 'gateway/resume', 'sandboxes/sandcastle-0f8c2a8e-5b1d-4c3a-9e7f-2a6b8c4d1e90/stop']) {
@@ -208,7 +207,7 @@ function textOf(c: Mounted, selector: string) {
 }
 
 function settingsLoaded(c: Mounted) {
-  return c.find('[data-testid="factory-setting-FACTORY_CPUS"]').exists()
+  return c.find('[data-testid="factory-setting-FACTORY_MAX_PARALLEL"]').exists()
 }
 
 function setVisibility(state: 'visible' | 'hidden') {
@@ -597,16 +596,16 @@ describe('Settings — Software Factory panel', () => {
     const c = await mount(c => statusSettled(c) && settingsLoaded(c))
     expect(c.find('[data-testid="factory-settings"]').text()).toContain('Changes apply once the factory is idle.')
     const save = c.find('[data-testid="factory-settings-save"]')
-    const cpus = c.find('[data-testid="factory-setting-FACTORY_CPUS"]')
+    const parallel = c.find('[data-testid="factory-setting-FACTORY_MAX_PARALLEL"]')
     expect(save.attributes('disabled')).toBeDefined()
 
     for (const bad of ['0', 'x', '']) {
-      await cpus.setValue(bad)
-      expect(c.find('[data-testid="factory-setting-error-FACTORY_CPUS"]').exists(), bad).toBe(true)
+      await parallel.setValue(bad)
+      expect(c.find('[data-testid="factory-setting-error-FACTORY_MAX_PARALLEL"]').exists(), bad).toBe(true)
       expect(save.attributes('disabled'), bad).toBeDefined()
     }
-    await cpus.setValue('1')
-    expect(c.find('[data-testid="factory-setting-error-FACTORY_CPUS"]').exists()).toBe(false)
+    await parallel.setValue('1')
+    expect(c.find('[data-testid="factory-setting-error-FACTORY_MAX_PARALLEL"]').exists()).toBe(false)
     expect(save.attributes('disabled')).toBeUndefined()
 
     const model = c.find('[data-testid="factory-setting-FACTORY_MODEL"]')
@@ -616,12 +615,12 @@ describe('Settings — Software Factory panel', () => {
       expect(save.attributes('disabled'), bad).toBeDefined()
     }
     await model.setValue('claude-opus-5-5')
-    await cpus.setValue('6')
+    await parallel.setValue('2')
     expect(save.attributes('disabled')).toBeDefined()
 
-    await cpus.setValue('4')
+    await parallel.setValue('4')
     await c.find('[data-testid="factory-settings"]').trigger('submit')
-    await vi.waitFor(() => expect(puts).toEqual([{ FACTORY_CPUS: '4' }]))
+    await vi.waitFor(() => expect(puts).toEqual([{ FACTORY_MAX_PARALLEL: '4' }]))
     expect(c.find('[data-testid="factory-settings"]').text()).toContain('Saved; applies once the factory is idle.')
   })
 
@@ -731,17 +730,16 @@ describe('Settings — Software Factory panel', () => {
     expect(c.find('[data-testid="factory-gateway"]').text()).toContain('unknown')
   })
 
-  it('accepts 6 CPUs and shows the server\'s refusal of a saved value', async () => {
+  it('shows the server\'s refusal of a value the form accepts', async () => {
     refuseSettings = true
     const c = await mount(c => statusSettled(c) && settingsLoaded(c))
-    const cpus = c.find('[data-testid="factory-setting-FACTORY_CPUS"]')
-    await cpus.setValue('6')
-    expect(c.find('[data-testid="factory-setting-error-FACTORY_CPUS"]').exists()).toBe(false)
-    await cpus.setValue('8')
+    const parallel = c.find('[data-testid="factory-setting-FACTORY_MAX_PARALLEL"]')
+    await parallel.setValue('8')
+    expect(c.find('[data-testid="factory-setting-error-FACTORY_MAX_PARALLEL"]').exists()).toBe(false)
     await c.find('[data-testid="factory-settings"]').trigger('submit')
-    await vi.waitFor(() => expect(puts).toEqual([{ FACTORY_CPUS: '8' }]))
-    await until(() => textOf(c, '[data-testid="factory-settings"]').includes('FACTORY_CPUS is more than the 4 CPUs Docker has.'))
-    expect(c.find('[data-testid="factory-settings"]').text()).toContain('FACTORY_CPUS is more than the 4 CPUs Docker has.')
+    await vi.waitFor(() => expect(puts).toEqual([{ FACTORY_MAX_PARALLEL: '8' }]))
+    await until(() => textOf(c, '[data-testid="factory-settings"]').includes('FACTORY_MAX_PARALLEL must be a positive integer.'))
+    expect(c.find('[data-testid="factory-settings"]').text()).toContain('FACTORY_MAX_PARALLEL must be a positive integer.')
   })
 
   it('shows a rotated log\'s 404 in its tab and keeps polling while the story runs', async () => {
@@ -881,10 +879,10 @@ describe('Settings — Software Factory panel', () => {
 
   it('clears the saved note once a field is edited again', async () => {
     const c = await mount(c => statusSettled(c) && settingsLoaded(c))
-    await c.find('[data-testid="factory-setting-FACTORY_CPUS"]').setValue('4')
+    await c.find('[data-testid="factory-setting-FACTORY_MAX_PARALLEL"]').setValue('4')
     await c.find('[data-testid="factory-settings"]').trigger('submit')
     await vi.waitFor(() => expect(c.text()).toContain('Saved; applies once the factory is idle.'))
-    await c.find('[data-testid="factory-setting-FACTORY_CPUS"]').setValue('3')
+    await c.find('[data-testid="factory-setting-FACTORY_MAX_PARALLEL"]').setValue('3')
     expect(c.text()).not.toContain('Saved; applies once the factory is idle.')
   })
 
@@ -1056,7 +1054,7 @@ describe('several repositories (JF-1765)', () => {
   })
 
   it('opens Setup and says why when the list of repositories cannot be read', async () => {
-    status = installed({ repositoriesReason: 'served.json is not valid JSON.' })
+    status = installed({ repositories: [], repositoriesReason: 'served.json is not valid JSON.' })
     const c = await mount()
     await until(() => c.find('[data-testid="factory-repositories"]').exists())
     expect(c.find('[data-testid="factory-repositories-reason"]').text()).toBe('served.json is not valid JSON.')

@@ -3,12 +3,11 @@ import { FACTORY_BUTTON, FACTORY_INPUT, type SettingsView } from './factory-boar
 
 const LABELS: Record<string, string> = {
   FACTORY_MAX_PARALLEL: 'Stories built at once',
-  FACTORY_CPUS: 'CPUs per sandbox',
   FACTORY_POLL_SECONDS: 'Poll interval (seconds)',
   FACTORY_MODEL: 'Model',
 }
 // The server's rules (FactoryHome): integers are digits and at least 1, the model is one word.
-const INTEGER_KEYS = new Set(['FACTORY_MAX_PARALLEL', 'FACTORY_CPUS', 'FACTORY_POLL_SECONDS'])
+const INTEGER_KEYS = new Set(['FACTORY_MAX_PARALLEL', 'FACTORY_POLL_SECONDS'])
 
 const { data, refresh } = useLazyFetch<SettingsView>('/api/factory/settings')
 const { mutate, loading: saving, errorDetails } = useApiMutation()

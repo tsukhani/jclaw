@@ -21,8 +21,6 @@ import java.util.List;
  */
 class FactoryRepositoriesTest extends UnitTest {
 
-    private static final String GIT_REMOTE = "git remote get-url github";
-
     @TempDir
     Path home;
 
@@ -61,13 +59,13 @@ class FactoryRepositoriesTest extends UnitTest {
 
     private static String github(String name, String repository) {
         return """
-                {"name": "%s", "board": "repositories/%s/board.json", "tickets": {"source": "github", "repository": "%s"}}
+                {"name": "%s", "board": "repositories/%s/board.json", "tickets": {"repository": "%s"}}
                 """.formatted(name, name, repository);
     }
 
     private static String jira(String name, String project) {
         return """
-                {"name": "%s", "board": "repositories/%s/board.json", "tickets": {"source": "jira", "project": "%s"}}
+                {"name": "%s", "board": "repositories/%s/board.json", "tickets": {"project": "%s"}}
                 """.formatted(name, name, project);
     }
 
@@ -91,10 +89,6 @@ class FactoryRepositoriesTest extends UnitTest {
                 """.formatted(String.join(", ", stories), String.join(", ", blockers));
     }
 
-    private void checkoutBoard(String... stories) throws Exception {
-        Files.writeString(home.resolve("board.json"), board(List.of(stories), List.of()));
-    }
-
     private void repositoryBoard(String name, List<String> stories, List<String> blockers) throws Exception {
         var folder = Files.createDirectories(home.resolve("repositories").resolve(name));
         Files.writeString(folder.resolve("board.json"), board(stories, blockers));
@@ -109,13 +103,21 @@ class FactoryRepositoriesTest extends UnitTest {
     }
 
     @Test
-    void withoutAListTheOnlyRepositoryIsThisCheckouts() throws Exception {
-        checkoutBoard(story("JF-7", "review"));
+    void withoutAListThereIsNoRepositoryAndTheReasonSaysWhatToDo() {
         var s = read();
-        assertEquals(List.of("jclaw"), names(s));
-        assertNull(s.repositoriesReason());
-        var shown = s.repositories().getFirst().board().stories().getFirst();
-        assertEquals(List.of("JF-7", "JF-7", "jclaw"), List.of(shown.key(), shown.ticket(), shown.repository()));
+        assertEquals(List.of(), names(s));
+        assertEquals("The factory lists no repositories yet. If that does not change in a few minutes, press Run installer.", s.repositoriesReason());
+    }
+
+    @Test
+    void theRepositoriesComeInTheListsOrderAndAStoryHasItsTicketsKeyToo() throws Exception {
+        repositoryBoard("shop", List.of(story("shop-LF-5", "running")), List.of());
+        repositoryBoard("jclaw", List.of(story("jclaw-JF-8", "running")), List.of());
+        served(jira("shop", "LF"), jira("jclaw", "JF"));
+        assertEquals(List.of("shop", "jclaw"), names(read()));
+        assertNull(read().repositoriesReason());
+        var shown = repository("jclaw").board().stories().getFirst();
+        assertEquals(List.of("jclaw-JF-8", "JF-8", "jclaw"), List.of(shown.key(), shown.ticket(), shown.repository()));
     }
 
     @Test
@@ -134,25 +136,7 @@ class FactoryRepositoriesTest extends UnitTest {
     }
 
     @Test
-    void theCheckoutsOwnBoardComesFirstUntilTheListNamesIt() throws Exception {
-        checkoutBoard(story("JF-7", "review"));
-        repositoryBoard("shop", List.of(story("shop-LF-5", "running")), List.of());
-        repositoryBoard("jclaw", List.of(story("jclaw-JF-8", "running")), List.of());
-
-        served(jira("shop", "LF"));
-        assertEquals(List.of("jclaw", "shop"), names(read()));
-        assertEquals("JF-7", repository("jclaw").board().stories().getFirst().key());
-
-        served(jira("shop", "LF"), jira("jclaw", "JF"));
-        assertEquals(List.of("shop", "jclaw"), names(read()));
-        var moved = repository("jclaw").board().stories();
-        assertEquals(List.of("jclaw-JF-8"), moved.stream().map(BoardStory::key).toList());
-        assertEquals("JF-8", moved.getFirst().ticket());
-    }
-
-    @Test
     void aRefusedRepositoryHasItsReasonAndNoBoard() throws Exception {
-        checkoutBoard();
         repositoryBoard("shop", List.of(story("shop-LF-5", "running")), List.of());
         served(jira("shop", "LF"), "{\"name\": \"tool\", \"refused\": \".software-factory.json on main: check is missing\"}");
         assertEquals(new RepositoryView("tool", ".software-factory.json on main: check is missing", null, null),
@@ -163,8 +147,8 @@ class FactoryRepositoriesTest extends UnitTest {
 
     @Test
     void aRepositoryWithoutAReadableBoardSaysWhyAndTheOthersShow() throws Exception {
-        checkoutBoard(story("JF-7", "review"));
-        served(jira("shop", "LF"), github("tool", "acme/tool"));
+        served(jira("shop", "LF"), github("tool", "acme/tool"), jira("jclaw", "JF"));
+        repositoryBoard("jclaw", List.of(story("jclaw-JF-7", "review")), List.of());
         repositoryBoard("tool", List.of(), List.of());
         Files.writeString(home.resolve("repositories/tool/board.json"), "{not json");
 
@@ -174,8 +158,7 @@ class FactoryRepositoriesTest extends UnitTest {
     }
 
     @Test
-    void aListThatCannotBeReadSaysWhyAndTheCheckoutsBoardStillShows() throws Exception {
-        checkoutBoard(story("JF-7", "review"));
+    void aListThatCannotBeReadSaysWhyAndNoRepositoryShows() throws Exception {
         var incomplete = "served.json has a repository without a name, or with neither a board nor a reason.";
         for (var c : List.of(
                 List.of("{not json", "served.json is not valid JSON."),
@@ -187,30 +170,31 @@ class FactoryRepositoriesTest extends UnitTest {
             Files.writeString(home.resolve("served.json"), c.getFirst());
             var s = read();
             assertEquals(c.getLast(), s.repositoriesReason());
-            assertEquals(List.of("jclaw"), names(s), c.getFirst());
-            assertEquals(1, s.repositories().getFirst().board().stories().size(), c.getFirst());
+            assertEquals(List.of(), names(s), c.getFirst());
         }
         Files.writeString(home.resolve("served.json"), "{\"schema\": 1}");
         assertNull(read().repositoriesReason(), "a list of none");
-        assertEquals(List.of("jclaw"), names(read()));
+        assertEquals(List.of(), names(read()));
     }
 
     @Test
     void aFileOfExactlyTheCapIsReadAndOneByteMoreIsNot() throws Exception {
         var cap = 4 * 1024 * 1024;
         var text = board(List.of(), List.of());
-        Files.writeString(home.resolve("board.json"), text + " ".repeat(cap - text.length()));
+        served(jira("jclaw", "JF"));
+        repositoryBoard("jclaw", List.of(), List.of());
+        var file = home.resolve("repositories/jclaw/board.json");
+        Files.writeString(file, text + " ".repeat(cap - text.length()));
         assertNull(repository("jclaw").boardReason());
-        Files.writeString(home.resolve("board.json"), text + " ".repeat(cap - text.length() + 1));
+        Files.writeString(file, text + " ".repeat(cap - text.length() + 1));
         assertEquals("board.json is larger than 4 MB.", repository("jclaw").boardReason());
     }
 
     @Test
     void aBlockerNamesItsRepositoryAndOneAnotherBoardHoldsIsNotOutside() throws Exception {
-        checkoutBoard(story("JF-7", "review"));
         served(jira("shop", "LF"), jira("tool", "TL"));
         repositoryBoard("shop", List.of(story("shop-LF-5", "waiting")),
-                List.of(blocker("JF-7"), blocker("tool-TL-3"), blocker("tool-TL-4"), blocker("OPS-9")));
+                List.of(blocker("tool-TL-3"), blocker("tool-TL-4"), blocker("OPS-9")));
         repositoryBoard("tool", List.of(story("tool-TL-3", "running")), List.of());
 
         assertEquals(List.of(
@@ -223,7 +207,6 @@ class FactoryRepositoriesTest extends UnitTest {
     void aJiraStoryLinksToTheTicketOnTheConfiguredJiraWithoutTheAddressesCredentials() throws Exception {
         served(jira("shop", "LF"));
         repositoryBoard("shop", List.of(story("shop-LF-5", "review")), List.of());
-        checkoutBoard(story("JF-7", "review"));
         assertEquals(Arrays.asList((String) null), links(repository("shop")), "no jira.env");
         for (var c : List.of(
                 List.of("https://jira.example.com", "https://jira.example.com/browse/LF-5"),
@@ -232,51 +215,34 @@ class FactoryRepositoriesTest extends UnitTest {
             jiraEnv(c.getFirst());
             assertEquals(List.of(c.getLast()), links(repository("shop")));
         }
-        assertEquals(List.of("https://jira.example.com/browse/JF-7"), links(repository("jclaw")));
         for (var bad : List.of("javascript:alert(1)", "jira.example.com", "")) {
             jiraEnv(bad);
             assertEquals(Arrays.asList((String) null), links(repository("shop")), bad);
         }
-        assertTrue(runner.calls.isEmpty(), "git is asked only for an issue: " + runner.calls);
     }
 
     @Test
-    void theCheckoutsOwnIssueLinksToTheRepositoryItsFactoryReads() throws Exception {
-        checkoutBoard(story("GH-15", "review"));
-        for (var c : List.of(
-                List.of("git@github.com:acme/app.git\n", "https://github.com/acme/app/issues/15"),
-                List.of("https://bot:hunter2@github.com/acme/app.io\n", "https://github.com/acme/app.io/issues/15"))) {
-            runner.replies.put(GIT_REMOTE, new FactoryProcess.ExecResult(0, c.getFirst(), false));
-            assertEquals(List.of(c.getLast()), links(repository("jclaw")));
+    void aStoryWithNowhereToLinkToHasNoLink() throws Exception {
+        served("{\"name\": \"shop\", \"board\": \"repositories/shop/board.json\"}", github("tool", "acme/a\\\"b"));
+        for (var name : List.of("shop", "tool")) {
+            repositoryBoard(name, List.of(story(name + "-GH-15", "review")), List.of());
+            assertEquals(Arrays.asList((String) null), links(repository(name)), name);
         }
-        for (var none : List.of(new FactoryProcess.ExecResult(2, "error: No such remote 'github'\n", false),
-                new FactoryProcess.ExecResult(0, "git@git.example.com:acme/app.git\n", false),
-                new FactoryProcess.ExecResult(0, "https://github.com/acme/a\"b\n", false))) {
-            runner.replies.put(GIT_REMOTE, none);
-            assertEquals(Arrays.asList((String) null), links(repository("jclaw")), none.output());
-        }
-        runner.calls.clear();
-        Files.writeString(home.resolve("github.env"), "GITHUB_TOKEN=made-up\nGITHUB_REPO=acme/other\n");
-        assertEquals(List.of("https://github.com/acme/other/issues/15"), links(repository("jclaw")));
         assertTrue(runner.calls.isEmpty(), runner.calls::toString);
     }
 
     @Test
     void aStorysLogComesFromItsOwnRepositorysFolder() throws Exception {
-        checkoutBoard(story("GH-15", "review"));
         served(github("tool", "acme/tool"), github("site", "acme/site"));
         for (var name : List.of("tool", "site")) {
             repositoryBoard(name, List.of(story(name + "-GH-15", "review")), List.of());
             Files.createDirectories(home.resolve("repositories/" + name + "/logs"));
         }
-        Files.createDirectories(home.resolve("logs"));
-        Files.writeString(home.resolve("logs/GH-15-implement.log"), "checkout");
         Files.writeString(home.resolve("repositories/tool/logs/tool-GH-15-implement.log"), "tool");
         Files.writeString(home.resolve("repositories/site/logs/site-GH-15-implement.log"), "site");
         // A name another repository's board lists, lying in this one's folder.
-        Files.writeString(home.resolve("logs/site-GH-15-implement.log"), "wrong folder");
+        Files.writeString(home.resolve("repositories/tool/logs/site-GH-15-implement.log"), "wrong folder");
 
-        assertEquals("checkout", FactoryStatus.log("GH-15", "GH-15-implement.log").text());
         assertEquals("tool", FactoryStatus.log("tool-GH-15", "tool-GH-15-implement.log").text());
         assertEquals("site", FactoryStatus.log("site-GH-15", "site-GH-15-implement.log").text());
         assertNull(FactoryStatus.log("tool-GH-15", "site-GH-15-implement.log"), "another story's log");

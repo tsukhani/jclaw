@@ -19,7 +19,7 @@ import java.util.UUID;
  */
 public final class FactoryInstallJob {
 
-    /** install-agent.sh may build the sandbox image the first time. */
+    /** install-agent.sh downloads the factory's dependencies the first time. */
     public static final Duration INSTALL_TIMEOUT = Duration.ofMinutes(15);
 
     public static final String RUNNING = "running";

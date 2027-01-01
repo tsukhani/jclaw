@@ -15,6 +15,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -28,7 +29,6 @@ public final class FactoryHome {
     public static final String HOME_KEY = "factory.home";
 
     public static final String KEY_MAX_PARALLEL = "FACTORY_MAX_PARALLEL";
-    public static final String KEY_CPUS = "FACTORY_CPUS";
     public static final String KEY_POLL_SECONDS = "FACTORY_POLL_SECONDS";
     public static final String KEY_MODEL = "FACTORY_MODEL";
 
@@ -38,19 +38,19 @@ public final class FactoryHome {
     static {
         var m = new LinkedHashMap<String, String>();
         m.put(KEY_MAX_PARALLEL, "2");
-        m.put(KEY_CPUS, "6");
         m.put(KEY_POLL_SECONDS, "120");
         m.put(KEY_MODEL, "claude-opus-5-5");
         SETTINGS = Collections.unmodifiableMap(m);
     }
 
     private static final Pattern DIGITS = Pattern.compile("\\d+");
+    private static final Pattern LEADING_PUNCTUATION = Pattern.compile("^\\W+");
     // A newline would smuggle a second line into settings.env.
     private static final Pattern WHITESPACE = Pattern.compile("\\s");
-    // Sandcastle names a worktree after its branch, "/" as "-": agent/<KEY> builds, factory/land-<KEY> re-gates. A key
-    // starts with its repository's name, except this checkout's (FactoryRepositories).
+    // Sandcastle names a worktree after its branch, "/" as "-": agent/<key> builds, factory/land-<key> re-gates. A key
+    // starts with its repository's name.
     private static final Pattern STORY_WORKTREE = Pattern.compile(
-            "/\\.sandcastle/worktrees/(?:agent|factory-land)-((?:[a-z][a-z0-9-]*-)?[A-Z][A-Z0-9_]*-\\d+)$");
+            "/\\.sandcastle/worktrees/(?:agent|factory-land)-([a-z][a-z0-9-]*-[A-Z][A-Z0-9_]*-\\d+)$");
 
     private static volatile @Nullable Path homeOverride;
 
@@ -82,13 +82,17 @@ public final class FactoryHome {
         return Path.of(path);
     }
 
-    public static Path boardFile() {
-        return home().resolve("board.json");
-    }
-
-    /** The repositories the factory in {@code .sandcastle/multi} serves. */
+    /** The repositories the factory serves. */
     public static Path servedFile() {
         return home().resolve("served.json");
+    }
+
+    /**
+     * What the name of each repository's gateway container starts with, before the repository's own: {@code gatewayOf} in
+     * {@code .sandcastle/multi/network.ts}, which names every container after the home.
+     */
+    public static String gatewayPrefix() {
+        return LEADING_PUNCTUATION.matcher(Objects.toString(home().getFileName(), "")).replaceFirst("") + "-gateway-";
     }
 
     public static Path installer() {
@@ -146,12 +150,8 @@ public final class FactoryHome {
         return new String[] {line.substring(0, eq), line.substring(eq + 1)};
     }
 
-    /**
-     * Why {@code updates} cannot be written, or null when every entry is valid.
-     *
-     * @param dockerCpus the Docker VM's CPU count, null when unknown
-     */
-    public static @Nullable String validate(Map<String, String> updates, @Nullable Integer dockerCpus) {
+    /** Why {@code updates} cannot be written, or null when every entry is valid. */
+    public static @Nullable String validate(Map<String, String> updates) {
         if (updates.isEmpty()) return "No settings given; accepted keys are " + String.join(", ", SETTINGS.keySet()) + ".";
         for (var e : updates.entrySet()) {
             var key = e.getKey();
@@ -165,22 +165,17 @@ public final class FactoryHome {
                 }
                 continue;
             }
-            var n = positiveInt(value);
-            if (n == null) return key + " must be a positive integer.";
-            if (KEY_CPUS.equals(key) && dockerCpus != null && n > dockerCpus) {
-                return KEY_CPUS + " must be at most the Docker VM's CPU count (" + dockerCpus + ").";
-            }
+            if (!positiveInt(value)) return key + " must be a positive integer.";
         }
         return null;
     }
 
-    private static @Nullable Integer positiveInt(String value) {
-        if (!DIGITS.matcher(value).matches()) return null;
+    private static boolean positiveInt(String value) {
+        if (!DIGITS.matcher(value).matches()) return false;
         try {
-            var n = Integer.parseInt(value);
-            return n >= 1 ? n : null;
+            return Integer.parseInt(value) >= 1;
         } catch (NumberFormatException _) {
-            return null;
+            return false;
         }
     }
 

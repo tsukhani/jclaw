@@ -88,7 +88,7 @@ A run can take 30 minutes. `subagent.maxWallClockSeconds` changes that, through 
 
 ## Software Factory
 
-The factory builds Jira stories and GitHub issues labelled `afk`, with nobody watching. It leaves each one on a local branch, `agent/<KEY>`, for your review. It runs only on a Mac.
+The factory builds Jira stories and GitHub issues labelled `afk`, with nobody watching. It leaves each one on a local branch for your review. It runs only on a Mac.
 
 1. Fix each prerequisite marked **missing**.
 2. Enter a Claude OAuth token or Anthropic API key, and your Jira URL and token. Press **Save**.
