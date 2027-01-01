@@ -1,5 +1,6 @@
 import channels.ChannelTransport;
 import channels.SlackInbound;
+import channels.SlackSocketModeRunner;
 import com.google.gson.JsonObject;
 import models.Agent;
 import models.Conversation;
@@ -15,6 +16,7 @@ import services.EventLogger;
 import services.Tx;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 
 /** Two bots in one channel each get their own copy of a message, and a copy sent again to one bot is dropped. */
@@ -54,10 +56,7 @@ class SlackInboundTest extends UnitTest {
         assertEquals(List.of(droppedByPolicy(channel)), slackLines(bystander, envelope));
         assertEquals(List.of("Message received from " + MEMBER + " in " + channel), slackLines(mentioned, envelope));
 
-        AwaitFixture.await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertTrue(
-                mentionedSlack.texts().contains(HeldModel.REPLY),
-                () -> "the mentioned bot never answered: " + mentionedSlack.texts()));
-        awaitTurnEnd(mentioned);
+        awaitTheMentionedBotsAnswer();
         assertEquals(1, model.calls.get(), "one bot ran one turn");
         assertEquals(List.of(), bystandersSlack.methods(), "the bot nobody mentioned said nothing");
     }
@@ -80,11 +79,22 @@ class SlackInboundTest extends UnitTest {
         assertEquals(List.of("Message received from " + MEMBER + " in " + channel),
                 slackLines(mentioned, envelope("message", "Ev2", text)));
 
-        AwaitFixture.await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertTrue(
-                mentionedSlack.texts().contains(HeldModel.REPLY),
-                () -> "the mentioned bot never answered: " + mentionedSlack.texts()));
-        awaitTurnEnd(mentioned);
+        awaitTheMentionedBotsAnswer();
         assertEquals(1, model.calls.get(), "one message ran one turn");
+    }
+
+    @Test
+    void overSocketModeAMessageIsAnsweredOnceThoughItsAppMentionCopyArrivesFirst() {
+        var text = "<@" + MENTIONED_BOT + "> is the pool open?";
+        var acks = new ArrayList<String>();
+
+        assertEquals(List.of(), socketLines(acks, "S1", envelope("app_mention", "Ev1", text)));
+        assertEquals(List.of("Message received from " + MEMBER + " in " + channel),
+                socketLines(acks, "S2", envelope("message", "Ev2", text)));
+
+        awaitTheMentionedBotsAnswer();
+        assertEquals(1, model.calls.get(), "one message ran one turn");
+        assertEquals(List.of("{\"envelope_id\":\"S1\"}", "{\"envelope_id\":\"S2\"}"), acks);
     }
 
     @Test
@@ -127,7 +137,20 @@ class SlackInboundTest extends UnitTest {
 
     /** What dispatching {@code envelope} to {@code binding} logged about Slack on the ingress thread. */
     private static List<String> slackLines(SlackBinding binding, JsonObject envelope) {
-        return EventLogger.captureForTest(() -> SlackInbound.dispatchEvent(binding, envelope)).stream()
+        return slackLines(() -> SlackInbound.dispatchEvent(binding, envelope));
+    }
+
+    /** What the mentioned bot's socket logged about Slack as the frame {@code envelopeId} brought it {@code payload}. */
+    private List<String> socketLines(List<String> acks, String envelopeId, JsonObject payload) {
+        var frame = new JsonObject();
+        frame.addProperty("type", "events_api");
+        frame.addProperty("envelope_id", envelopeId);
+        frame.add("payload", payload);
+        return slackLines(() -> SlackSocketModeRunner.routeMessage(mentioned.id, acks::add, frame.toString()));
+    }
+
+    private static List<String> slackLines(Runnable ingress) {
+        return EventLogger.captureForTest(ingress).stream()
                 .filter(e -> "slack".equals(e.channel())).map(EventLogger.Captured::message).toList();
     }
 
@@ -137,6 +160,13 @@ class SlackInboundTest extends UnitTest {
 
     private static String duplicate(SlackBinding binding, String identity) {
         return "Duplicate Slack event slack:" + binding.id + ":" + identity + " dropped";
+    }
+
+    private void awaitTheMentionedBotsAnswer() {
+        AwaitFixture.await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertTrue(
+                mentionedSlack.texts().contains(HeldModel.REPLY),
+                () -> "the mentioned bot never answered: " + mentionedSlack.texts()));
+        awaitTurnEnd(mentioned);
     }
 
     private void awaitTurnEnd(SlackBinding binding) {
