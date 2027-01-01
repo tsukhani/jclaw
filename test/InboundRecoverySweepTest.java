@@ -1,5 +1,6 @@
 import agents.AgentRunner;
 import agents.CurrentTimeInjector;
+import agents.DangerousActionGate;
 import agents.QueueDrainOrchestrator;
 import channels.ChannelTransport;
 import channels.TelegramChannel;
@@ -162,7 +163,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         var photo = stage(agent, "photo-notes.txt", "what is in this picture");
         commit();
         hold(agent, convo);
-        assertEquals(QUEUED, queueFromChannel(agent, convo, "are you still there?", photo));
+        assertEquals(QUEUED, queueFromChannel(agent, convo, null, "are you still there?", photo));
 
         // The restart: the held turn and everything queued behind it existed only in memory.
         ConversationQueue.forgetForTest(convo.id);
@@ -1109,6 +1110,45 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         assertEquals(2, llmCalls.get());
     }
 
+    /** JF-1791: a new message stops its sender's running turn, but one stopped before it saves its message would lose it. */
+    @Test
+    void aSendersNextMessageLeavesTheirRestoredOneNotSavedYetToBeAnsweredAndRunsNext() throws Exception {
+        var agent = persistAgent();
+        var convo = persistConversation(agent, "telegram", "tg-1791-" + UUID.randomUUID());
+        commit();
+        hold(agent, convo);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, fromMember(agent, convo, "kept across the restart", "m1")));
+        ConversationQueue.forgetForTest(convo.id);
+        backdate(convo);
+        var starting = new CountDownLatch(1);
+        var start = new CountDownLatch(1);
+        var unobserve = QueueDrainOrchestrator.observeConversationReadsForTest(id -> {
+            if (!id.equals(convo.id)) return;
+            starting.countDown();
+            try {
+                assertTrue(start.await(30, TimeUnit.SECONDS), "the next message was never sent");
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        });
+
+        try {
+            assertEquals(1, TelegramStreamingRecoveryJob.sweep(cutoff()).requeued());
+            assertTrue(starting.await(30, TimeUnit.SECONDS), "test precondition: the restored message's turn is starting");
+            assertEquals("", queueFromChannel(agent, convo, "m1", "sent since the restart"),
+                    "it runs next, so its sender is never told it was queued");
+        } finally {
+            start.countDown();
+            unobserve.run();
+        }
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of(new Row("user", "kept across the restart"), new Row("assistant", "noted"),
+                new Row("user", "sent since the restart"), new Row("assistant", "noted")), rows(convo));
+        assertEquals(List.of(), pendingTexts(convo));
+        assertEquals(2, llmCalls.get());
+    }
+
     // --- JF-197b: the operator's stop of a channel turn keeps the messages queued behind it ---
 
     @Test
@@ -1412,9 +1452,9 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         return ConversationQueue.drain(convo.id).stream().map(ConversationQueue.QueuedMessage::text).toList();
     }
 
-    /** Sends a message the way a channel's inbound turn does, returning what the sender is told. */
-    private static String queueFromChannel(Agent agent, Conversation convo, String text,
-                                           AttachmentService.Input attachment) throws InterruptedException {
+    /** Sends a message of {@code sender} the way a channel's inbound turn does, returning what the sender is told. */
+    private static String queueFromChannel(Agent agent, Conversation convo, @Nullable String sender, String text,
+                                           AttachmentService.Input... attachments) throws InterruptedException {
         var completed = new AtomicReference<String>();
         var error = new AtomicReference<Exception>();
         var done = new CountDownLatch(1);
@@ -1423,8 +1463,11 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
                 content -> { completed.set(content); done.countDown(); },
                 e -> { error.set(e); done.countDown(); },
                 done::countDown);
-        AgentRunner.runStreaming(agent, convo.id, convo.channelType, convo.peerId, text,
-                new AtomicBoolean(false), cb, null, List.of(attachment));
+        DangerousActionGate.withSender(sender, () -> {
+            AgentRunner.runStreaming(agent, convo.id, convo.channelType, convo.peerId, text,
+                    new AtomicBoolean(false), cb, null, List.of(attachments));
+            return null;
+        });
         assertTrue(done.await(30, TimeUnit.SECONDS), "the channel turn answers within 30s");
         assertNull(error.get(), "the channel turn did not fail");
         return completed.get();

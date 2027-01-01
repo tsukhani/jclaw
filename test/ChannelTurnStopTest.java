@@ -2955,9 +2955,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                 "user " + batchOf(THIRD, last), "assistant " + REPLY), rows(convo.id));
     }
 
-    @Test
-    void aStopSentBeforeTheInterruptingMessageIsSavedStillDropsIt() throws Exception {
-        var convo = seedConversation("telegram");
+    /** In a group a member's {@code /stop} ends only the reply to their own message, as a new message of theirs does. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aStopSentBeforeTheInterruptingMessageIsSavedStillDropsIt(boolean inAGroup) throws Exception {
+        var convo = inAGroup ? seedConversation("telegram", provider, GROUP) : seedConversation("telegram");
         var release = new CountDownLatch(1);
         var saving = new CountDownLatch(1);
         var save = new CountDownLatch(1);
@@ -2967,13 +2969,13 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         var stopReply = new RecordingSink();
         Runnable unobserve = null;
         try {
-            streamInGroup(convo, ASK, turn, "4242", true);
+            streamInGroup(convo, ASK, turn, "4242", !inAGroup);
             turn.awaitEvent("update Hel");
             unobserve = holdRequestSaves(convo, saving, save);
-            streamInGroup(convo, NEXT, next, "4242", true);
+            streamInGroup(convo, NEXT, next, "4242", !inAGroup);
             assertTrue(saving.await(30, TimeUnit.SECONDS), "test precondition: the message's turn is about to save it");
 
-            streamInGroup(convo, "/stop", stopReply, "4242", true);
+            streamInGroup(convo, "/stop", stopReply, "4242", !inAGroup);
             stopReply.awaitEnd();
         } finally {
             save.countDown();
