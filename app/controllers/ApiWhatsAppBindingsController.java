@@ -58,6 +58,7 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
     private static final String KEY_TEMPLATE_LANGUAGE = "templateLanguage";
     private static final String KEY_DEFAULT_TARGET = "defaultTarget";
     private static final String KEY_OWNER_NUMBER = "ownerNumber";
+    private static final String KEY_NEW_MESSAGE_INTERRUPTS = "newMessageInterrupts";
     public static final String MAIN_NEEDS_WHATSAPP_WEB = "The Main Agent can use WhatsApp only through WhatsApp Web: "
             + "a Cloud API binding has no owner number, so it would answer anyone who messages it.";
     private static final Pattern OWNER_NUMBER_SHAPE = Pattern.compile("^\\+?[0-9 ()\\-]+$");
@@ -76,7 +77,7 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
                                 String verifiedName, String displayPhoneNumber,
                                 String templateName, String templateLanguage,
                                 String defaultTarget, String ownerNumber,
-                                boolean enabled, @Nullable String createdAt, @Nullable String updatedAt,
+                                boolean newMessageInterrupts, boolean enabled, @Nullable String createdAt, @Nullable String updatedAt,
                                 @Nullable String lastDeliveryFailureAt,
                                 @Nullable Integer lastDeliveryFailureCode,
                                 @Nullable String lastDeliveryFailureTitle) {
@@ -95,6 +96,7 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
                     b.templateLanguage,
                     b.defaultTarget,
                     b.ownerNumber,
+                    b.newMessageInterrupts,
                     b.enabled,
                     b.createdAt != null ? b.createdAt.toString() : null,
                     b.updatedAt != null ? b.updatedAt.toString() : null,
@@ -163,6 +165,8 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
         // JCLAW-425: Cloud-API proactive-send recipient. An identifier, not a secret.
         binding.defaultTarget = readOptionalString(body, KEY_DEFAULT_TARGET);
         binding.ownerNumber = ownerNumber;
+        binding.newMessageInterrupts = Boolean.TRUE.equals(
+                JsonBodyReader.optBooleanOr400(body, KEY_NEW_MESSAGE_INTERRUPTS));
         binding.enabled = !Boolean.FALSE.equals(JsonBodyReader.optBooleanOr400(body, KEY_ENABLED));
 
         // JCLAW-445: verify the Cloud-API credentials against the Graph API BEFORE
@@ -393,6 +397,8 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
         if (body.has(KEY_DEFAULT_TARGET)) {
             binding.defaultTarget = readOptionalString(body, KEY_DEFAULT_TARGET);
         }
+        var interrupts = JsonBodyReader.optBooleanOr400(body, KEY_NEW_MESSAGE_INTERRUPTS);
+        if (interrupts != null) binding.newMessageInterrupts = interrupts;
         var enabled = JsonBodyReader.optBooleanOr400(body, KEY_ENABLED);
         if (enabled != null) binding.enabled = enabled;
     }

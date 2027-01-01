@@ -170,7 +170,9 @@ On a Mac, JClaw can restart a tunnel of the WireGuard app when the address stops
 
 ## Messages while an agent is busy {#busy}
 
-On Telegram and Slack, a new message stops the reply to the same person's last one. JClaw deletes the unfinished reply, and the agent answers both messages. The stopped reply still costs what it used. `/interrupt off` makes new messages wait. On WhatsApp, they always wait.
+On Telegram and Slack, a new message stops the reply to the same person's last one. JClaw deletes the unfinished reply, and the agent answers both messages. The stopped reply still costs what it used. `/interrupt off` makes new messages wait.
+
+On WhatsApp, new messages wait until you let them interrupt. On [Channels](/channels), press **Edit binding** on the connection's card and turn on **let new messages interrupt**. It then applies to every chat of that number.
 
 `/stop` stops a reply. In a group, a guest can stop only the reply to their own message. `/queue` lists the sender's waiting messages, and `/queue clear` drops them. From JClaw, open the conversation in Chat and press **Stop generating**.
 

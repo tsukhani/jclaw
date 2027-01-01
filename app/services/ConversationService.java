@@ -16,6 +16,7 @@ import models.Conversation;
 import models.Message;
 import models.MessageAttachment;
 import models.MessageRole;
+import models.WhatsAppBinding;
 import org.hibernate.engine.spi.SessionImplementor;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
@@ -93,7 +94,7 @@ public final class ConversationService {
     /** What follows the text a web turn had streamed on its stop marker, so the next turn's model reads it as cut off. */
     public static final String STOPPED_REPLY_NOTE = "(Stopped by the user before finishing this reply.)";
     /**
-     * The marker of a reply that a newer message of the same person's stopped on Telegram or Slack: both are answered
+     * The marker of a reply that a newer message of the same person's stopped on a channel: both are answered
      * together (JF-1821), and a model that reads {@link #STOP_MARKER_CONTENT} there leaves the first one out.
      */
     public static final String INTERRUPT_MARKER_CONTENT = "(The user's next message arrived before this one was answered.)";
@@ -291,13 +292,25 @@ public final class ConversationService {
 
     /**
      * Whether a new message on {@code conversation} stops a running turn that answers its own sender: a Telegram
-     * conversation's {@code /interrupt} (JF-1399) or a Slack one's {@code !interrupt} (JF-1403), on unless turned off.
-     * Every other channel's messages wait in line, web chat's Always interrupt aside, which stops whatever runs.
+     * conversation's {@code /interrupt} (JF-1399) or a Slack one's {@code !interrupt} (JF-1403), on unless turned off,
+     * and on WhatsApp the setting of the agent's connection, off unless turned on (JF-1823). Every other channel's
+     * messages wait in line, web chat's Always interrupt aside, which stops whatever runs.
      */
     public static boolean newMessageInterrupts(Conversation conversation) {
+        if (ChannelType.WHATSAPP.value.equals(conversation.channelType)) {
+            return whatsAppInterrupts(conversation.agent);
+        }
         return (ChannelType.TELEGRAM.value.equals(conversation.channelType)
                 || ChannelType.SLACK.value.equals(conversation.channelType))
                 && !Boolean.FALSE.equals(conversation.newMessageInterrupts);
+    }
+
+    /** Whether new messages interrupt on {@code agent}'s WhatsApp connection; not when it has none. */
+    public static boolean whatsAppInterrupts(Agent agent) {
+        return Tx.run(() -> {
+            var binding = WhatsAppBinding.findByAgent(agent);
+            return binding != null && binding.newMessageInterrupts;
+        });
     }
 
     /**

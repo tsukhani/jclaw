@@ -8,9 +8,9 @@ import java.util.ArrayDeque;
 import java.util.List;
 
 /**
- * The messages a turn answers together (JF-1821). On Telegram and Slack a person's new message stops the reply to their
- * last one, and the agent answers both, so the turn is told which messages are still open, and which call of the stopped
- * reply may already have worked.
+ * The messages a turn answers together (JF-1821). Where new messages interrupt, a person's new one stops the reply to
+ * their last one, and the agent answers both, so the turn is told which messages are still open, and which call of the
+ * stopped reply may already have worked.
  *
  * <p>The wording was measured on four cloud models and a small local one, beside the clock where a turn has it. Under
  * the line a {@code /stop} leaves, the cloud models answered only the newest message in all 16 replays that wanted every

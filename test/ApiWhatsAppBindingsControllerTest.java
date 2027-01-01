@@ -635,6 +635,53 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
     }
 
     @Test
+    void newMessagesInterruptOnlyOnceTurnedOnAndAnotherEditLeavesTheSettingAlone() {
+        login();
+        var bindingId = seedCloudBinding(seedAgent("wb-interrupt"), "phone-interrupt");
+        assertFalse(newMessageInterruptsListed(), "off until turned on");
+
+        assertTrue(newMessageInterruptsAfter(bindingId, "{\"newMessageInterrupts\": true}"));
+        assertTrue(newMessageInterruptsAfter(bindingId, "{\"templateName\": \"late_reply\"}"), "not in the body, so kept");
+        assertTrue(newMessageInterruptsListed());
+        assertFalse(newMessageInterruptsAfter(bindingId, "{\"newMessageInterrupts\": false}"));
+        assertFalse(newMessageInterruptsListed());
+    }
+
+    @Test
+    void aNewMessageInterruptsValueThatIsNotABooleanIsRefusedAndChangesNothing() {
+        login();
+        var bindingId = seedCloudBinding(seedAgent("wb-interrupt-bad"), "phone-interrupt-bad");
+
+        var response = PUT("/api/channels/whatsapp/bindings/" + bindingId, "application/json",
+                "{\"newMessageInterrupts\": \"yes\"}");
+
+        assertEquals(400, response.status.intValue());
+        assertFalse(newMessageInterruptsListed());
+    }
+
+    @Test
+    void aNewBindingStoresWhetherNewMessagesInterrupt() {
+        login();
+        assertIsOk(POST("/api/channels/whatsapp/bindings", "application/json", """
+                {"transport": "CLOUD_API", "agentId": %d, "phoneNumberId": "phone-interrupt-new", "accessToken": "t",
+                 "newMessageInterrupts": true}
+                """.formatted(seedAgent("wb-interrupt-new"))));
+
+        assertTrue(newMessageInterruptsListed());
+    }
+
+    private static boolean newMessageInterruptsAfter(Long bindingId, String body) {
+        var response = PUT("/api/channels/whatsapp/bindings/" + bindingId, "application/json", body);
+        assertIsOk(response);
+        return JsonParser.parseString(getContent(response)).getAsJsonObject().get("newMessageInterrupts").getAsBoolean();
+    }
+
+    private static boolean newMessageInterruptsListed() {
+        return JsonParser.parseString(getContent(GET("/api/channels/whatsapp/bindings"))).getAsJsonArray()
+                .get(0).getAsJsonObject().get("newMessageInterrupts").getAsBoolean();
+    }
+
+    @Test
     void updateKeepsAccessTokenWhenNotProvided() {
         login();
         var agentId = seedAgent("wb-keep-secret");

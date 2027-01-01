@@ -715,8 +715,11 @@ final class StreamingAgentRunner {
         }
 
         Conversation conversation;
+        boolean ownTurnInterrupts;
         try {
             conversation = Tx.run(() -> conversationFor(turn));
+            ownTurnInterrupts = conversation != null && turn.ownership() instanceof TurnOwnership.Acquire
+                    && ConversationService.newMessageInterrupts(conversation);
         } catch (RuntimeException e) {
             discardUnsaved(turn, conversationIdRef[0], generationRef[0]);
             throw e;
@@ -731,7 +734,7 @@ final class StreamingAgentRunner {
         long generation = switch (turn.ownership()) {
             case TurnOwnership.Acquire acquire -> ConversationQueue.tryAcquireOwnership(conversation.id,
                     conversation.channelType, queuedMessage(turn, acquire, conversation), isCancelled, turn.stopNotice(),
-                    conversation.alwaysInterrupt, ConversationService.newMessageInterrupts(conversation));
+                    conversation.alwaysInterrupt, ownTurnInterrupts);
             case TurnOwnership.Owned owned -> owned.generation();
             case TurnOwnership.Inline _ -> ConversationQueue.currentGeneration(conversation.id);
         };

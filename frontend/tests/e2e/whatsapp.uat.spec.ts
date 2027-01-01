@@ -25,7 +25,8 @@ function binding(o: Partial<WhatsAppBindingSummary> = {}): WhatsAppBindingSummar
   return {
     id: CLOUD, agentId: null, agentName: 'e2e-uat-cloud', transport: 'CLOUD_API', phoneNumberId: '100000000000001',
     hasAccessToken: true, hasAppSecret: true, hasVerifyToken: true, verifiedName: null, displayPhoneNumber: null,
-    templateName: null, templateLanguage: null, defaultTarget: null, ownerNumber: null, enabled: true,
+    templateName: null, templateLanguage: null, defaultTarget: null, ownerNumber: null, newMessageInterrupts: false,
+    enabled: true,
     createdAt: null, updatedAt: null,
     lastDeliveryFailureAt: null, lastDeliveryFailureCode: null, lastDeliveryFailureTitle: null,
     ...o,

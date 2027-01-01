@@ -76,7 +76,9 @@ On Telegram and Slack, your new message stops the reply to your last one, and th
 
 The choice applies to that chat, and `/new` keeps it. In a group, a new message stops only the reply to the same person. Only the owner can change the setting.
 
-In web chat, `/interrupt` sets **Always interrupt** in the Queue, which is off until you turn it on. WhatsApp has no interrupt. Use `/stop` there.
+In web chat, `/interrupt` sets **Always interrupt** in the Queue, which is off until you turn it on.
+
+On WhatsApp, `/interrupt` only shows the setting. It is off until you turn it on for the connection: see [Messages while an agent is busy](/guide#channels-busy). While it is off, use `/stop`.
 
 ## Ask a side question with /btw {#btw}
 

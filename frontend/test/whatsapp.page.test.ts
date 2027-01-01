@@ -71,6 +71,7 @@ function binding(overrides: Record<string, unknown> = {}) {
     displayPhoneNumber: null,
     templateName: null,
     templateLanguage: null,
+    newMessageInterrupts: false,
     enabled: true,
     createdAt: null,
     updatedAt: null,
@@ -759,6 +760,73 @@ describe('WhatsApp-Web owner number (JCLAW-1408)', () => {
     finally {
       off()
     }
+  })
+})
+
+describe('whether new messages interrupt (JF-1823)', () => {
+  const setting = '#binding-new-message-interrupts'
+
+  /** Opens the one card's form, changes it with `change`, saves, and gives the PUT's body. */
+  async function saveEdit(shown: Record<string, unknown>, change: (c: VueWrapper) => Promise<unknown>) {
+    bindingsResponse = [shown]
+    let sent: Record<string, unknown> | null = null
+    const off = registerEndpoint(`/api/channels/whatsapp/bindings/${shown.id}`, {
+      method: 'PUT',
+      handler: async (event) => {
+        const { readBody } = await import('h3')
+        sent = await readBody(event)
+        return shown
+      },
+    })
+    try {
+      const c = await mountSuspended(WhatsApp)
+      await flushPromises()
+      await c.find('[aria-label="Edit binding"]').trigger('click')
+      await nextTick()
+      await change(c)
+      await c.findAll('button').find(b => b.text() === 'Save')!.trigger('click')
+      await vi.waitFor(() => expect(sent).not.toBeNull())
+      return sent!
+    }
+    finally {
+      off()
+    }
+  }
+
+  it('says on each card what a new message does', async () => {
+    bindingsResponse = [binding({ id: 21 }), binding({ id: 22, transport: 'WHATSAPP_WEB', newMessageInterrupts: true })]
+    const c = await mountSuspended(WhatsApp)
+    await flushPromises()
+    expect(c.findAll('[data-testid="new-messages"]').map(d => d.text())).toEqual(['Wait for the reply', 'Interrupt the reply'])
+  })
+
+  it('is off on a new binding of either transport', async () => {
+    const c = await mountSuspended(WhatsApp)
+    await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
+    await nextTick()
+    expect((c.find(setting).element as HTMLInputElement).checked).toBe(false)
+    await c.find('#binding-transport').setValue('WHATSAPP_WEB')
+    await nextTick()
+    expect((c.find(setting).element as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('is sent once turned on', async () => {
+    const sent = await saveEdit(binding({ id: 23 }), c => c.find(setting).setValue(true))
+    expect(sent.newMessageInterrupts).toBe(true)
+  })
+
+  it('opens turned on where it is on, and is sent once turned off', async () => {
+    const sent = await saveEdit(binding({ id: 24, newMessageInterrupts: true }), async (c) => {
+      expect((c.find(setting).element as HTMLInputElement).checked).toBe(true)
+      await c.find(setting).setValue(false)
+    })
+    expect(sent.newMessageInterrupts).toBe(false)
+  })
+
+  it('is left out of an edit that does not change it', async () => {
+    const sent = await saveEdit(binding({ id: 25, newMessageInterrupts: true }), c => c.find('#binding-template-name').setValue('late_reply'))
+    expect(sent).not.toHaveProperty('newMessageInterrupts')
+    expect(sent.templateName).toBe('late_reply')
   })
 })
 

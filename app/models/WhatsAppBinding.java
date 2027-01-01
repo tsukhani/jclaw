@@ -10,6 +10,7 @@ import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.Cache;
 import org.hibernate.annotations.CacheConcurrencyStrategy;
+import org.hibernate.annotations.ColumnDefault;
 import org.hibernate.annotations.DynamicUpdate;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
@@ -161,6 +162,15 @@ public class WhatsAppBinding extends AgentBoundBinding {
      */
     @Column(name = "template_language")
     public String templateLanguage;
+
+    /**
+     * Whether a new message stops the running reply to its sender's last one, so that one reply answers both (JF-1823).
+     * Here rather than on the conversation, as on Telegram and Slack: a Cloud-API binding has no owner, so nobody could
+     * type {@code /interrupt off} in a customer's chat. Off unless turned on, for the same customers.
+     */
+    @Column(name = "new_message_interrupts", nullable = false)
+    @ColumnDefault("false")
+    public boolean newMessageInterrupts;
 
     /** When Meta last refused or failed to deliver a reply on this binding (JCLAW-1411). Nullable. */
     @Column(name = "last_delivery_failure_at")

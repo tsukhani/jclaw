@@ -119,7 +119,7 @@ Single server-push pipe multiplexed over `/api/events`. Controllers publish type
 
 ### Per-conversation queue (`services.ConversationQueue`)
 
-Serializes message processing per conversation to prevent state corruption under concurrent inbound messages, with eviction of stale entries (`ConversationQueueEvictionJob`). A message arriving mid-turn waits; on Telegram, Slack and WhatsApp a sender's waiting messages then run as one turn, elsewhere each runs alone.
+Serializes message processing per conversation to prevent state corruption under concurrent inbound messages, with eviction of stale entries (`ConversationQueueEvictionJob`). A message arriving mid-turn waits, unless it may stop the turn answering its own sender (by default on Telegram and Slack, by the connection's setting on WhatsApp); on Telegram, Slack and WhatsApp a sender's waiting messages then run as one turn, elsewhere each runs alone.
 
 ### Local ML sidecars (`app/services/{transcription,tts,imagegen,videogen}/`)
 Seven on-demand Python daemons on loopback provide capability the JVM cannot: ASR (9529), diarization (9530), image (9527), TTS (9531), video (9528), stealth (9532), fetch (9533). `services.LocalSidecarDaemon` is the shared spawn/drain/health-poll/stop mechanism for every sidecar manager; ASR, diarize and TTS add dedicated clients over `services.sidecar.SidecarHttpClient`. One inference at a time per daemon — concurrent callers get `409` and queue on a JVM-wide fair lock. Nothing silently degrades: a missing sidecar or prerequisite surfaces an actionable error (JCLAW-614). Full detail in [architecture-sidecar.md](architecture-sidecar.md).

@@ -186,6 +186,8 @@ export interface WhatsAppBindingSummary {
   defaultTarget: string | null
   /** JCLAW-1408: WhatsApp-Web DM owner (E.164, `+<digits>`); null when unset. */
   ownerNumber: string | null
+  /** JF-1823: whether a new message stops the reply to its sender's last one; otherwise it waits. */
+  newMessageInterrupts: boolean
   enabled: boolean
   createdAt: string | null
   updatedAt: string | null

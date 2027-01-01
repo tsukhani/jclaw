@@ -62,6 +62,8 @@ interface BindingForm {
   defaultTarget: string
   // JCLAW-1408: WhatsApp-Web DM owner (E.164). WhatsApp-Web only, optional.
   ownerNumber: string
+  // JF-1823: whether a new message stops the reply to its sender's last one. Both transports.
+  newMessageInterrupts: boolean
   agentId: number | null
   agentQuery: string
 }
@@ -76,6 +78,7 @@ const emptyForm = (): BindingForm => ({
   templateLanguage: '',
   defaultTarget: '',
   ownerNumber: '',
+  newMessageInterrupts: false,
   agentId: null,
   agentQuery: '',
 })
@@ -165,6 +168,7 @@ function openEdit(binding: WhatsAppBindingSummary) {
     templateLanguage: binding.templateLanguage ?? '',
     defaultTarget: binding.defaultTarget ?? '',
     ownerNumber: binding.ownerNumber ?? '',
+    newMessageInterrupts: binding.newMessageInterrupts,
     agentId: binding.agentId,
     agentQuery: binding.agentName ?? '',
   }
@@ -214,6 +218,9 @@ function bindingBody(): Record<string, unknown> {
   // New bindings default to enabled=true; existing state is preserved on edit
   // (the card toggle is the only control for it).
   if (!editing.value) body.enabled = true
+  if (form.value.newMessageInterrupts !== (editing.value?.newMessageInterrupts ?? false)) {
+    body.newMessageInterrupts = form.value.newMessageInterrupts
+  }
   // Cloud-API secrets are blank-to-keep. WhatsApp-Web sends only its owner number, null to clear it.
   if (!isCloud.value) body.ownerNumber = form.value.ownerNumber.trim() || null
   if (isCloud.value) {
@@ -710,6 +717,15 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
               </template>
             </dd>
           </div>
+          <div class="flex justify-between gap-4">
+            <dt>New messages</dt>
+            <dd
+              data-testid="new-messages"
+              class="font-mono text-fg-strong truncate"
+            >
+              {{ b.newMessageInterrupts ? 'Interrupt the reply' : 'Wait for the reply' }}
+            </dd>
+          </div>
         </dl>
 
         <p
@@ -1175,6 +1191,29 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
             Select an agent from the dropdown before saving.
           </p>
         </label>
+
+        <div>
+          <label
+            for="binding-new-message-interrupts"
+            class="flex items-center gap-2"
+          >
+            <input
+              id="binding-new-message-interrupts"
+              v-model="form.newMessageInterrupts"
+              type="checkbox"
+              aria-describedby="binding-new-message-interrupts-hint"
+            >
+            <span class="text-xs text-fg-muted">let new messages interrupt</span>
+          </label>
+          <p
+            id="binding-new-message-interrupts-hint"
+            class="mt-1 text-xs text-fg-muted"
+          >
+            A new message then stops the reply to the same person's last one, and one
+            reply answers both. The stopped reply still costs what it used. When this is
+            off, new messages wait.
+          </p>
+        </div>
       </div>
 
       <ApiErrorAlert

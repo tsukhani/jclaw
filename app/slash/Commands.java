@@ -112,6 +112,12 @@ public final class Commands {
     public static final String INTERRUPT_NOT_HERE = "/interrupt is for Telegram, Slack and web chat. Here a new message "
             + "waits for the reply; /stop cuts in.";
 
+    /** WhatsApp's own pair: the connection's setting, which no command changes (JF-1823). */
+    public static final String INTERRUPT_ON_WHATSAPP = "Interrupt is on: a new message of yours stops the reply to your "
+            + "last one, and both are answered together. This is set on the WhatsApp connection, not in the chat.";
+    public static final String INTERRUPT_OFF_WHATSAPP = "Interrupt is off: a new message waits until the reply is done; "
+            + "/stop cuts in. This is set on the WhatsApp connection, not in the chat.";
+
     private static String interruptOn(String prefix) {
         return "Interrupt is on: a new message of yours stops the reply to your last one, which is deleted, and both "
                 + "are answered together. " + prefix + "interrupt off makes new messages wait instead.";
@@ -175,7 +181,7 @@ public final class Commands {
             • /usage — show context usage for this conversation
             • /stop — interrupt the current generation (in a group, only a reply to your own message)
             • /queue — show the waiting messages (/queue clear drops them; in a group, only your own)
-            • /interrupt — on Telegram and Slack, and in web chat, whether a new message of yours stops the reply and runs next (/interrupt on, /interrupt off)
+            • /interrupt — whether a new message of yours stops the reply and runs next (/interrupt on, /interrupt off; on WhatsApp the connection's settings decide)
             • /btw — ask a side question; the answer is not saved to the conversation (/btw your-question)
             • /side — start a side conversation beside this one, in web chat (/side your-prompt)
             • /subagent — inspect, kill, or read transcripts (list, info ID, log ID, kill ID, history ID)
@@ -840,7 +846,7 @@ public final class Commands {
      * {@code /interrupt}: on Telegram (JF-1399) and Slack, as {@code !interrupt} (JF-1403), whether a new message stops
      * the running reply to its sender's message and runs next ({@code Conversation.newMessageInterrupts}, on by
      * default); in web chat, the Queue panel's Always interrupt. {@code on} and {@code off} set it for this
-     * conversation, which {@code /new} carries over.
+     * conversation, which {@code /new} carries over. On WhatsApp it only shows the connection's setting (JF-1823).
      */
     private static Result executeInterrupt(Agent agent, String channelType, @Nullable Conversation current,
                                            @Nullable String args) {
@@ -850,7 +856,9 @@ public final class Commands {
         boolean channel = slack || ChannelType.TELEGRAM.value.equals(channelType);
         var prefix = slack ? "!" : "/";
         String reply;
-        if (!channel && !web) {
+        if (ChannelType.WHATSAPP.value.equals(channelType)) {
+            reply = ConversationService.whatsAppInterrupts(agent) ? INTERRUPT_ON_WHATSAPP : INTERRUPT_OFF_WHATSAPP;
+        } else if (!channel && !web) {
             reply = INTERRUPT_NOT_HERE;
         } else if (!form.isEmpty() && !form.equals("on") && !form.equals("off")) {
             reply = "Use %sinterrupt to see the setting, or %sinterrupt on or %sinterrupt off to change it."

@@ -139,7 +139,7 @@ onUpdated(() => {
 
 /** ConversationService.STOP_MARKER_CONTENT: the marker of a turn stopped before any text streamed. */
 const STOP_MARKER_CONTENT = '(Stopped by the user before replying.)'
-/** ConversationService.INTERRUPT_MARKER_CONTENT: the next Telegram or Slack message stopped the reply, and both are answered together. */
+/** ConversationService.INTERRUPT_MARKER_CONTENT: the person's next channel message stopped the reply, and both are answered together. */
 const INTERRUPT_MARKER_CONTENT = '(The user\'s next message arrived before this one was answered.)'
 const interruptMarker = computed(() => props.msg.messageKind === 'stop_marker' && props.msg.content === INTERRUPT_MARKER_CONTENT)
 // A marker that kept the text a web turn streamed renders as the reply it began (JF-217).

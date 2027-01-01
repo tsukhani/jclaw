@@ -10,6 +10,7 @@ import models.SessionCompaction;
 import models.SubagentRun;
 import models.Task;
 import models.TaskRun;
+import models.WhatsAppBinding;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -496,8 +497,8 @@ class SlashCommandsTest extends TransactionalUnitTest {
         assertTrue(Commands.HELP_TEXT.contains("/usage"));
         assertTrue(Commands.HELP_TEXT.contains("/stop"));
         assertTrue(Commands.HELP_TEXT.contains("• /queue — show the waiting messages (/queue clear drops them; in a group, only your own)"));
-        assertTrue(Commands.HELP_TEXT.contains("• /interrupt — on Telegram and Slack, and in web chat, whether a new message "
-                + "of yours stops the reply and runs next (/interrupt on, /interrupt off)"));
+        assertTrue(Commands.HELP_TEXT.contains("• /interrupt — whether a new message of yours stops the reply and runs next "
+                + "(/interrupt on, /interrupt off; on WhatsApp the connection's settings decide)"));
         assertTrue(Commands.helpTextFor("slack").contains(
                 "• !interrupt — Show or set whether a new message stops the reply"), "JF-1403: Slack interrupts too");
     }
@@ -558,12 +559,34 @@ class SlashCommandsTest extends TransactionalUnitTest {
     }
 
     @Test
-    void interruptOnWhatsAppSaysWhereItWorksAndChangesNothing() {
+    void interruptOnWhatsAppShowsTheConnectionsSettingAndChangesNothing() {
         var whatsapp = ConversationService.findOrCreate(agent, "whatsapp", "6012");
+        assertEquals(Commands.INTERRUPT_OFF_WHATSAPP, interrupt("whatsapp", "6012", whatsapp, null, true).responseText(),
+                "with no connection there is nothing to turn on");
+        var binding = new WhatsAppBinding();
+        binding.agent = agent;
+        binding.save();
 
-        assertEquals(Commands.INTERRUPT_NOT_HERE, interrupt("whatsapp", "6012", whatsapp, "on", true).responseText());
+        assertEquals(Commands.INTERRUPT_OFF_WHATSAPP, interrupt("whatsapp", "6012", whatsapp, "on", true).responseText());
         assertNull(reread(whatsapp).newMessageInterrupts);
         assertFalse(reread(whatsapp).alwaysInterrupt);
+
+        var turnedOn = WhatsAppBinding.findByAgent(agent);
+        turnedOn.newMessageInterrupts = true;
+        turnedOn.save();
+        forgetLoaded();
+        assertEquals(Commands.INTERRUPT_ON_WHATSAPP, interrupt("whatsapp", "6012", whatsapp, null, false).responseText(),
+                "a customer may read it");
+        assertEquals(Commands.INTERRUPT_ON_WHATSAPP, interrupt("whatsapp", "6012", whatsapp, "off", true).responseText());
+        assertTrue(WhatsAppBinding.findByAgent(agent).newMessageInterrupts, "the command turned nothing off");
+    }
+
+    @Test
+    void interruptInAVoiceChatSaysWhereItWorks() {
+        var voice = ConversationService.findOrCreate(agent, "voice", "admin");
+
+        assertEquals(Commands.INTERRUPT_NOT_HERE, interrupt("voice", "admin", voice, "on", true).responseText());
+        assertNull(reread(voice).newMessageInterrupts);
     }
 
     @Test

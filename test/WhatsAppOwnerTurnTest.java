@@ -1,24 +1,34 @@
 import agents.ToolRegistry;
 import channels.Channel.SendResult;
+import channels.WhatsAppChannel;
 import channels.WhatsAppCobaltChannel;
 import channels.WhatsAppInbound;
 import channels.WhatsAppInboundMessage;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpServer;
 import models.Agent;
 import models.AgentToolConfig;
 import models.Conversation;
+import models.Message;
 import models.WhatsAppBinding;
 import models.WhatsAppTransport;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationQueue;
+import services.ConversationService;
 import services.Tx;
 
 import java.lang.reflect.Field;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -39,6 +49,7 @@ class WhatsAppOwnerTurnTest extends UnitTest {
     private static final String OTHER_JID = "15559990000@s.whatsapp.net";
     private static final String GROUP_JID = "120363000000001170@g.us";
     private static final String NOT_OWNER = "Only the operator can use this command.";
+    private static final String QUEUED = "Your message has been queued and will be processed shortly.";
     private static final String NO_RUNS = "No subagent runs in this conversation.";
     private static final String MISSED_DOCUMENT =
             "[The document attached to this message could not be downloaded, so it is not included.]";
@@ -127,6 +138,43 @@ class WhatsAppOwnerTurnTest extends UnitTest {
                 firstCallFrom(null, document(OTHER_JID)).userText()));
     }
 
+    // ── A second message while the first is answered (JF-1823) ──
+
+    @ParameterizedTest
+    @EnumSource(WhatsAppTransport.class)
+    void aSecondMessageStopsTheReplyAndOneReplyAnswersBothOnceTheConnectionsInterruptIsOn(WhatsAppTransport transport)
+            throws Exception {
+        try (var bound = new Bound(transport, null, true)) {
+            bound.letNewMessagesInterrupt();
+            var conversationId = bound.sendTwo();
+            AwaitFixture.await().untilAsserted(() -> assertEquals(List.of("first", "second"), bound.userTexts(),
+                    "the second message's turn starts while the first's model call is still held"));
+            bound.model.release();
+            bound.awaitReplies(1, OTHER_JID);
+
+            assertEquals(List.of(HeldModel.REPLY), bound.sent, "one reply, with no queued notice before it");
+            assertEquals(List.of("user first", "assistant " + ConversationService.INTERRUPT_MARKER_CONTENT, "user second",
+                    "assistant " + HeldModel.REPLY), rows(conversationId));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(WhatsAppTransport.class)
+    void aSecondMessageWaitsAndEachGetsItsReplyWhileTheConnectionsInterruptIsOff(WhatsAppTransport transport)
+            throws Exception {
+        try (var bound = new Bound(transport, null, true)) {
+            var conversationId = bound.sendTwo();
+            AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(QUEUED), bound.sent));
+            assertEquals(List.of("first"), bound.userTexts(), "the second message waits");
+            bound.model.release();
+            bound.awaitReplies(3, OTHER_JID);
+
+            assertEquals(List.of(QUEUED, HeldModel.REPLY, HeldModel.REPLY), bound.sent);
+            assertEquals(List.of("user first", "assistant " + HeldModel.REPLY, "user second", "assistant " + HeldModel.REPLY),
+                    rows(conversationId));
+        }
+    }
+
     // ── Helpers ──
 
     /** What one call to the model offered and the user message it ended on. */
@@ -176,6 +224,13 @@ class WhatsAppOwnerTurnTest extends UnitTest {
         }
     }
 
+    private static List<String> rows(Long conversationId) {
+        return Tx.run(() -> {
+            List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
+            return messages.stream().map(m -> m.role + " " + m.content).toList();
+        });
+    }
+
     private static WhatsAppBinding binding(WhatsAppTransport transport, @Nullable String ownerNumber) {
         var b = new WhatsAppBinding();
         b.transport = transport;
@@ -205,8 +260,9 @@ class WhatsAppOwnerTurnTest extends UnitTest {
     }
 
     /**
-     * An agent on a stand-in model, its only file tool the shell, bound to an enabled WhatsApp-Web binding with
-     * {@code ownerNumber}; every model call waits for {@link HeldModel#release} when {@code holding}.
+     * An agent on a stand-in model, its only file tool the shell, bound to an enabled binding, WhatsApp-Web's unless
+     * another transport is named, with {@code ownerNumber}; every model call waits for {@link HeldModel#release} when
+     * {@code holding}. A Cloud API binding sends to a stand-in Graph API.
      */
     private static final class Bound implements AutoCloseable {
 
@@ -217,8 +273,24 @@ class WhatsAppOwnerTurnTest extends UnitTest {
         private final Agent agent;
         private final Field senderField;
         private final Object originalSender;
+        private final String phoneNumberId = String.valueOf(System.nanoTime()); // digits only, as Meta's are
+        private final HttpServer graph;
 
         Bound(@Nullable String ownerNumber, boolean holding) throws Exception {
+            this(WhatsAppTransport.WHATSAPP_WEB, ownerNumber, holding);
+        }
+
+        Bound(WhatsAppTransport transport, @Nullable String ownerNumber, boolean holding) throws Exception {
+            graph = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+            graph.createContext("/", exchange -> {
+                var body = JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes(),
+                        StandardCharsets.UTF_8)).getAsJsonObject();
+                // The typing cue and the read mark carry no text.
+                if (body.has("text")) sent.add(body.getAsJsonObject("text").get("body").getAsString());
+                LlmReplyFixture.send(exchange, "{\"messages\": [{\"id\": \"wamid.out\"}], \"success\": true}");
+            });
+            graph.start();
+            WhatsAppChannel.installForTest(phoneNumberId, "http://127.0.0.1:" + graph.getAddress().getPort() + "/");
             senderField = WhatsAppCobaltChannel.class.getDeclaredField("textSender");
             senderField.setAccessible(true);
             originalSender = senderField.get(null);
@@ -254,7 +326,13 @@ class WhatsAppOwnerTurnTest extends UnitTest {
                 ToolRegistry.invalidateDisabledToolsCache(agent);
                 binding = Tx.run(() -> {
                     var b = new WhatsAppBinding();
-                    b.transport = WhatsAppTransport.WHATSAPP_WEB;
+                    b.transport = transport;
+                    if (transport == WhatsAppTransport.CLOUD_API) {
+                        b.phoneNumberId = phoneNumberId;
+                        b.accessToken = "jf1823-invented";
+                        b.appSecret = "jf1823-invented";
+                        b.verifyToken = "jf1823-invented";
+                    }
                     b.agent = Agent.findById(agent.id);
                     b.ownerNumber = ownerNumber;
                     b.enabled = true;
@@ -262,10 +340,36 @@ class WhatsAppOwnerTurnTest extends UnitTest {
                     return b;
                 });
             } catch (Exception | AssertionError e) {
-                senderField.set(null, originalSender);
-                model.close();
+                release();
                 throw e;
             }
+        }
+
+        void letNewMessagesInterrupt() {
+            Tx.run(() -> {
+                WhatsAppBinding b = WhatsAppBinding.findById(binding.id);
+                b.newMessageInterrupts = true;
+                b.save();
+            });
+        }
+
+        /** The conversation in which one person sent "second" while the model was held on their "first". */
+        Long sendTwo() throws InterruptedException {
+            WhatsAppInbound.dispatchMessage(binding, dm(OTHER_JID, "first"));
+            assertTrue(model.called.await(30, TimeUnit.SECONDS), "the first turn never reached the model");
+            WhatsAppInbound.dispatchMessage(binding, dm(OTHER_JID, "second"));
+            return conversationId(OTHER_JID);
+        }
+
+        List<String> userTexts() {
+            return calls.stream().map(Call::userText).toList();
+        }
+
+        private void release() throws IllegalAccessException {
+            senderField.set(null, originalSender);
+            WhatsAppChannel.clearForTest(phoneNumberId);
+            graph.stop(0);
+            model.close();
         }
 
         /** The conversation the agent keeps with {@code peerId}, once its first turn has opened it. */
@@ -315,8 +419,7 @@ class WhatsAppOwnerTurnTest extends UnitTest {
                     return null;
                 });
             } finally {
-                senderField.set(null, originalSender);
-                model.close();
+                release();
             }
         }
     }

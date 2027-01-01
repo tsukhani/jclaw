@@ -28,6 +28,7 @@ import models.Message;
 import models.MessageRole;
 import models.SubagentRun;
 import models.TelegramBinding;
+import models.WhatsAppBinding;
 import org.awaitility.core.ThrowingRunnable;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -2827,8 +2828,9 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aSecondWhatsAppMessageFromTheSameSenderWaits() throws Exception {
+    void aSecondWhatsAppMessageFromTheSameSenderWaitsWhileTheConnectionsInterruptIsOff() throws Exception {
         var convo = seedConversation("whatsapp");
+        bindWhatsApp(convo.agent, false);
         var release = new CountDownLatch(1);
         first = heldAfterFirstToken(release);
         var turn = new RecordingSink();
@@ -2839,7 +2841,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             turn.awaitEvent("update Hel");
             streamInGroup(convo, NEXT, next, answer, "15550001111", true);
             next.awaitEnd();
-            assertEquals(List.of("update Hel"), turn.events(), "only a Telegram or Slack message interrupts");
+            assertEquals(List.of("update Hel"), turn.events(), "the first reply goes on");
         } finally {
             release.countDown();
         }
@@ -2850,6 +2852,108 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         answer.awaitEnd();
         assertEquals(List.of("update " + REPLY, "seal " + REPLY), answer.events(), "WhatsApp's sink sends it whole at the seal, with its typing cue");
         assertTrue(answer.typing);
+    }
+
+    @Test
+    void aSecondWhatsAppMessageFromTheSameSenderStopsTheReplyOnceTheConnectionsInterruptIsOn() throws Exception {
+        var convo = seedConversation("whatsapp");
+        bindWhatsApp(convo.agent, true);
+        var release = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var turn = new RecordingSink();
+        var next = new RecordingSink();
+        var answer = new RecordingSink();
+        try {
+            streamInGroup(convo, ASK, turn, "15550001111", false);
+            turn.awaitEvent("update Hel");
+            streamInGroup(convo, NEXT, next, answer, "15550001111", false);
+            next.awaitEnd();
+            turn.awaitEnd();
+        } finally {
+            release.countDown();
+        }
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("update Hel", "retract"), turn.events());
+        assertEquals(List.of("seal "), next.events(), "it runs next, so it is never told it was queued");
+        answer.awaitEnd();
+        assertEquals(List.of("update " + REPLY, "seal " + REPLY), answer.events());
+        assertTrue(answer.typing, "with the typing cue while it is written");
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.INTERRUPT_MARKER_CONTENT, "user " + NEXT,
+                "assistant " + REPLY), rows(convo.id));
+        assertEquals(UNANSWERED, noteTheModelGot(), "the model is told that both are still open");
+    }
+
+    @Test
+    void aWhatsAppReplyStoppedByItsSendersNextMessageSendsNothingAndOneReplyAnswersBoth() {
+        var convo = seedConversation("whatsapp");
+        bindWhatsApp(convo.agent, true);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        ToolRegistry.publish(List.of(slowStep(entered, release)));
+        first = exchange -> LlmReplyFixture.send(exchange, oneCall("slow_step"));
+        var whatsapp = new RecordingWhatsApp();
+        EventLogger.captureMatchingForTest(e -> convo.agent.name.equals(e.agentId()), heard -> {
+            try {
+                streamInGroup(convo, ASK, whatsAppSink(whatsapp, convo, "wamid.A"), "15550001111", false);
+                assertTrue(entered.await(30, TimeUnit.SECONDS), "test precondition: the slow step runs");
+                try {
+                    streamInGroup(convo, NEXT, whatsAppSink(whatsapp, convo, "wamid.B"),
+                            whatsAppSink(whatsapp, convo, "wamid.B"), "15550001111", false);
+                    AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(REPLY), whatsapp.sent(),
+                            "one reply, with no queued notice before it"));
+                } finally {
+                    release.countDown();
+                }
+                awaitLogged(heard, CANCEL_CHECK_LOG);
+                sendsNothingMore(() -> assertEquals(List.of(REPLY), whatsapp.sent(), "the stopped turn sent nothing"));
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        });
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of(REPLY), whatsapp.sent());
+    }
+
+    @Test
+    void inAWhatsAppGroupAnotherMembersMessageWaitsThoughTheConnectionsInterruptIsOn() throws Exception {
+        var convo = seedConversation("whatsapp");
+        bindWhatsApp(convo.agent, true);
+        var release = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var turn = new RecordingSink();
+        var other = new RecordingSink();
+        var otherAnswer = new RecordingSink();
+        try {
+            streamInGroup(convo, ASK, turn, "15550001111", false);
+            turn.awaitEvent("update Hel");
+            streamInGroup(convo, NEXT, other, otherAnswer, "15550002222", false);
+            other.awaitEnd();
+            assertEquals(List.of("update Hel"), turn.events(), "another member's message stops nothing");
+        } finally {
+            release.countDown();
+        }
+        turn.awaitEnd();
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("seal " + QUEUED), other.events());
+        otherAnswer.awaitEnd();
+        assertEquals(List.of("update " + REPLY, "seal " + REPLY), otherAnswer.events());
+    }
+
+    private static WhatsAppStreamingSink whatsAppSink(RecordingWhatsApp channel, Conversation convo, String messageId) {
+        return new WhatsAppStreamingSink(channel, convo.peerId, convo.agent, messageId);
+    }
+
+    /** The agent's WhatsApp connection, whose setting decides whether a new message interrupts (JF-1823). */
+    private static void bindWhatsApp(Agent agent, boolean newMessageInterrupts) {
+        var binding = new WhatsAppBinding();
+        binding.agent = agent;
+        binding.newMessageInterrupts = newMessageInterrupts;
+        binding.save();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
     }
 
     @Test
