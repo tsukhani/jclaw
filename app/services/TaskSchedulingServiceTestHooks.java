@@ -1,6 +1,7 @@
 package services;
 
 import com.github.kagkarlsson.scheduler.SchedulerClient;
+import models.Task;
 
 import java.time.Duration;
 
@@ -39,6 +40,14 @@ public final class TaskSchedulingServiceTestHooks {
     /** Have a run-now that finds the task's last fire unfinished try again after {@code delay}, not after a second. */
     public static void setRunNowRetryDelay(Duration delay) {
         TaskSchedulingService.setRunNowRetryDelayForTest(delay);
+    }
+
+    public static Task.Status statusAfterCanceledRun(Task fired, Task now) {
+        return TaskSchedulingService.statusAfterCanceledRun(fired, now);
+    }
+
+    public static void armAfterMidFireEdit(Task seen) {
+        TaskSchedulingService.armAfterMidFireEdit(seen);
     }
 
     /**

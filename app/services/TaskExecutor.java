@@ -3,6 +3,7 @@ package services;
 import agents.AgentRunner;
 import agents.RunCancelledException;
 import agents.TaskRunSink;
+import jakarta.persistence.LockModeType;
 import llm.LlmTypes;
 import models.Agent;
 import models.MessageRole;
@@ -336,7 +337,8 @@ public final class TaskExecutor {
 
     private static void leaveRunning(Long taskId, Function<Task, Task.Status> to) {
         Tx.run(() -> {
-            var fresh = (Task) Task.findById(taskId);
+            // Locked: a cancel or a run-now being saved as the run ends is waited for, not overwritten or missed.
+            var fresh = JPA.em().find(Task.class, taskId, LockModeType.PESSIMISTIC_WRITE);
             if (fresh != null && fresh.status == Task.Status.RUNNING) {
                 fresh.status = to.apply(fresh);
                 fresh.save();

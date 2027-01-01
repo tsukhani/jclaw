@@ -101,6 +101,9 @@ public final class TaskSchedulingService {
     /** The tasks a run-now is to fire once the fire they are in has ended. */
     private static final Set<Long> RUN_NOW_WAITS = ConcurrentHashMap.newKeySet();
 
+    /** The one-shots that the end of their canceled run left CANCELLED, until they are brought back. */
+    private static final Set<Long> CANCELED_WITH_THEIR_RUN = ConcurrentHashMap.newKeySet();
+
     /**
      * Indirection over {@code DbSchedulerBootstrapJob.scheduler()} so
      * tests can swap in a recording {@link SchedulerClient} stub
@@ -185,7 +188,7 @@ public final class TaskSchedulingService {
             var stored = Tx.inOwnTransaction(() -> Task.<Task>findById(task.id));
             // While RUNNING its fire holds the row, so arm changes nothing and that fire's end takes the edit up.
             if (stored == null || stored.status == task.status || stored.status == Task.Status.RUNNING) arm(task);
-            else armAfterMidFireEdit(task.id);
+            else armAfterMidFireEdit(stored);
         });
     }
 
@@ -204,8 +207,9 @@ public final class TaskSchedulingService {
      * scheduler row: a change saved later finds that done, and arms or removes the row itself (JF-1813).
      */
     static boolean followEditSince(Task fired) {
-        if (editedSince(fired) == null) return false;
-        armAfterMidFireEdit(fired.id);
+        var seen = editedSince(fired);
+        if (seen == null) return false;
+        armAfterMidFireEdit(seen);
         return true;
     }
 
@@ -237,14 +241,20 @@ public final class TaskSchedulingService {
     /**
      * Put a task whose schedule was edited while its fire ran on that schedule, once the fire has ended: back to waiting,
      * whatever status the fire closed it with, and its one row at its next fire. A task canceled meanwhile stays canceled
-     * and has no row.
+     * and has no row. {@code seen} is the task as the caller found it changed.
      */
-    static void armAfterMidFireEdit(Long taskId) {
+    static void armAfterMidFireEdit(Task seen) {
         var task = Tx.inOwnTransaction(() -> {
-            var fresh = Task.<Task>findById(taskId);
+            var fresh = JPA.em().find(Task.class, seen.id, LockModeType.PESSIMISTIC_WRITE);
             // RUNNING is a new fire, started by the row the edit armed itself.
             if (fresh == null || fresh.status == Task.Status.RUNNING) return null;
-            if (fresh.status == Task.Status.CANCELLED) return fresh;
+            if (fresh.status == Task.Status.CANCELLED) {
+                // Under the task's lock: a run-now that brings it back waits, and arms its row after this.
+                cancelSchedulerRow(seen.id);
+                return null;
+            }
+            // Brought back since, by a run-now or a re-enable, which arms the row itself.
+            if (seen.status == Task.Status.CANCELLED) return null;
             fresh.status = Task.initialStatusFor(fresh.type);
             fresh.retryCount = 0;
             // Not a recurring task's first fire, which for INTERVAL is at once: it has just run.
@@ -252,9 +262,7 @@ public final class TaskSchedulingService {
             fresh.save();
             return fresh;
         });
-        if (task == null) return;
-        if (task.status == Task.Status.CANCELLED) cancelSchedulerRow(taskId);
-        else if (task.nextRunAt != null) moveOrScheduleFire(task, task.nextRunAt);
+        if (task != null && task.nextRunAt != null) moveOrScheduleFire(task, task.nextRunAt);
     }
 
     /** Moves the row the old schedule armed. Canceling it would let the edit's own arm in, which fires INTERVAL at once. */
@@ -297,12 +305,13 @@ public final class TaskSchedulingService {
      *       a fresh row at {@code AppClock.now()}.</li>
      * </ol>
      *
-     * <p>Note: case (3) for CANCELLED Tasks requires the caller to
-     * have already flipped status back to PENDING — otherwise
+     * <p>Note: case (3) for CANCELLED Tasks requires the status to be
+     * flipped back first — otherwise
      * {@link services.TaskExecutionHandler}'s CANCELLED-skip swallows
-     * the fire body at pick-up time. The API's {@code /run} endpoint
-     * is the canonical caller and does that revive itself. Deferred like
-     * {@link #register}, or the fire reads the status from before that revive.
+     * the fire body at pick-up time. The caller revives a task it reads
+     * as CANCELLED, and this one that its run's end left so since
+     * (JF-1803). Deferred like {@link #register}, or the fire
+     * reads the status from before that revive.
      */
     public static void runNow(Long taskId) {
         Objects.requireNonNull(taskId, PARAM_TASK_ID);
@@ -321,10 +330,34 @@ public final class TaskSchedulingService {
         RUN_NOW_WAITS.add(taskId);
         boolean waits = false;
         try {
+            if (attempt == 0) reviveIfCanceledWithItsRun(taskId);
             waits = firedOrWaits(client, taskId, task, requestedAt, attempt);
         } finally {
             if (!waits) RUN_NOW_WAITS.remove(taskId);
         }
+    }
+
+    /**
+     * Brings back a one-shot that ended CANCELLED with its run after the caller read it: its fire would be skipped. A cancel
+     * of the task itself stands. Called once the wait is recorded, so a run that ends later sees it. The status is read
+     * under the row's lock, released before the run's is taken, which a re-enable takes first.
+     */
+    private static void reviveIfCanceledWithItsRun(Long taskId) {
+        boolean canceled = Tx.inOwnTransaction(() -> {
+            var task = JPA.em().find(Task.class, taskId, LockModeType.PESSIMISTIC_WRITE);
+            return task != null && canceledWithItsRun(task);
+        });
+        if (!canceled) return;
+        Tx.inOwnTransaction(() -> {
+            Task task = Task.findById(taskId);
+            if (task == null || !canceledWithItsRun(task)) return;
+            task.transitionTo(statusRevivedFromCancel(task));
+            task.save();
+        });
+    }
+
+    private static boolean canceledWithItsRun(Task task) {
+        return task.status == Task.Status.CANCELLED && CANCELED_WITH_THEIR_RUN.contains(task.id);
     }
 
     /** One try at a run-now: true when the task's fire has yet to end, so that another try is due. */
@@ -694,6 +727,7 @@ public final class TaskSchedulingService {
      * commits, so one ending at this moment either has ended or waits, and then finds the task RUNNING.
      */
     public static Task.Status statusRevivedFromCancel(Task task) {
+        CANCELED_WITH_THEIR_RUN.remove(task.id);
         return TaskRunRegistry.isTaskActive(task.id) && aRunStillWorks(task.id)
                 ? Task.Status.RUNNING : Task.initialStatusFor(task.type);
     }
@@ -714,7 +748,9 @@ public final class TaskSchedulingService {
      */
     static Task.Status statusAfterCanceledRun(Task fired, Task now) {
         boolean firesAgain = now.type.recurring() || firesDiffer(fired, now) || RUN_NOW_WAITS.contains(now.id);
-        return firesAgain ? Task.initialStatusFor(now.type) : Task.Status.CANCELLED;
+        if (firesAgain) return Task.initialStatusFor(now.type);
+        CANCELED_WITH_THEIR_RUN.add(now.id);
+        return Task.Status.CANCELLED;
     }
 
     /** {@link #forceRemoveStaleRow} at once, for a fire's completion that re-inserts the row next. */

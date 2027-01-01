@@ -334,6 +334,164 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
     }
 
     @Test
+    void aRunNowReadWhileTheCanceledRunEndsAndCommittedOnceItHasEndedRunsTheTask() throws Exception {
+        TaskSchedulingServiceTestHooks.setRunNowRetryDelay(Duration.ofMillis(5));
+        var task = taskOn("now");
+        var execution = picked(task);
+        var body = startAndAwaitTheModelCall(execution);
+        cancelRun(task);
+
+        Tx.run(() -> {
+            assertEquals(Task.Status.RUNNING, ((Task) Task.findById(task)).status, "as the request reads it");
+            TaskSchedulingService.runNow(task);
+            endApart(execution, body);
+        });
+        AwaitFixture.await().untilAsserted(() -> assertNotNull(row.fireAt, "the run-now never armed the task"));
+        var again = picked(task);
+        end(again, start(again, () -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS));
+
+        assertEquals(List.of(TaskRun.Status.CANCELLED, TaskRun.Status.COMPLETED), runStatuses(task));
+        assertEquals(Task.Status.COMPLETED, stored(task).status);
+    }
+
+    @Test
+    void aRunNowThatMeetsTheEndOfTheCanceledRunBeingSavedWaitsForItAndRunsTheTask() throws Exception {
+        var task = taskOn("now");
+        Tx.run(() -> {
+            Task running = Task.findById(task);
+            running.status = Task.Status.RUNNING;
+            running.save();
+        });
+
+        var pressed = Tx.run(() -> {
+            Task ending = Task.findById(task);
+            ending.status = TaskSchedulingServiceTestHooks.statusAfterCanceledRun(ending, ending);
+            assertEquals(Task.Status.CANCELLED, ending.status);
+            ending.save();
+            JPA.em().flush();
+            var runNow = RaceFixture.fork(() -> {
+                TaskSchedulingService.runNow(task);
+                return true;
+            });
+            RaceFixture.awaitASessionWaitingOnThisTransaction();
+            assertEquals(Task.Status.PENDING, TaskSchedulingServiceTestHooks.statusAfterCanceledRun(ending, ending),
+                    "a run that ends from here on sees the run-now");
+            return runNow;
+        });
+        pressed.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        fireAndMeanwhile(task, () -> {});
+
+        assertEquals(List.of(TaskRun.Status.COMPLETED), runStatuses(task));
+        assertEquals(Task.Status.COMPLETED, stored(task).status);
+    }
+
+    @Test
+    void aRunNowAskedForAsTheCanceledRunsFireDropsItsRowKeepsTheRowItArms() throws Exception {
+        var task = taskOn("now");
+        var request = new AtomicReference<@Nullable CompletableFuture<Boolean>>();
+
+        fire(task, () -> cancelRun(task), () -> row.beforeTheNextCall = () -> {
+            request.set(RaceFixture.fork(() -> {
+                bringBack(task, Revival.RUN);
+                return true;
+            }));
+            RaceFixture.awaitASessionWaitingOnThisTransaction();
+        });
+        request.get().get(WAIT_SECONDS, TimeUnit.SECONDS);
+        assertNotNull(row.fireAt);
+        fireAndMeanwhile(task, () -> {});
+
+        assertEquals(List.of(TaskRun.Status.CANCELLED, TaskRun.Status.COMPLETED), runStatuses(task));
+    }
+
+    @Test
+    void aRunNowThatBroughtTheTaskBackAfterItsFireSawItCanceledKeepsItsRow() {
+        var task = taskOn(LATER);
+        cancel();
+        var seen = stored(task);
+        bringBack(task, Revival.RUN);
+        var armed = row.fireAt;
+        assertTrue(armed.isBefore(seen.scheduledAt), "armed at " + armed);
+
+        TaskSchedulingServiceTestHooks.armAfterMidFireEdit(seen);
+
+        assertEquals(armed, row.fireAt);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"now", NINE_DAILY})
+    void aTaskCanceledBetweenARunNowAndItsCommitStaysCanceledAndDoesNotRun(String schedule) throws Exception {
+        var task = taskOn(schedule);
+
+        runNowAndCancelBeforeItsCommit(task);
+
+        assertTheRunNowIsSkipped(task, List.of());
+    }
+
+    @Test
+    void aTaskStoppedOnceAndBroughtBackStaysCanceledWhenItIsCanceledBetweenARunNowAndItsCommit() throws Exception {
+        var task = taskOn("now");
+        fireAndMeanwhile(task, () -> cancelRun(task));
+        bringBack(task, Revival.REENABLE);
+
+        runNowAndCancelBeforeItsCommit(task);
+
+        assertTheRunNowIsSkipped(task, List.of(TaskRun.Status.CANCELLED));
+    }
+
+    @Test
+    void aTaskCanceledBetweenARunNowAndItsCommitStaysCanceledWhenItsStoppedRunEndsBeforeTheRunNowArmsIt() throws Exception {
+        TaskSchedulingServiceTestHooks.setRunNowRetryDelay(Duration.ofMillis(5));
+        var task = taskOn("now");
+        row.runNowMayArm = new CountDownLatch(1);
+
+        fireAndMeanwhile(task, () -> {
+            cancelRun(task);
+            runNowAndCancelBeforeItsCommit(task);
+        });
+        assertCanceledWithNoRow(task);
+        row.runNowMayArm.countDown();
+
+        assertTheRunNowIsSkipped(task, List.of(TaskRun.Status.CANCELLED));
+    }
+
+    @Test
+    void aTaskCanceledBetweenARunNowAndItsCommitKeepsNoRowWhenTheRunNowArmsItAsItsStoppedRunEnds() throws Exception {
+        TaskSchedulingServiceTestHooks.setRunNowRetryDelay(Duration.ofMillis(5));
+        var task = taskOn("now");
+        row.onceItIsGone = () -> AwaitFixture.await().untilAsserted(() -> assertNotNull(row.fireAt));
+
+        fireAndMeanwhile(task, () -> {
+            cancelRun(task);
+            runNowAndCancelBeforeItsCommit(task);
+        });
+
+        assertEquals(List.of(TaskRun.Status.CANCELLED), runStatuses(task));
+        assertCanceledWithNoRow(task);
+    }
+
+    @Test
+    void aTaskCanceledJustBeforeTheAgentsRunNowIsScheduledStaysCanceled() throws Exception {
+        var task = taskOn("now");
+        cancel();
+
+        TaskSchedulingService.runNow(task);
+
+        assertTheRunNowIsSkipped(task, List.of());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"now", NINE_DAILY})
+    void aTaskCanceledDuringItsRunBetweenARunNowAndItsCommitStaysCanceled(String schedule) throws Exception {
+        var task = taskOn(schedule);
+
+        fireAndMeanwhile(task, () -> runNowAndCancelBeforeItsCommit(task));
+
+        assertEquals(List.of(TaskRun.Status.COMPLETED), runStatuses(task));
+        assertCanceledWithNoRow(task);
+    }
+
+    @Test
     void aTaskCanceledAfterThatRunNowStaysCanceledAndDoesNotRun() throws Exception {
         var task = taskOn("now");
 
@@ -913,6 +1071,26 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
                 {"action":"cancelTask","name":"%s"}""".formatted(NAME), agent));
     }
 
+    private void runNowAndCancelBeforeItsCommit(Long taskId) {
+        Tx.run(() -> {
+            TaskSchedulingService.runNow(taskId);
+            RaceFixture.fork(() -> {
+                cancel();
+                return true;
+            }).join();
+        });
+    }
+
+    /** Takes the fire a run-now armed: the task, which was canceled, is not run by it and keeps the runs it had. */
+    private void assertTheRunNowIsSkipped(Long taskId, List<TaskRun.Status> runs) throws Exception {
+        AwaitFixture.await().untilAsserted(() -> assertNotNull(row.fireAt));
+        assertEquals(Task.Status.CANCELLED, stored(taskId).status);
+        var execution = picked(taskId);
+        end(execution, start(execution, () -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS));
+        assertEquals(runs, runStatuses(taskId));
+        assertCanceledWithNoRow(taskId);
+    }
+
     private void pause() {
         assertEquals("Task '" + NAME + "' paused.", new TaskTool().execute("""
                 {"action":"pause","name":"%s"}""".formatted(NAME), agent));
@@ -1148,6 +1326,10 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
         private volatile boolean picked;
         /** Runs while the fire still holds the row it is about to remove or move. */
         private Runnable asItGoes = () -> {};
+        /** Runs once the fire has removed its row, before the fire looks at what became of its task. */
+        private Runnable onceItIsGone = () -> {};
+        /** Holds a run-now that finds the row free, and not one that finds a fire still on it. */
+        private volatile CountDownLatch runNowMayArm = new CountDownLatch(0);
         /** Runs once, ahead of the next call; an insert it makes comes after that call's own, whose row is in its way. */
         private volatile @Nullable Runnable beforeTheNextCall;
         private volatile boolean anInsertIsUnderWay;
@@ -1157,7 +1339,7 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
                     new Class<?>[] {SchedulerClient.class}, this::dispatch);
         }
 
-        private @Nullable Object dispatch(Object proxy, Method method, Object @Nullable [] args) {
+        private @Nullable Object dispatch(Object proxy, Method method, Object @Nullable [] args) throws InterruptedException {
             var first = beforeTheNextCall;
             if (first != null) {
                 beforeTheNextCall = null;
@@ -1188,6 +1370,7 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
                 case "reschedule" -> {
                     var id = (TaskInstanceId) args[0];
                     if (picked) throw new TaskInstanceCurrentlyExecutingException(id.getTaskName(), id.getId());
+                    assertTrue(runNowMayArm.await(WAIT_SECONDS, TimeUnit.SECONDS), "the run-now was never let on");
                     if (fireAt == null) throw new TaskInstanceNotFoundException(id.getTaskName(), id.getId());
                     fireAt = (Instant) args[1];
                     yield true;
@@ -1209,6 +1392,7 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
                     asItGoes.run();
                     fireAt = null;
                     picked = false;
+                    onceItIsGone.run();
                 }
 
                 @Override public void remove() {

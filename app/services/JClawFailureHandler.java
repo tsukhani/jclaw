@@ -183,7 +183,7 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
         if (edited == null) return;
         boolean keepsItsRetry = decision instanceof Decision.Reschedule && edited.type.recurring()
                 && edited.status != Task.Status.CANCELLED;
-        if (!keepsItsRetry) TaskSchedulingService.armAfterMidFireEdit(fired.id);
+        if (!keepsItsRetry) TaskSchedulingService.armAfterMidFireEdit(edited);
     }
 
     /**

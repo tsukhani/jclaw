@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -282,6 +283,30 @@ class TaskExecutorTest extends TransactionalUnitTest {
                 "leaveRunning must not drag a CANCELLED task out — guarded on RUNNING");
         assertEquals(Task.Status.ACTIVE, taskStatus(running.id),
                 "leaveRunning flips a still-RUNNING task to the target state");
+    }
+
+    @Test
+    void leaveRunningWaitsForACancelBeingSavedAndKeepsIt() throws Exception {
+        var task = persistTask(createAgent("race-agent", "p", "m"), "cancel-being-saved", "x", Task.Type.IMMEDIATE);
+        task.status = Task.Status.RUNNING;
+        task.save();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+
+        task.status = Task.Status.CANCELLED;
+        task.save();
+        JPA.em().flush();
+        var leaving = RaceFixture.fork(() -> {
+            TaskExecutor.leaveRunning(task.id, Task.Status.COMPLETED);
+            return true;
+        });
+        RaceFixture.awaitASessionWaitingOnThisTransaction();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        leaving.get(10, TimeUnit.SECONDS);
+        JPA.em().clear();
+
+        assertEquals(Task.Status.CANCELLED, taskStatus(task.id));
     }
 
     /**
