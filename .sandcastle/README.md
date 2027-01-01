@@ -5,7 +5,8 @@ other repository you list, whatever its language: each says how to build, check 
 [a settings file](#the-settings-file) of its own, and the factory's code names no repository. It picks up the Jira stories
 and GitHub issues labelled `afk`, has a coding agent implement each one in its own isolated container, runs the affected
 tests itself, has a second agent review the work, and hands you a local branch `agent/<story>` with a brief on the ticket.
-It never pushes, and merges only a story you labelled `afk-merge`. You review the branch and merge it.
+It never pushes a story's branch or the one you merge into, and merges only a story you labelled `afk-merge`. You review
+the branch and merge it.
 
 ## Architecture
 
@@ -153,8 +154,19 @@ Prerequisites: Docker Desktop running, Node 24 or newer, pnpm 12 or newer, a JCl
 On first start the factory clones each listed checkout, creates its network and gateway, and builds its image, which takes
 several minutes once. An image that does not build and a repository that is refused say why in `logs/factory.log`.
 
-Re-run the installer after moving the checkout or changing your Node install, because the agent records both paths. Re-run
-it too where the log says that `repositories.json` is missing, as after an upgrade from a factory that had no list.
+Re-run the installer after moving the checkout or changing your Node install, because the agent records both paths.
+
+**After an upgrade from the factory that served JClaw alone** (JClaw 1.2.6 and older), the log says that
+`repositories.json` is missing. Then:
+
+1. Run the installer, which writes it.
+2. Keep what that factory learned from your reviews: copy `~/.jclaw-factory/lessons.md` to
+   `~/.jclaw-factory/repositories/jclaw/state/lessons.md`.
+3. Remove its gateway, which no longer serves anything and still mounts the credential:
+   `docker rm -f jclaw-factory-gateway`, then `docker network rm jclaw-factory jclaw-factory-egress`.
+4. Finish its stories by hand. Its branches are named `agent/<KEY>`, in `~/.jclaw-factory/jclaw` and, once offered for
+   review, in your checkout. This factory does not go on with them, and refuses one you send back, so merge or finish
+   each yourself.
 
 **To serve another repository,** commit [a settings file](#the-settings-file) and a `devcontainer.json` on its base branch,
 then add it to [the list](#the-repository-list). `multi/examples/leaveflow/` holds an example of both.
@@ -346,7 +358,7 @@ Label a story `afk-merge`, or its epic, and once it is in Review the factory mer
 the branch onto your checkout's base branch with every commit re-signed and committed as you, the only committer GitHub
 verifies your key for; the agent stays the author. It merges it with a signed merge commit, leaves the story in
 Review labelled `afk-merged` in place of `afk-review`, which keeps it out of the merge queue, and deletes the branch in
-your checkout and in its clone. It never pushes. The label works before the story is built or after, and `no-afk-merge`
+your checkout and in its clone. It does not push the base branch. The label works before the story is built or after, and `no-afk-merge`
 exempts one story of a labelled epic.
 
 - **When the base branch moved** since the branch was built, the gate runs again on the rebased branch in a container
@@ -728,7 +740,8 @@ is 1. To go on with a named story that was interrupted, name it again.
   repository's `state/overloads.json` so a restart keeps it; the board shows the story `waiting` until it is eligible
   again. Every other failure blocks.
 - **Reject:** move the story back to To Do with a comment saying what to change. The next round reworks it on the same
-  branch. The general rule behind your comment goes into the repository's `state/lessons.md`, which every prompt includes.
+  branch. The general rule behind your comment goes into the repository's `state/lessons.md`, which the agents that
+  implement, rework, spec and review a story read.
   Promote a lesson into the repository's own rules, such as `AGENTS.md`, or delete it there.
 
 ## Board
@@ -747,7 +760,7 @@ other, never a partial one.
   "stories": [
     { "key": "jclaw-JF-1390", "summary": "Factory writes a board.json status file", "source": "jira", "autoMerge": false,
       "state": "running", "phase": "gate-1", "phaseStartedAt": "2026-10-05T09:10:02.311Z", "since": "2026-10-05T08:31:40.007Z",
-      "logs": ["jclaw-JF-1390-gate-1-diag.json", "jclaw-JF-1390-implement.log"] },
+      "logs": ["jclaw-JF-1390-implement.log"] },
     { "key": "jclaw-JF-1346", "summary": "Populate the graph at capture", "source": "jira", "autoMerge": false,
       "state": "waiting", "reason": "blocked by jclaw-JF-1380 (To Do)", "blockedBy": ["jclaw-JF-1380"],
       "since": "2026-10-05T08:31:40.007Z", "logs": [] }
@@ -781,7 +794,7 @@ other, never a partial one.
 | `state` | Extra fields | Means |
 |---|---|---|
 | `waiting` | `reason`, and `blockedBy` while open stories block it | A candidate not started: blocked by named stories, a named file overlap, every slot busy, interrupted by the last stop, or a model API overload with the time it is eligible again. `blockedBy` holds the keys of the open stories blocking it |
-| `running` | `phase`, `phaseStartedAt` | `picked-up`, then `implement`, `rework`, `spec`, `build`, `gate-N`, `repair-N`, `review`, `gate-review`, `brief`, each gate after its `-check` phase; a landing runs `merge`, then `gate-merge` |
+| `running` | `phase`, `phaseStartedAt` | `picked-up`, then `implement`, `rework`, `spec`, `build`, `gate-N`, `repair-N`, `review`, `gate-review`, `brief`; a landing runs `merge`, then `gate-merge` |
 | `review` | | Offered for review, awaiting a human |
 | `blocked` | `reason` | The factory gave up, or would not start it (a won't-do verdict, or a GitHub issue edited after its label) |
 | `refused` | `reason` | Auto-merge refused it; it stays in review |
