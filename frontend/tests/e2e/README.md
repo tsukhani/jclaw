@@ -10,6 +10,10 @@ Deliberately excluded from `./jclaw.sh test` and from Jenkins CI — it needs a
 live server and a real admin credential, so it is a local UAT safety net rather
 than a merge gate. See `../../playwright.config.ts` for the runner config.
 
+`JCLAW_LEAK_CHECK=1 ./jclaw.sh e2e` runs `leaks/` instead of the suite: what a tab keeps in memory when each page is
+left and opened again, or stays open for a simulated hour. It takes about 5 minutes, and `/perf-audit` says how to read
+it. `JCLAW_LEAK_PAGES=/chat,/logs` narrows it.
+
 ## The rule that matters
 
 **The suite runs against real operator data.** Everything here is read-only

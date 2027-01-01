@@ -18,12 +18,16 @@ import { defineConfig, devices } from '@playwright/test'
  *
  * Run: cd frontend && pnpm test:e2e
  */
+// The leak check opens every page for a simulated hour, so it runs only when asked for, and then alone (/perf-audit).
+const leakCheck = !!process.env.JCLAW_LEAK_CHECK
+
 export default defineConfig({
-  testDir: './tests/e2e',
+  testDir: leakCheck ? './tests/e2e/leaks' : './tests/e2e',
+  testIgnore: leakCheck ? undefined : '**/leaks/**',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: 0,
-  workers: undefined, // defaults to half the logical CPU count
+  workers: leakCheck ? 6 : undefined, // defaults to half the logical CPU count
   reporter: [['list'], ['html', { open: 'never' }]],
 
   // Playwright's 5s default is a render budget, and this SPA does not meet it
@@ -37,7 +41,8 @@ export default defineConfig({
 
   use: {
     baseURL: process.env.JCLAW_E2E_BASE_URL || 'http://localhost:3000',
-    trace: 'retain-on-failure',
+    // A trace keeps the page's nodes alive, which the leak check would count.
+    trace: leakCheck ? 'off' : 'retain-on-failure',
     screenshot: 'only-on-failure',
     // Auth bootstrap — global-setup.ts writes this file once per run.
     storageState: './tests/e2e/.auth/admin.json',

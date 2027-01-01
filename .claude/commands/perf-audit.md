@@ -1,19 +1,19 @@
 ---
-description: Measure Core Web Vitals (LCP, CLS, FCP, TTFB, INP) and when data arrives for every JClaw page on the running prod instance, with a verdict per page. Proposes fixes only where a metric is not good, for the user to choose from.
-argument-hint: "[pages to scope, optional — e.g. chat tasks settings]"
+description: Measure Core Web Vitals (LCP, CLS, FCP, TTFB, INP), when data arrives and whether an open tab leaks memory, for every JClaw page on the running prod instance. Proposes fixes only where a metric is not good, for the user to choose from.
+argument-hint: "[leaks]  or  [pages to scope, optional — e.g. chat tasks settings]"
 ---
 
 # Frontend rendering-performance audit
 
 Measure **Core Web Vitals** across the JClaw Nuxt frontend, page by page, against the **running production instance**. Produce a verdict table, then propose remediation **only for metrics that actually fail**. Use `/usr/bin/git` for every git invocation (project convention).
 
-**Scope:** `$ARGUMENTS` — if empty, audit every page.
+**Scope:** `$ARGUMENTS` — if empty, audit every page. **`leaks` alone** runs only the memory check (Phase 1 step 9): do Phase 0 steps 1 and 2, then that step, and report its result alone. It needs no sign-in by the user and takes about 5 minutes.
 
 ## The rule that governs this whole skill
 
 **A page whose metrics are all inside "good" is a finding of "good" — not a starting point for optimization.** Say so plainly, move on, and propose nothing for it. Do not invent work on a healthy page: no speculative micro-optimizations, no "could be faster" rows, no remediation table with nothing in it. If every page passes, the deliverable is one short paragraph saying exactly that, plus the numbers.
 
-Remediation is proposed **only** for a metric measured outside the Good band in the table below, or for a console error (Phase 1 step 8), which is a defect whatever the page's speed.
+Remediation is proposed **only** for a metric measured outside the Good band in the table below, for a console error (Phase 1 step 8), or for a memory leak (Phase 1 step 9): the last two are defects whatever the page's speed.
 
 ## Thresholds (Google Core Web Vitals)
 
@@ -29,6 +29,15 @@ Remediation is proposed **only** for a metric measured outside the Good band in 
 These bands are calibrated for real-world networks and mid-range devices. Measured on localhost against a warm JVM, LCP and TTFB will be *far* inside Good on every page — that is expected and is not a reason to hunt for problems.
 
 **Data in** is not a Web Vital. It borrows LCP's bands because it measures what LCP would have, had the page's data been its largest paint. On most JClaw pages LCP lands on a static subtitle or header within ~100 ms, so a slow data call never reaches LCP. On 2026-12-04, `/agents/main` scored a 108 ms LCP while its workspace tree arrived at 4.9 s.
+
+**Memory has two results, flat or leaking.** A page leaks when the last two rounds of the check both grew by more than one of these limits:
+
+| Growth | JavaScript heap | DOM nodes | Event listeners |
+| --- | --- | --- | --- |
+| per visit (left and opened again) | 50 KB | 5 | 1 |
+| per hour left open | 1,024 KB | 100 | 10 |
+
+Healthy pages set the limits: on 2027-01-01 the last round of all 64 kept 0 nodes and 0 listeners, at most 22 KB per visit and at most 369 KB per hour.
 
 ---
 
@@ -60,6 +69,7 @@ These bands are calibrated for real-world networks and mid-range devices. Measur
    - The INP observer below reports nothing for an interaction it never saw. Append a button whose click handler busy-waits 300 ms, click it with the MCP `click` tool, and confirm an entry of at least 300 ms before believing a fast page.
    - The console read in Phase 1 step 8 returns an empty list for a page that logged nothing and for one it never captured alike. Plant `console.error`, `console.warn`, a `setTimeout` throw and a `Promise.reject` with `evaluate_script` and confirm `list_console_messages` returns all four, the last two as `error` (`Uncaught …`), before believing a clean page.
    - Playwright's `page.route` turns the browser cache off and delays each file it handles, so a page served through it is not an ordinary load: a chat that never jumped without it jumped in 6 loads of 10 under it. Compare two builds only with both served that way.
+   - The memory check plants a leak of its own in each mode, `a planted leak is seen, per visit` and `per hour`. If either fails, the check is blind and its other results mean nothing.
    - The data-arrival timing in Phase 1 step 4 reports early for data that never came. Add `setTimeout(() => document.querySelector('main').append('x'.repeat(1000)), 1000)` and `setTimeout(() => fetch('/api/logs?limit=1'), 1500)` to a page's `initScript`, and confirm content complete reads about 1,000 ms and last API about 1,500 ms (1,015 and 1,514 on 2026-12-04). Fetch a URL the page does not call itself, so `/api/logs?limit=1` on any page but `/logs`: the timing keeps only each URL's first call, and the layout calls `/api/status` at about 50 ms, so a probe on that read 131 ms instead of 1,500 on 2026-12-22.
 
 ---
@@ -147,6 +157,19 @@ For each page in scope (build the list as Routes, at the bottom, says):
    - **A 401 means the session lapsed**, and every sample since measured `/login`: the signed-out redirect logs a 401 from `/api/config` (seen 2026-12-04). Ask the user to sign in again, per Phase 0 step 3.
    - Prod is a minified build, so a stack names a hashed chunk, not a source file, and Vue's `[Vue warn]` lines never print here (`/wcag-audit` runs on a dev server and sees them). Reproduce an error on a dev server for its source line before proposing a fix for it.
 
+9. **Check what the tab keeps in memory**, before the first speed sample or after the last one, since its six browsers would slow the samples:
+   ```bash
+   JCLAW_LEAK_CHECK=1 ./jclaw.sh e2e > <scratch file> 2>&1                                    # every page, about 5 minutes
+   JCLAW_LEAK_CHECK=1 JCLAW_LEAK_PAGES=/chat,/logs ./jclaw.sh e2e > <scratch file> 2>&1       # only these
+   ```
+   It is `frontend/tests/e2e/leaks/page-memory.spec.ts`. The wrapper signs in with the password in `certs/.env`, as for the UAT suite, so you never read it. The check reads only: a page's own attempt to save is answered in the browser and listed as `blocked`. It takes its pages and Settings sections from the source, and opens the longest conversation and the first agent, skill and scrape, so a new page is covered and a new kind of record page fails until its list is named in `RECORDS`.
+   - **Per visit:** the page is left and opened again inside the app, 10 times a round. This finds listeners, timers and components a page leaves behind.
+   - **Per hour:** the page stays open while its clock runs on, 25 simulated minutes a round. Every timer fires and every poll is really answered. This finds lists and logs that only grow.
+   - A page is measured for two rounds, and for up to six while it still grows, because caches fill first and then stop: a long chat kept 148 KB more on each early visit and 16 KB after 28.
+   - **Read the `MEMORY` lines, not only the pass count.** Each gives the growth round by round, the heap held and the calls the page made. Few calls on a page that polls mean the page did not load. A skipped test had no record to open.
+   - **A failed page is a leak until you show otherwise.** Rerun it alone with `JCLAW_LEAK_PAGES` first. Its message names the functions whose memory is still held, as `<KB> <function> <chunk>:<line>:<column>`: read that place in `public/spa/_nuxt/<chunk>`, then find it in `frontend/`. A listed function made the memory but may not be what holds it. For the holder, take a heap snapshot with the DevTools MCP before and after ten visits and follow what the new objects are retained by.
+   - **Not covered**, and said so in the report: a reply streaming in, since the audit never sends; dialogs, menus and scrolling; live events beyond the seconds the check really takes; and memory outside the JavaScript heap, such as decoded images.
+
 **Where a metric is outside Good, find the actual cause before proposing anything:**
 
 - **Sample geometry per animation frame** to see what is really moving or resizing. This is the single most useful technique here:
@@ -184,11 +207,11 @@ Check for these directly — each was a real, measured defect here:
 
 Lead with the verdict table — every page in scope, whether or not it passed:
 
-| Page | LCP (median) | CLS | FCP | TTFB | Data in (median, slowest call) | INP (median, interaction) | Console (err / warn / issue) | Verdict |
+| Page | LCP (median) | CLS | FCP | TTFB | Data in (median, slowest call) | INP (median, interaction) | Memory (per visit / per hour) | Console (err / warn / issue) | Verdict |
 
-Verdict is **Good** / **Needs improvement** / **Poor**, set by the worst individual metric, Data in included. The console column does not set it; a sample discarded under Phase 1 step 8 is not in the medians, and the row says how many were. A Data in row whose cause is server time names the endpoint and its server time; one whose cause is queueing says so, since queueing is the browser's connection limit and gets no fix.
+Verdict is **Good** / **Needs improvement** / **Poor**, set by the worst individual metric, Data in included. The memory column says flat or leaking, with the last round's growth, and does not set the verdict: a leak gets its own row in the remediation table. The console column does not set it either; a sample discarded under Phase 1 step 8 is not in the medians, and the row says how many were. A Data in row whose cause is server time names the endpoint and its server time; one whose cause is queueing says so, since queueing is the browser's connection limit and gets no fix.
 
-Then, **only if at least one metric is outside Good**, a remediation table for those metrics only:
+Then, **only if at least one metric is outside Good or a page leaks**, a remediation table for those only:
 
 | # | Page | Metric | Measured | Target | Cause (as evidenced) | Remediation options |
 
@@ -203,7 +226,7 @@ Number it on from the remediation table. One row per distinct message, naming ev
 
 Close with: pages covered, as a count against the listings under Routes, pages skipped and why, console messages by type across all pages, the field INP from the browser channel over the last 7 days and every older entry over 200 ms that `/api/logs` still lists, and **what you could not measure** (a page with no scripted interaction, dynamic routes with no id, anything the app's state prevented).
 
-**If every page is Good and none logged an error, that closing paragraph is the whole deliverable.** Say the numbers, say they pass, propose nothing.
+**If every page is Good, none leaks and none logged an error, that closing paragraph is the whole deliverable.** Say the numbers, say they pass, propose nothing.
 
 One factual observation is allowed even when everything passes, and only as an observation: if a page's LCP or Data in exceeds roughly **3× the median of its peers** while still inside Good, note the outlier and its number in a single sentence. This is worth knowing — the Dashboard's 766 ms LCP was comfortably "good" and still five times its siblings, and it was the user-visible complaint that started this work. **Do not attach a proposed fix to it, and do not enter it in the remediation table.** If the user wants it pursued, they will say so.
 
@@ -231,6 +254,7 @@ Only the rows the user named.
 ## Hard rules
 
 - **Good is a result, not a prompt to optimize.** No remediation for a metric inside its Good band. No empty remediation tables.
+- **A leak needs growth in two rounds running.** One round of growth is a cache filling, and a green page means nothing unless both planted leaks were seen.
 - **Measure prod on :9000.** Dev-server numbers are not production numbers, and a stale `public/spa` means you are measuring code that is not in the tree.
 - **Warm the JVM first**, and discard the first load after any restart.
 - **Three samples minimum per page, report the median.** One trace is noise.
@@ -242,7 +266,7 @@ Only the rows the user named.
 - **Establish the cause before proposing a fix.** A culprit-list entry may be a victim; a near-zero improvement after a "fix" means you fixed the wrong element.
 - **Never restart or stop :9000 without explicit approval** — it may be serving live work, and approval for one restart is not approval for the next.
 - **Read-only in the UI.** The prod instance is backed by the live database; never click a destructive control while auditing.
-- **Do not handle the user's password.** Ask them to sign in.
+- **Do not handle the user's password.** Ask them to sign in. The memory check signs in through `./jclaw.sh e2e`, which reads it from `certs/.env` without showing it.
 - **Report what you measured and what you inferred, separately.** Every number in the report and in any commit body is a reading, not an estimate.
 
 ---
