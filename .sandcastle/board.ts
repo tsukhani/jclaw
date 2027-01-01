@@ -24,7 +24,7 @@ export type Story = Entry & { logs: string[] };
 // An open story the factory will not build that keeps a candidate waiting, directly or through another such story.
 export type BoardBlocker = { key: string; summary: string; status: string; reason: string; blockedBy: string[] };
 
-export type Settings = { FACTORY_MAX_PARALLEL: number; FACTORY_CPUS: number; FACTORY_POLL_SECONDS: number; FACTORY_MODEL: string };
+export type Settings = { FACTORY_MAX_PARALLEL: number; FACTORY_POLL_SECONDS: number; FACTORY_MODEL: string };
 export type Document = {
   schema: number;
   updatedAt: string;
@@ -97,7 +97,7 @@ export class Board {
   blockers: BoardBlocker[] = [];
 
   constructor(
-    // `repository` is for a board of the several-repository factory (multi/contract.ts, RepositoryBoard).
+    // `repository` makes it a RepositoryBoard (multi/contract.ts).
     private readonly opts: { file: string; logs: string; pid: number; startedAt: Date; settings: Settings; enabled: boolean; repository?: string },
   ) {}
 

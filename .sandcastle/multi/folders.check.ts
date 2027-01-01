@@ -40,16 +40,11 @@ test("a repository's folders are its own, and hold its clone at the checkout's b
   assert.deepEqual([folders.logs, folders.state, folders.caches].map((folder) => fs.readdirSync(folder)), [[], [], []]);
 });
 
-test("a repository named like a folder of today's factory leaves that folder as it was", () => {
-  const files = ["jclaw/code.txt", "logs/factory.log", "state/overloads.json", "gradle-seed/gradle.properties", "board.json"];
-  for (const file of files) {
-    fs.mkdirSync(path.dirname(path.join(HOME, file)), { recursive: true });
-    fs.writeFileSync(path.join(HOME, file), "today's");
-  }
-  for (const name of ["jclaw", "logs", "state"]) open(repository(name));
-  const top = (folder: string) => filesUnder(path.join(HOME, folder)).map((file) => path.relative(HOME, file));
-  assert.deepEqual([...["jclaw", "logs", "state", "gradle-seed"].flatMap(top), "board.json"], files);
-  for (const file of files) assert.equal(read(HOME, file), "today's");
+test("a repository named logs leaves the factory's own folder of that name as it was", () => {
+  fs.mkdirSync(path.join(HOME, "logs"), { recursive: true });
+  fs.writeFileSync(path.join(HOME, "logs/factory.log"), "the factory's");
+  open(repository("logs"));
+  assert.deepEqual([fs.readdirSync(path.join(HOME, "logs")), read(HOME, "logs/factory.log")], [["factory.log"], "the factory's"]);
 });
 
 test("the clone shares no file with the checkout, and commits as the factory's agent", () => {

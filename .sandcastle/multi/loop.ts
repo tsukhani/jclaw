@@ -1,22 +1,20 @@
-// The factory that serves several repositories: at every poll, each one on the operator's list gets a pass of its own, from
-// its folders and network to its tickets, its merges and the stories it may start. A pass waits for nothing of another
-// repository's, so a fault or a long image build in one leaves the others' stories running. README.md, "Running it".
+// The factory: at every poll, each repository on the operator's list gets a pass of its own, from its folders and network
+// to its tickets, its merges and the stories it may start. A pass waits for nothing of another repository's, so a fault or
+// a long image build in one leaves the others' stories running. README.md, "Running it".
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { nextBlockers, outsideBlockers } from "../blockers.ts";
 import { Board, aboutOf, blockedReason, waitingOn, writeAtomically, type Settings as BoardSettings } from "../board.ts";
-import { repositoryOf } from "../github.ts";
-import { PROJECT } from "../jira-intake.ts";
 import { MainBuild, askForBuild } from "../main-build.ts";
 import { MergeRefused, dropFolder, landBranch, landedAs, landedOn, type Landed } from "../merge.ts";
 import { Overloads, overloadReason } from "../overload.ts";
-import { ENV_FILE, FACTORY_HOME, GITHUB_ENV_FILE, REPO_ROOT, SETTINGS_FILE, STATE, readEnvFile } from "../paths.ts";
+import { ENV_FILE, FACTORY_HOME, REPO_ROOT, SETTINGS_FILE, readEnvFile } from "../paths.ts";
 import { buildMode, heldFiles, parsePlan, pickNonOverlapping, type RunningStory, type StoryPlan } from "../plan.ts";
 import { overruled, promptContext, rejectionFeedback, type Snapshot } from "../tracker.ts";
 import { runningOf } from "../running.ts";
 import * as sandcastle from "@ai-hero/sandcastle";
 import { MANIFEST, SKILL, bmadCopy } from "./bmad.ts";
-import type { EnsureImage, EnsureNetwork, Image, ListedRepository, Network, NotReady, RefusedRepository, Repository, ServedRepositories, Settings, TicketSource } from "./contract.ts";
+import type { EnsureImage, EnsureNetwork, Image, ListedRepository, Network, NotReady, RefusedRepository, Repository, ServedRepositories, TicketSource } from "./contract.ts";
 import { foldersOf, openRepository } from "./folders.ts";
 import { ensureImage } from "./image.ts";
 import { openTicketSources, readEach, reason as errorText } from "./intake.ts";
@@ -57,10 +55,6 @@ export const optionsFrom = (env: NodeJS.ProcessEnv): Options => {
   const pinned = env.FACTORY_TICKET?.split(",").map((key) => key.trim()).filter(Boolean);
   return { limit, pollSeconds, ...(pinned?.length ? { pinned } : {}), ...(env.FACTORY_SUPERVISED ? { supervised: true } : {}) };
 };
-
-// Two factories on one source would claim each other's stories.
-const workedByToday = (settings: Settings): boolean =>
-  runningOf(path.join(STATE, "factory.pid")) !== undefined && sourcesOf(settings).some((t) => (t.source === "jira" ? t.project === PROJECT : t.repository.toLowerCase() === repositoryOf(readEnvFile(GITHUB_ENV_FILE).GITHUB_REPO)?.toLowerCase()));
 
 // What a story's container is started with.
 type Ready = { network: Network; image: Image };
@@ -104,7 +98,7 @@ class Served {
   private afterMerge: MainBuild | undefined;
 
   constructor(private readonly factory: Factory, private readonly name: string, readonly options: Options) {
-    this.boardSettings = { FACTORY_MAX_PARALLEL: options.limit, FACTORY_CPUS: 0, FACTORY_POLL_SECONDS: options.pollSeconds, FACTORY_MODEL: MODEL };
+    this.boardSettings = { FACTORY_MAX_PARALLEL: options.limit, FACTORY_POLL_SECONDS: options.pollSeconds, FACTORY_MODEL: MODEL };
   }
 
   private note(topic: string, message: string) {
@@ -160,7 +154,6 @@ class Served {
       this.board.load();
     }
     const board = this.board;
-    this.boardSettings.FACTORY_CPUS = settings.limits.cpus;
     board.main = gitIn(folders.clone, "rev-parse", settings.baseBranch);
     board.write();
     this.openSources(repository, served);
@@ -499,8 +492,7 @@ class Served {
   }
 }
 
-// One factory at a time in a home: a second would take the first one's running stories for interrupted ones. Today's
-// factory has a lock of its own.
+// One factory at a time in a home: a second would take the first one's running stories for interrupted ones.
 const PID_FILE = path.join(FACTORY_HOME, "repositories", "factory.pid");
 
 export class Factory {
@@ -543,10 +535,7 @@ export class Factory {
   // The operator's list, for each poll. One that cannot be read leaves the last one standing.
   private readList() {
     try {
-      const { served, refused } = loadRepositories();
-      const taken = served.filter((r) => workedByToday(r.settings));
-      const why = "today's factory works its ticket source, and a story has one factory";
-      this.list = { served: served.filter((r) => !taken.includes(r)), refused: [...refused, ...taken.map(({ name }) => ({ name, refused: why }))] };
+      this.list = loadRepositories();
       this.notes.forget("list");
     } catch (error) {
       if (!this.list) throw error;
@@ -611,7 +600,7 @@ export class Factory {
     const { limit, pollSeconds, pinned } = this.options;
     if (!fs.existsSync(ENV_FILE)) return stop(`${ENV_FILE} is missing: it holds the model credential the gateways add (see .sandcastle/README.md)`);
     const other = runningOf(PID_FILE);
-    if (other !== undefined) return stop(`another factory for several repositories (pid ${other}) is running; stop it first`);
+    if (other !== undefined) return stop(`another factory (pid ${other}) is running; stop it first`);
     fs.mkdirSync(path.dirname(PID_FILE), { recursive: true });
     fs.writeFileSync(PID_FILE, String(process.pid));
     process.on("exit", () => fs.rmSync(PID_FILE, { force: true }));
@@ -656,21 +645,15 @@ export class Factory {
     const { supervised } = this.options;
     while (true) {
       const idle = this.runs.size === 0 && ![...this.repositories.values()].some((one) => one.pass);
-      // Taking the list away is how the operator goes back to today's factory, so nothing more is started.
-      if (supervised && !fs.existsSync(REPOSITORIES_FILE)) {
-        this.notes.note("gone", `[factory] ${REPOSITORIES_FILE} is gone; it ends once nothing of it runs`);
-        if (idle) return 0;
-      } else {
-        if (changed()) {
-          const what = "[factory] its code or its settings changed";
-          if (supervised && idle) {
-            console.log(`${what}; it ends, and launchd starts it again with the change`);
-            return 0;
-          }
-          if (!supervised) this.notes.note("version", `${what}; restart it to load the change`);
+      if (changed()) {
+        const what = "[factory] its code or its settings changed";
+        if (supervised && idle) {
+          console.log(`${what}; it ends, and launchd starts it again with the change`);
+          return 0;
         }
-        this.poll();
+        if (!supervised) this.notes.note("version", `${what}; restart it to load the change`);
       }
+      this.poll();
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, pollSeconds * 1000);
         this.wake = () => {

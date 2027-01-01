@@ -232,13 +232,13 @@
     },
 
     // The AFK factory's Sandcastle. Before 1.0 it ships breaking changes as patch releases, and
-    // .sandcastle/factory.ts and multi/network.ts wrap its Docker provider's internals to lock the sandbox's
-    // .git down, so a bump is reviewed and both live checks run before merging.
+    // .sandcastle/multi/network.ts wraps its Docker provider's internals to lock the sandbox's .git down, so a bump is
+    // reviewed and the live check runs before merging.
     {
       matchPackageNames: ["@ai-hero/sandcastle"],
       prCreation: "immediate",
       prBodyNotes: [
-        ":warning: Run `cd .sandcastle && pnpm install --frozen-lockfile && pnpm exec tsx sandbox-check.ts && pnpm exec tsx multi/isolation-check.ts` before merging: the factory's `.git` lockdown wraps Sandcastle's Docker provider.",
+        ":warning: Run `cd .sandcastle && pnpm install --frozen-lockfile && pnpm exec tsx multi/isolation-check.ts` before merging: the factory's `.git` lockdown wraps Sandcastle's Docker provider.",
       ],
     },
 
@@ -286,7 +286,7 @@
     // The AFK factory's gateway images, pinned by tag and digest in a TypeScript string.
     {
       customType: "regex",
-      managerFilePatterns: ["/^\\.sandcastle/(factory|multi/network)\\.ts$/"],
+      managerFilePatterns: ["/^\\.sandcastle/multi/network\\.ts$/"],
       matchStrings: ["\"(?<depName>gcr\\.io/distroless/[\\w-]+):(?<currentValue>[\\w.-]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""],
       datasourceTemplate: "docker",
     },

@@ -103,7 +103,7 @@ export const REASONS = {
 
 const deny = (rule, reason = REASONS[rule]) => ({ rule, reason });
 
-// A ticket's branch as AGENTS.md's Policy names it. The factory's agent/<KEY> and a command's worktree branch, such as
+// A ticket's branch as AGENTS.md's Policy names it. The factory's agent/jclaw-<KEY> and a command's worktree branch, such as
 // sonar-fixes, are no ticket's.
 const TICKET_BRANCH = /^(?:refs\/heads\/|heads\/)?(?:epic\/[A-Z]+-\d+\/)?(?:story|bug|task)\/[A-Z]+-\d+$/;
 

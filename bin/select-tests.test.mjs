@@ -111,7 +111,7 @@ test("a frontend file selects the backend tests that name it, plus the rule chec
 
 test("frontend, docs and harness files no test names need no backend test", () => {
   const r = select([{ status: "M", path: "frontend/pages/chat.vue" }, { status: "M", path: "docs/user-guide/memory.md" },
-    { status: "M", path: ".sandcastle/main.ts" }, { status: "M", path: "README.md" }],
+    { status: "M", path: ".sandcastle/multi/main.ts" }, { status: "M", path: "README.md" }],
   graph({ BasetenDecisionTest: READS_DECISION_MODELS }), false);
   deepStrictEqual(r, { mode: "none", tests: [], fullBecause: [], reasons: {} });
 });

@@ -1,5 +1,4 @@
-// The entry point of the factory that serves several repositories: `pnpm exec tsx multi/main.ts`. README.md, "Running
-// it"; loop.ts is the factory.
+// The factory's entry point: `pnpm start`. README.md, "Running it"; loop.ts is the factory.
 import { format } from "node:util";
 import { Factory, optionsFrom } from "./loop.ts";
 

@@ -17,15 +17,13 @@ export type Report = {
   head?: string;
 };
 
-// The checks that need no git: the factory's own report, the files a human must read before they run on the Mac, and
-// the trust-boundary files a human must review whatever the label says.
-export const mergeVerdict = (report: Report | undefined, sensitive: string[], trust: string[]): string | undefined => {
+// The checks that need no git: the factory's own report, and the files a human must read before they are merged.
+export const mergeVerdict = (report: Report | undefined, sensitive: string[]): string | undefined => {
   if (!report) return "this harness has no report for it, so another developer's factory built it";
   if (!report.brief) return "the agent's brief did not validate, so its acceptance criteria are unconfirmed";
   const unmet = report.brief.acceptanceCriteria.filter((c) => !c.met);
   if (unmet.length > 0) return `acceptance criteria not met: ${unmet.map((c) => c.criterion).join("; ")}`;
   if (sensitive.length > 0) return `it changes files that run on your Mac once merged, which a human must read first: ${sensitive.join(", ")}`;
-  if (trust.length > 0) return `it changes trust-boundary code, which a human must review first: ${trust.join(", ")}`;
   return undefined;
 };
 
@@ -48,12 +46,6 @@ const busy = (checkout: string) =>
   ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"].find((p) =>
     fs.existsSync(path.resolve(checkout, git(checkout, "rev-parse", "--git-path", p))),
   );
-
-// Nothing commits to the clone's main, so it follows the checkout's through an amend or rebase rather than refusing.
-export const followMain = (clone: string) => {
-  git(clone, "fetch", "--quiet", "origin", "main");
-  git(clone, "reset", "--keep", "--quiet", "origin/main");
-};
 
 // A story's branch with no commits of its own, left by a run that stopped early, restarts from `base` rather than from
 // the commit it was cut from; one a worktree holds is left for Sandcastle to reuse. Returns the commits ahead of `base`.
@@ -107,20 +99,6 @@ export const dropFolder = (clone: string, branch: string) => {
 };
 
 export type Landed = { merge: string; regated: boolean };
-
-// What the operator runs, in the checkout, to land a story the factory does not merge. The sandbox holds no key, so its
-// commits are re-signed for GitHub's main; `land` runs the checks, moves main and starts Jenkins' build of it. It only
-// fast-forwards, so a line the tracker wants on main goes into an empty commit, under the subject landedAs reads.
-export const landingCommands = (key: string, message?: string): string[] => {
-  const branch = `agent/${key}`;
-  const worktree = `.claude/worktrees/${branch}`;
-  return [
-    `git worktree add ${worktree} ${branch}`,
-    `git -C ${worktree} rebase --force-rebase --gpg-sign main`,
-    ...(message ? [`git -C ${worktree} commit --allow-empty --gpg-sign -m "Merge branch '${branch}'" -m "${message}"`] : []),
-    `./jclaw.sh land ${branch}`,
-  ];
-};
 
 // The merge commit an earlier landing of `key` left on the checkout's main, or the branch `base` names, if one did.
 export const landedAs = (checkout: string, key: string, base = "main"): string | undefined =>

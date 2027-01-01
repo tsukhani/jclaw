@@ -801,7 +801,7 @@ The command layer refuses:
 - **a `git merge` of a ticket's branch** (`epic/<EPIC>/<type>/<KEY>` or `<type>/<KEY>`, for `story`, `bug` and `task`,
   with or without `refs/heads/`) in the shared main checkout, or in a directory a variable or an unresolved `cd` names:
   `./jclaw.sh land <branch>` lands one once `check` and `check-arch` pass on its tip (JF-1580). A merge of any other
-  branch, such as `sonar-fixes` or the factory's `agent/<KEY>`, and a merge in a worktree of one's own pass;
+  branch, such as `sonar-fixes` or the factory's `agent/jclaw-<KEY>`, and a merge in a worktree of one's own pass;
 - **a Jira MCP move of a JF ticket to Done**: `jira_transition_issue`, and `jira_update_issue` through its
   `transition` or a `status` in its `fields` or `additional_fields`, which the MCP performs as a transition, may move
   one only to To Do (11), In Progress (21) or Review (41), by id or by name in any case; any other move is refused, so

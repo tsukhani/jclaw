@@ -1,20 +1,15 @@
-// Jira's intake rules and the reading of its Blocks links, apart from jira.ts so the offline checks load them without
-// credentials. A rule's project defaults to today's, JF, which has sprints and a Review status.
+// Jira's intake rules and the reading of its Blocks links, apart from jira-tracker.ts so the offline checks load them
+// without credentials.
 import type { Snapshot } from "./tracker.ts";
 
-// This repo's backlog. JCLAW is JClaw Pro's, whose repo reverts this, so a factory here never builds Pro's work.
-export const PROJECT = "JF";
-
 export const ownedBy = (project: string) => (key: string): boolean => new RegExp(`^${project}-\\d+$`).test(key);
-// Only this project's keys are Jira's; another tracker's keys (GH-15) and JCLAW's are not.
-export const ownsKey = ownedBy(PROJECT);
 
 // Labels that hold a story out of intake. `no-afk` exempts one story of an epic labelled `afk`.
 const HELD = ["afk-blocked", "wont-do", "no-afk"];
 
 // A story is a candidate through its own `afk` label or its epic's. A story with no labels fails a bare `labels != x`,
 // and `"Epic Link" in ()` is a JQL error, so both are spelled out.
-export const intakeJql = (afkEpics: string[], project = PROJECT, sprints = true): string =>
+export const intakeJql = (afkEpics: string[], project: string, sprints = true): string =>
   `project = ${project} AND ${sprints ? "sprint in openSprints() AND " : ""}issuetype not in (Epic, Sub-task) ` +
   `AND ${afkEpics.length > 0 ? `(labels = afk OR "Epic Link" in (${afkEpics.join(", ")}))` : "labels = afk"} ` +
   `AND (labels is EMPTY OR labels not in (${HELD.join(", ")})) AND status = "To Do" AND (assignee is EMPTY OR assignee = currentUser()) ` +
@@ -63,7 +58,7 @@ const offered = (project: string, review: boolean, labels = "afk"): string =>
   `project = ${project} AND labels in (${labels}) AND ${review ? "status = Review" : 'status = "In Progress" AND labels = afk-review'}`;
 
 // Stories in review the factory may merge: labelled `afk-merge` themselves or through their epic, unless `no-afk-merge`.
-export const mergeJql = (mergeEpics: string[], project = PROJECT, review = true): string =>
+export const mergeJql = (mergeEpics: string[], project: string, review = true): string =>
   `${offered(project, review)} ` +
   `AND ${mergeEpics.length > 0 ? `(labels = afk-merge OR "Epic Link" in (${mergeEpics.join(", ")}))` : "labels = afk-merge"} ` +
   'AND labels not in (no-afk-merge, afk-merged) ORDER BY rank';
@@ -71,5 +66,4 @@ export const mergeJql = (mergeEpics: string[], project = PROJECT, review = true)
 // Stories whose branch waits for the operator's review, one started by name without the afk label among them. A merged
 // story also stays in Review until a release (JF-505),
 // labelled afk-merged.
-export const inReviewJqlOf = (project = PROJECT, review = true): string => `${offered(project, review, "afk, afk-review")} AND labels not in (afk-merged)`;
-export const inReviewJql = inReviewJqlOf();
+export const inReviewJqlOf = (project: string, review = true): string => `${offered(project, review, "afk, afk-review")} AND labels not in (afk-merged)`;

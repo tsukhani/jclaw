@@ -1,10 +1,8 @@
-// Host-side GitHub access for the factory: open issues of a GitHub repository, today's the checkout's own, that its owner
+// Host-side GitHub access for the factory: open issues of a GitHub repository that its owner
 // labelled `afk`, and the write-backs. GitHub has no statuses, so the factory's states are labels: `afk-running` while it works,
 // `afk-review` once it offers a branch, `afk-blocked` when it gives up, `afk-merged` once it merged an `afk-merge`
 // issue's branch. Closing the issue is Done, which the merge commit's "Closes #N" does when /deploy pushes it.
-import { execFileSync } from "node:child_process";
-import { GITHUB_ENV_FILE, REPO_ROOT, STATE, readEnvFile } from "./paths.ts";
-import { saveTo, settleLabels, type Snapshot, type Tracker } from "./tracker.ts";
+import { settleLabels, type Snapshot, type Tracker } from "./tracker.ts";
 
 const API = "https://api.github.com";
 const HEADER = "### AFK factory";
@@ -88,33 +86,9 @@ export const ownerApplied = (issue: Issue, owner: string, label: string): boolea
     .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""))
     .at(-1)?.actor?.login === owner;
 
-// The repository the checkout's `github` remote names, unless github.env sets GITHUB_REPO.
-export const repositoryOf = (configured: string | undefined): string | undefined => {
-  if (configured) return configured;
-  try {
-    const url = execFileSync("/usr/bin/git", ["-C", REPO_ROOT, "remote", "get-url", "github"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    return url.match(/github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/)?.[1];
-  } catch {
-    return undefined;
-  }
-};
-
 // Landed: closed, or labelled afk-merged, which stays on until /deploy closes the issue or the reporter confirms.
 export const issueLanded = (issue: { state: string; labels: { name: string }[] }): boolean =>
   issue.state === "closed" || issue.labels.some((l) => l.name === "afk-merged");
-
-// The GitHub source, or undefined when FACTORY_HOME/github.env holds no token: GitHub is optional, Jira is not.
-export const githubTracker = (): Tracker | undefined => {
-  // Only from FACTORY_HOME/github.env, never .env, which the gateway mounts: no container ever holds the token.
-  const env = readEnvFile(GITHUB_ENV_FILE);
-  const token = env.GITHUB_TOKEN;
-  const repository = repositoryOf(env.GITHUB_REPO);
-  if (!token || !repository) return undefined;
-  return githubIssues({ repository, token: () => token, save: saveTo(STATE), afterMerge: "/deploy ships it." });
-};
 
 export type GithubRepository = {
   // owner/name

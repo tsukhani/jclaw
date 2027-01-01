@@ -1,0 +1,16 @@
+{
+  "repositories": [
+    {
+      "name": "jclaw",
+      "checkout": "{checkout}",
+      "beforeMerge": "node bin/main-build.mjs check",
+      "afterMerge": "node bin/main-build.mjs landed",
+      "landing": [
+        "git worktree add .claude/worktrees/{branch} {branch}",
+        "git -C .claude/worktrees/{branch} rebase --force-rebase --gpg-sign main",
+        "git -C .claude/worktrees/{branch} commit --allow-empty --gpg-sign -m \"Merge branch '{branch}'\" -m \"{message}\"",
+        "./jclaw.sh land {branch}"
+      ]
+    }
+  ]
+}

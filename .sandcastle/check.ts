@@ -1,24 +1,22 @@
 // Offline checks on synthetic tickets: review feedback, planning, build mode, the GitHub trust rule, Jira's intake and
-// merge queries, the board and the blockers it lists, model-API overloads, Jenkins' builds of main, the frontend gate against a scripted shell,
-// and auto-merge, which lands branches between throwaway repos with real signing. `pnpm run check`.
+// merge queries, the board and the blockers it lists, model-API overloads, Jenkins' builds of main, and auto-merge, which
+// lands branches between throwaway repos with real signing. `pnpm run check`.
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { Board, RETENTION_MS, autoMerges, blockedReason, expired, transition, waitingOn as waitingFor, writeAtomically, type BoardBlocker, type Entry, type State, type Story } from "./board.ts";
 import { BLOCKER_LIMIT, nextBlockers, outsideBlockers } from "./blockers.ts";
 import { Brief, fileFindings, findingLocation, findingSummary, preExistingSection, type Finding, type FindingsTracker } from "./brief.ts";
-import { checkFirst, checkGate } from "./check-gate.ts";
-import { FRONTEND_INPUTS, STATIC_CHECKS, frontendGate, vitestFailures, type Diagnostic } from "./frontend-gate.ts";
 import { issueLanded, ownerApplied, vetIssue, type Issue } from "./github.ts";
-import { blockersOf, inReviewJql, intakeJql, mergeJql, notCandidate, openBlockersOf, ownsKey, unblocked } from "./jira-intake.ts";
+import { blockersOf, inReviewJqlOf, intakeJql, mergeJql, notCandidate, openBlockersOf, ownedBy, unblocked } from "./jira-intake.ts";
+import { jiraTracker } from "./jira-tracker.ts";
 import { MainBuild, askForBuild, type Asked } from "./main-build.ts";
-import { MergeRefused, followMain, landBranch, landedAs, landedOn, landingCommands, leftoverChanges, mergeVerdict, restartEmptyBranch, type Report } from "./merge.ts";
+import { MergeRefused, landBranch, landedAs, landedOn, leftoverChanges, mergeVerdict, restartEmptyBranch, type Report } from "./merge.ts";
 import { BACKOFF_MS, Overloads, afterFailure, overloadReason, resetsOverloads, transientApiFailure } from "./overload.ts";
 import { HERE, REPO_ROOT } from "./paths.ts";
-import { TRUST_BOUNDARY, bmadOutcome, buildHaltReason, buildMode, buildsTheDiff, heldFiles, parsePlan, pickNonOverlapping, sensitivePaths, trustBoundaryPaths } from "./plan.ts";
-import { testGate } from "./test-gate.ts";
+import { bmadOutcome, buildHaltReason, buildMode, buildsTheDiff, heldFiles, parsePlan, pickNonOverlapping } from "./plan.ts";
 import { overruled, rejectionFeedback, settleLabels, type Blocker, type Snapshot } from "./tracker.ts";
 
 const ticket = (...bodies: string[]): Snapshot => ({
@@ -39,129 +37,6 @@ check("sent back without a comment", feedbackOf(ticket(OFFER)), "");
 check("sent back with feedback", feedbackOf(ticket("old note", OFFER, "rename the helper")), "Reviewer: rename the helper");
 check("feedback survives a later gave-up", feedbackOf(ticket(OFFER, GAVE_UP, "rename the helper")), "Reviewer: rename the helper");
 check("second rejection reads only the newest round", feedbackOf(ticket(OFFER, "first round", OFFER, "second round")), "Reviewer: second round");
-
-// The frontend gate against a scripted sandbox shell. The report has the shape vitest writes with --reporter=json.
-const vitestReport = (failed: string[]) =>
-  JSON.stringify({ testResults: failed.map((f) => ({ name: `/home/agent/workspace/frontend/${f}`, status: "failed", message: "", assertionResults: [{ status: "failed", fullName: "page renders", failureMessages: ["AssertionError: expected 2 to be 3\n    at x.ts:1"] }] })) });
-type Scripted = {
-  touched?: boolean;
-  installs?: (main: boolean) => boolean;
-  tests?: (files: string[], main: boolean) => string[] | "crash";
-  red?: (name: string, main: boolean) => boolean;
-  onMain?: string[];
-};
-const frontend = async (o: Scripted) => {
-  let main = false;
-  let report = "";
-  const ran: string[] = [];
-  const where = () => (main ? "main:" : "");
-  const exec = async (cmd: string) => {
-    const done = (exitCode: number, stdout = "") => ({ stdout, exitCode });
-    if (cmd.startsWith("git diff")) return done(0, o.touched === false ? "" : "frontend/pages/x.vue\n");
-    if (cmd.startsWith("tail")) return done(0, "the log's tail");
-    if (cmd.startsWith("cat")) return done(0, report);
-    if (cmd.startsWith("test -f")) return done((o.onMain ?? ["test/a.test.ts", "test/b.test.ts"]).some((f) => cmd.includes(f)) ? 0 : 1);
-    if (cmd.includes("pnpm install")) {
-      ran.push(`${where()}prepare`);
-      return done((o.installs?.(main) ?? true) ? 0 : 1);
-    }
-    if (cmd.includes("vitest run")) {
-      const files = [...cmd.matchAll(/'([^']+)'/g)].map((m) => m[1]);
-      ran.push(`${where()}test${files.length ? `(${files.join(",")})` : ""}`);
-      const failed = o.tests?.(files, main) ?? [];
-      report = failed === "crash" ? "" : vitestReport(failed);
-      return done(failed === "crash" || failed.length > 0 ? 1 : 0);
-    }
-    const name = STATIC_CHECKS.find((c) => cmd.includes(`pnpm ${c}`));
-    if (!name) throw new Error(`unscripted command: ${cmd}`);
-    ran.push(`${where()}${name}`);
-    return done(o.red?.(name, main) ? 1 : 0);
-  };
-  const onMain = async <T>(body: () => Promise<T>) => {
-    main = true;
-    try {
-      return await body();
-    } finally {
-      main = false;
-    }
-  };
-  try {
-    const r = await frontendGate(exec, onMain);
-    return { fresh: r.fresh.map((d) => `${d.file ?? "-"}: ${d.message.split("\n")[0]}`), environment: r.environment, flakes: r.flakes, summary: r.summary, ran };
-  } catch (error) {
-    return { threw: (error as Error).message.split("\n")[0], ran };
-  }
-};
-const fileA = "test/a.test.ts", fileB = "test/b.test.ts", added = "test/new.test.ts";
-const GREEN = "frontend tests, stylelint, lint and typecheck: no new failures";
-check("vitest's report gives each failed file, relative to frontend/, with its first failed test",
-  vitestFailures(vitestReport([fileA])), [{ file: fileA, message: "page renders: AssertionError: expected 2 to be 3" }]);
-check("a file that fails to import has no assertions, so its own message is the reason",
-  vitestFailures(JSON.stringify({ testResults: [{ name: `/w/frontend/${fileA}`, status: "failed", message: "Failed to resolve import \"./gone\"\n  at y", assertionResults: [] }, { name: `/w/frontend/${fileB}`, status: "passed", message: "", assertionResults: [] }] })),
-  [{ file: fileA, message: 'Failed to resolve import "./gone"' }]);
-check("no report, or one that is not a report, is not an empty list of failures", [vitestFailures(""), vitestFailures("{}"), vitestFailures("[]")], [undefined, undefined, undefined]);
-check("a branch that changes nothing the SPA is built from runs no frontend check", await frontend({ touched: false }),
-  { fresh: [], environment: [], flakes: [], summary: "frontend checks not run: the branch changes nothing under frontend/, docs/user-guide/ or chrome-extension/, nor bin/llms-full.mjs", ran: [] });
-check("the gate asks git about the user guide and the llms-full builder as well as frontend/, since the SPA and its tests read them",
-  await (async () => {
-    const asked: string[] = [];
-    await frontendGate(async (cmd) => (asked.push(cmd), { stdout: "", exitCode: 0 }), (body) => body());
-    return asked;
-  })(), ["git diff --name-only main...HEAD -- frontend docs/user-guide bin/llms-full.mjs chrome-extension | head -1"]);
-// A new import that reaches outside frontend/ has to be added to FRONTEND_INPUTS, or its edits skip the frontend gate.
-const spaRoot = path.resolve(import.meta.dirname, "../frontend");
-const readsOutside = new Set<string>();
-const scanSpa = (dir: string) => {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    // tests/e2e is the Playwright suite, which the gate does not run.
-    if (entry.isDirectory()) {
-      if (!["node_modules", ".nuxt", ".output", "dist", "coverage", "e2e"].includes(entry.name)) scanSpa(full);
-    } else if (/\.(ts|mts|vue)$/.test(entry.name)) {
-      for (const m of fs.readFileSync(full, "utf8").matchAll(/['"`]((?:\.\.\/)+[^'"`\s?]+)/g)) {
-        const target = path.resolve(dir, m[1]);
-        const fromRepo = path.relative(path.resolve(spaRoot, ".."), target);
-        if (!target.startsWith(spaRoot + path.sep) && target !== spaRoot && !fromRepo.startsWith("..")) readsOutside.add(fromRepo);
-      }
-    }
-  }
-};
-scanSpa(spaRoot);
-check("the SPA reads the user guide from outside frontend/, so the scan below is looking at real imports",
-  [...readsOutside].some((p) => p.startsWith("docs/user-guide/")), true);
-check("every repo path the SPA and its unit tests read from outside frontend/ triggers the frontend gate",
-  [...readsOutside].filter((p) => !FRONTEND_INPUTS.some((input) => p === input || p.startsWith(`${input}/`))), []);
-check("a green frontend installs, then runs the tests and the three static checks, and never visits main", await frontend({}),
-  { fresh: [], environment: [], flakes: [], summary: GREEN, ran: ["prepare", "test", "stylelint", "lint", "typecheck"] });
-check("a test file that fails in the full run and passes alone is a flake", await frontend({ tests: (files) => (files.length === 0 ? [fileA] : []) }),
-  { fresh: [], environment: [], flakes: [`pnpm test ${fileA}: page renders: AssertionError: expected 2 to be 3`], summary: GREEN, ran: ["prepare", "test", `test(${fileA})`, "stylelint", "lint", "typecheck"] });
-check("a test file that also fails on main is the environment; one that passes there is new, and the branch is prepared again",
-  await frontend({ tests: (files, main) => (main ? [fileA] : [fileA, fileB]) }),
-  { fresh: [`frontend/${fileB}: pnpm test: ${fileB}: page renders: AssertionError: expected 2 to be 3`], environment: [`frontend/${fileA}`], flakes: [], summary: "frontend: 1 new failure",
-    ran: ["prepare", "test", `test(${fileA},${fileB})`, "stylelint", "lint", "typecheck", "main:prepare", `main:test(${fileA},${fileB})`, "prepare"] });
-check("a failing test file the branch added is new without being run on main, where it does not exist",
-  (await frontend({ tests: () => [added] })).ran.filter((r) => r.startsWith("main:")), ["main:prepare"]);
-check("a static check that is red on main as well is the environment",
-  await frontend({ red: (name) => name !== "stylelint" }).then((r) => [r.fresh, r.environment]), [[], ["pnpm lint", "pnpm typecheck"]]);
-check("a static check that passes on main is handed back with its output",
-  await frontend({ red: (name, main) => name === "typecheck" && !main }).then((r) => [r.fresh, r.environment, r.summary]),
-  [["-: pnpm typecheck fails on this branch and passes on main:"], [], "frontend: 1 new failure"]);
-check("vitest dying without a report is new when main's run writes one, even a red one",
-  await frontend({ tests: (_files, main) => (main ? [fileA] : "crash") }).then((r) => [r.fresh, r.environment]),
-  [["-: pnpm test failed without a report on this branch and runs on main:"], []]);
-check("vitest dying on main as well stops the gate: tests nothing could run have verified nothing", (await frontend({ tests: () => "crash" })).threw,
-  "the frontend tests do not run in the sandbox, on main either:");
-check("the tests are run through vitest itself, because pnpm takes a leading --reporter as its own",
-  await (async () => {
-    const seen: string[] = [];
-    await frontendGate(async (cmd) => (seen.push(cmd), { stdout: cmd.startsWith("git diff") ? "frontend/x\n" : "", exitCode: 0 }), (body) => body());
-    return seen.filter((c) => c.includes("--reporter=json")).map((c) => c.includes("pnpm exec vitest run") && !c.includes("pnpm test"));
-  })(), [true]);
-check("dependencies that install on main but not on the branch are the branch's failure",
-  await frontend({ installs: (main) => main }).then((r) => [r.fresh, r.ran]),
-  [["frontend/package.json: pnpm install or nuxi prepare fails on this branch and works on main:"], ["prepare", "main:prepare"]]);
-check("dependencies that install nowhere stop the gate instead of blaming the branch", (await frontend({ installs: () => false })).threw,
-  "frontend dependencies do not install in the sandbox, on main either:");
 
 const s = (key: string) => ({ key });
 const keys = (r: ReturnType<typeof pickNonOverlapping>) => ({ picked: r.picked.map((x) => x.key), deferred: r.deferred.map((d) => d.key) });
@@ -196,165 +71,6 @@ check("an unknown prediction holds the real diff once built", heldBy("R", { pred
 check("a build that changed nothing holds no files", heldBy("E", { predicted: new Set(["a"]), built: true }), []);
 check("implement, build and rework complete the build phase; spec, gates, repairs, review and brief do not",
   ["implement", "build", "rework", "spec", "gate-1", "repair-1", "review", "gate-review", "brief", "merge"].filter(buildsTheDiff), ["implement", "build", "rework"]);
-
-// The scripted sandbox behind checkGate: the check's exit code on the branch and on main, and whether jclaw.sh has it.
-const scriptedCheck = (onBranch: number, main: number, hasCommand = true) => {
-  const ran: string[] = [];
-  let baseline = false;
-  const exec = async (command: string) => {
-    if (command.startsWith("grep -q")) return { stdout: "", exitCode: hasCommand ? 0 : 1 };
-    if (command.startsWith("tail")) return { stdout: "Wildcard imports are banned", exitCode: 0 };
-    ran.push(baseline ? "main" : "branch");
-    return { stdout: "", exitCode: baseline ? main : onBranch };
-  };
-  const onMain = async <T>(body: () => Promise<T>): Promise<T> => {
-    baseline = true;
-    try { return await body(); } finally { baseline = false; }
-  };
-  return { exec, onMain, ran };
-};
-const runCheck = async (onBranch: number, main: number, hasCommand = true) => {
-  const s = scriptedCheck(onBranch, main, hasCommand);
-  const result = await checkGate(s.exec, s.onMain);
-  return { ...result, fresh: result.fresh.map((d) => `${d.kind}: ${d.message}`), ran: s.ran };
-};
-check("a branch that passes the check runs it once and has nothing to report", await runCheck(0, 0),
-  { fresh: [], environment: [], summary: "check passed", ran: ["branch"] });
-check("a failure new to the branch reports the check's own output", await runCheck(1, 0),
-  { fresh: ["check: ./jclaw.sh check --backend-only failed:\nWildcard imports are banned"], environment: [],
-    summary: "check failed, so the tests did not run", ran: ["branch", "main"] });
-check("a check that also fails on main is the environment, and is not handed to the agent", await runCheck(1, 1),
-  { fresh: [], environment: ["jclaw.sh check"], summary: "check also fails on main, so it is not counted", ran: ["branch", "main"] });
-check("a branch that predates the command does not run it", await runCheck(0, 0, false),
-  { fresh: [], environment: [], summary: "check not run: this branch predates it", ran: [] });
-const withCheck = async (outcome: Awaited<ReturnType<typeof checkGate>>) => {
-  const seen: string[] = [];
-  const failures = await checkFirst(async () => outcome, (r) => seen.push(r.summary),
-    async () => (seen.push("tests ran"), [{ kind: "test", file: null, line: null, message: "red" }]));
-  return { seen, failures: failures.map((f) => f.kind) };
-};
-const failedCheck = { fresh: [{ kind: "check", file: null, line: null, message: "x" }], environment: [], summary: "check failed" };
-check("a failed check goes to repair without starting the tests", await withCheck(failedCheck),
-  { seen: ["check failed"], failures: ["check"] });
-check("a clean check runs the tests", await withCheck({ fresh: [], environment: [], summary: "check passed" }),
-  { seen: ["check passed", "tests ran"], failures: ["test"] });
-check("a check that fails on main too still runs the tests",
-  await withCheck({ fresh: [], environment: ["jclaw.sh check"], summary: "also on main" }),
-  { seen: ["also on main", "tests ran"], failures: ["test"] });
-
-// The backend test gate in a real shell: two folders stand for the branch and main, and each one's gradlew writes the
-// canned report of every class it is asked for, in the XML Gradle writes. A class with no canned report died before one.
-const { parseTestSuiteXml } = await import(new URL("../bin/diagnostics.mjs", import.meta.url).href);
-type Cases = [name: string, failed?: "failed"][];
-type Tree = Record<string, Cases | "dies">;
-const junitXml = (suite: string, cases: Cases) => [
-  `<?xml version="1.0" encoding="UTF-8"?>`, `<testsuite name="${suite}" tests="${cases.length}" skipped="0" failures="${cases.filter(([, f]) => f).length}" errors="0" time="0.2">`, "  <properties/>",
-  ...cases.map(([name, failed]) => `  <testcase name="${name}" classname="${suite}" time="0.1"${failed ? `>\n    <failure message="org.opentest4j.AssertionFailedError: wrong ==&gt; &#10;expected" type="x">at y\n</failure>\n  </testcase>` : "/>"}`),
-  "  <system-out><![CDATA[]]></system-out>", "</testsuite>", ""].join("\n");
-const backend = async (gate: Tree, trees: { alone?: Tree; main?: Tree }, more: Diagnostic[] = []) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "test-gate-"));
-  try {
-    for (const [name, tree] of Object.entries({ branch: trees.alone ?? gate, main: trees.main ?? {} })) {
-      for (const d of ["test", "canned"]) fs.mkdirSync(path.join(root, name, d), { recursive: true });
-      fs.writeFileSync(path.join(root, name, "gradlew"), "#!/bin/sh\necho \"$*\" >> asked\nmkdir -p build/test-results/test\nfor a in \"$@\"; do [ -f \"canned/TEST-$a.xml\" ] && cp \"canned/TEST-$a.xml\" build/test-results/test/; done\nexit 1\n", { mode: 0o755 });
-      for (const [suite, cases] of Object.entries(tree)) {
-        fs.writeFileSync(path.join(root, name, "test", `${suite.split("$")[0]}.java`), "");
-        if (cases !== "dies") fs.writeFileSync(path.join(root, name, "canned", `TEST-${suite}.xml`), junitXml(suite, cases));
-      }
-    }
-    let cwd = path.join(root, "branch");
-    const exec = async (command: string) => {
-      const r = spawnSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" });
-      return { stdout: r.stdout, exitCode: r.status ?? 1 };
-    };
-    const onMain = async <T>(body: () => Promise<T>): Promise<T> => {
-      cwd = path.join(root, "main");
-      try { return await body(); } finally { cwd = path.join(root, "branch"); }
-    };
-    const records = Object.entries(gate).flatMap(([suite, cases]) => (cases === "dies" ? [] : parseTestSuiteXml(junitXml(suite, cases), suite)));
-    const r = await testGate([...more, ...records], exec, onMain);
-    const asked = (name: string) => (fs.existsSync(path.join(root, name, "asked")) ? fs.readFileSync(path.join(root, name, "asked"), "utf8").trim() : "nothing");
-    return { fresh: r.fresh.map((d) => d.message.split(": ")[0]), environment: r.environment, flakes: r.flakes.map((f) => f.split(": ")[0]), main: asked("main") };
-  } catch (error) {
-    return { threw: (error as Error).message };
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-};
-const oldFailure: Cases[number] = ["cannotRunHere()", "failed"];
-check("a new failure is reported beside one its class also has on main",
-  await backend({ ChatTest: [oldFailure, ["replies()", "failed"], ["stops()"]] }, { main: { ChatTest: [oldFailure, ["replies()"], ["stops()"]] } }),
-  { fresh: ["ChatTest.replies()"], environment: ["ChatTest (1 test)"], flakes: [], main: "test --rerun --tests ChatTest" });
-check("failures main has too are not counted, and each class says how many",
-  await backend({ ChatTest: [oldFailure, ["alsoNot()", "failed"]], QueueTest: [oldFailure] }, { main: { ChatTest: [oldFailure, ["alsoNot()", "failed"]], QueueTest: [oldFailure] } }),
-  { fresh: [], environment: ["ChatTest (2 tests)", "QueueTest (1 test)"], flakes: [], main: "test --rerun --tests ChatTest --tests QueueTest" });
-check("a class the branch added has nothing on main to excuse it, beside one that has",
-  await backend({ NewTest: [["works()", "failed"]], ChatTest: [oldFailure] }, { main: { ChatTest: [oldFailure] } }),
-  { fresh: ["NewTest.works()"], environment: ["ChatTest (1 test)"], flakes: [], main: "test --rerun --tests ChatTest" });
-check("a branch whose only failing class is new runs nothing on main",
-  await backend({ NewTest: [["works()", "failed"]] }, {}), { fresh: ["NewTest.works()"], environment: [], flakes: [], main: "nothing" });
-check("a test that passes alone was a flake, while another of its class still fails",
-  await backend({ ChatTest: [["races()", "failed"], ["replies()", "failed"]] }, { alone: { ChatTest: [["races()"], ["replies()", "failed"]] }, main: { ChatTest: [["races()"], ["replies()"]] } }),
-  { fresh: ["ChatTest.replies()"], environment: [], flakes: ["ChatTest.races()"], main: "test --rerun --tests ChatTest" });
-check("when every test passes alone, main is not asked",
-  await backend({ ChatTest: [["races()", "failed"]] }, { alone: { ChatTest: [["races()"]] }, main: { ChatTest: [["races()"]] } }),
-  { fresh: [], environment: [], flakes: ["ChatTest.races()"], main: "nothing" });
-check("a class that leaves no report alone is cleared by nothing, and one that runs on main reports it",
-  await backend({ ChatTest: [["replies()", "failed"]] }, { alone: { ChatTest: "dies" }, main: { ChatTest: [["replies()"]] } }),
-  { fresh: ["ChatTest.replies()"], environment: [], flakes: [], main: "test --rerun --tests ChatTest" });
-check("a class that dies on the branch and on main is one the sandbox cannot run",
-  await backend({ ChatTest: [["replies()", "failed"]] }, { alone: { ChatTest: "dies" }, main: { ChatTest: "dies" } }),
-  { fresh: [], environment: ["ChatTest (1 test)"], flakes: [], main: "test --rerun --tests ChatTest" });
-check("a class that dies on main alone excuses nothing",
-  await backend({ ChatTest: [["replies()", "failed"]] }, { main: { ChatTest: "dies" } }),
-  { fresh: ["ChatTest.replies()"], environment: [], flakes: [], main: "test --rerun --tests ChatTest" });
-check("a second parameterized test failing under a name main fails once is new",
-  await backend({ LinkTest: [["[1] link = true", "failed"], ["[1] link = true", "failed"]] }, { main: { LinkTest: [["[1] link = true", "failed"], ["[1] link = true"]] } }),
-  { fresh: ["LinkTest.[1] link = true", "LinkTest.[1] link = true"], environment: [], flakes: [], main: "test --rerun --tests LinkTest" });
-check("a name XML escapes, and one that starts another's, match their own test",
-  await backend({ NameTest: [["[1] &quot;a&quot; &lt;b&gt;", "failed"], ["[1] a", "failed"], ["[1] a: b", "failed"]] }, { main: { NameTest: [["[1] &quot;a&quot; &lt;b&gt;", "failed"], ["[1] a", "failed"], ["[1] a: b"]] } }),
-  { fresh: ["NameTest.[1] a"], environment: ["NameTest (2 tests)"], flakes: [], main: "test --rerun --tests NameTest" });
-check("a nested class is asked for by its whole name and looked up in its outer class's file",
-  await backend({ OuterTest$Inner: [oldFailure] }, { main: { OuterTest$Inner: [oldFailure] } }),
-  { fresh: [], environment: ["OuterTest$Inner (1 test)"], flakes: [], main: "test --rerun --tests OuterTest$Inner" });
-const archRecord: Diagnostic = { kind: "arch", file: "app/A.java", line: 3, message: "Rule 'x' violated: here" };
-check("a rule violation is always new, and main still excuses the tests beside it",
-  await backend({ ChatTest: [oldFailure] }, { main: { ChatTest: [oldFailure] } }, [archRecord]),
-  { fresh: ["Rule 'x' violated"], environment: ["ChatTest (1 test)"], flakes: [], main: "test --rerun --tests ChatTest" });
-check("a run JUnit itself broke off passes nothing, since the classes after it never ran",
-  await backend({ "JUnit Jupiter": [["executionError", "failed"]], ChatTest: [oldFailure] }, { main: { ChatTest: [oldFailure] } }),
-  { threw: "the test run broke off, so the classes after it are untested: JUnit Jupiter.executionError: wrong ==> " });
-
-check("sensitive paths are flagged, ordinary ones are not",
-  sensitivePaths([".githooks/pre-push", "app/utils/Filenames.java", "frontend/package.json", "gradle/wrapper/gradle-wrapper.properties", "AGENTS.md", "test/FooTest.java", ".sandcastle/main.ts", "docs/AGENTS.md", "docs/agents/capabilities.md", ".codex/hooks.json", "bin/policy-guard.mjs", "bin/select-tests.test.mjs"]),
-  [".githooks/pre-push", "frontend/package.json", "gradle/wrapper/gradle-wrapper.properties", "AGENTS.md", ".sandcastle/main.ts", "docs/agents/capabilities.md", ".codex/hooks.json", "bin/policy-guard.mjs"]);
-// The factory runs this script on the Mac right after a merge, so a story that changed any file it loads waits for a human.
-const loadedBy = (file: string, seen = new Set<string>()): string[] => {
-  if (seen.has(file)) return [];
-  seen.add(file);
-  const imports = [...fs.readFileSync(path.join(REPO_ROOT, file), "utf8").matchAll(/(?:from|import)\s*\(?\s*"(\.[^"]+)"/g)];
-  return [file, ...imports.flatMap(([, to]) => loadedBy(path.join(path.dirname(file), to), seen))];
-};
-const landingScript = loadedBy("bin/main-build.mjs");
-check("the landing script loads files of its own, and every one of them is sensitive",
-  [landingScript.length > 1, landingScript.filter((f) => sensitivePaths([f]).length === 0)], [true, []]);
-check("trust-boundary files and the ordinary files holding permission rules are flagged; other files, a guard's own test and its callers are not",
-  trustBoundaryPaths(["app/controllers/RequestPrincipal.java", "app/controllers/AgentAccessGate.java", "app/agents/DangerousActionGate.java",
-    "app/channels/SlackAccessPolicy.java", "app/channels/TelegramApprovalCallback.java", "app/channels/TelegramInboundTurn.java",
-    "app/controllers/WebhookWhatsAppController.java", "app/utils/CredentialCipher.java", "app/tools/HarnessSandbox.java",
-    "app/utils/SsrfGuard.java", "bin/sign-release.sh", "install.ps1", "test/JClawApiToolTest.java", "archunit_store/shell-process-spawners",
-    "app/utils/Filenames.java", "app/services/ConfigService.java", "test/SsrfGuardTest.java", "app/channels/TelegramInboundParser.java",
-    "app/controllers/ApiSkillsController.java", "archunit_store/wall-clock-interval-baselines", "docs/agents/trust.md",
-    "app/agents/ToolRegistry.java", "app/controllers/ApiAgentsController.java", "app/services/ConversationService.java"]),
-  ["app/controllers/RequestPrincipal.java", "app/controllers/AgentAccessGate.java", "app/agents/DangerousActionGate.java",
-    "app/channels/SlackAccessPolicy.java", "app/channels/TelegramApprovalCallback.java", "app/channels/TelegramInboundTurn.java",
-    "app/controllers/WebhookWhatsAppController.java", "app/utils/CredentialCipher.java", "app/tools/HarnessSandbox.java",
-    "app/utils/SsrfGuard.java", "bin/sign-release.sh", "install.ps1", "test/JClawApiToolTest.java", "archunit_store/shell-process-spawners",
-    "app/agents/ToolRegistry.java", "app/controllers/ApiAgentsController.java", "app/services/ConversationService.java"]);
-const tracked = execFileSync("/usr/bin/git", ["-C", REPO_ROOT, "ls-files"], { encoding: "utf8" }).split("\n");
-const matchingNothing = (patterns: RegExp[]) => patterns.filter((r) => !tracked.some((f) => r.test(f))).map(String);
-check("a pattern no tracked path matches is reported, so the check below can fail", matchingNothing([/^app\/NoSuchGuard\.java$/]), ["/^app\\/NoSuchGuard\\.java$/"]);
-check("every trust-boundary entry still matches a tracked path, so renaming a guarded class cannot drop it silently", matchingNothing(TRUST_BOUNDARY), []);
 
 const plan = parsePlan('{"A": {"files": ["./app/X.java", "test/XTest.java"], "bmad": true, "why": " open choice "}, "B": {"files": [], "bmad": false, "why": "precise"}}');
 check("a plan parses, with ./ stripped and the reason trimmed",
@@ -430,12 +146,12 @@ check("only an In Progress story is requeued: To Do is already in intake, Review
   [gaveUp("To Do", ["afk"]), gaveUp("Review", ["afk"]), gaveUp("Done", ["afk"])], [false, false, false]);
 
 check("the factory owns JF keys and refuses JCLAW ones and another tracker's",
-  ["JF-1", "JF-191", "JCLAW-1594", "GH-15", "JF-", "xJF-1", "JF-1a"].map(ownsKey), [true, true, false, false, false, false, false]);
+  ["JF-1", "JF-191", "JCLAW-1594", "GH-15", "JF-", "xJF-1", "JF-1a"].map(ownedBy("JF")), [true, true, false, false, false, false, false]);
 
 const SPRINT = "project = JF AND sprint in openSprints() AND issuetype not in (Epic, Sub-task)";
 const HOLD = '(labels is EMPTY OR labels not in (afk-blocked, wont-do, no-afk)) AND status = "To Do" AND (assignee is EMPTY OR assignee = currentUser()) ORDER BY rank';
-check("with no afk epic, a story is taken by its own label alone", intakeJql([]), `${SPRINT} AND labels = afk AND ${HOLD}`);
-check("an afk epic's stories are taken with the labelled ones", intakeJql(["JCLAW-538", "JCLAW-902"]),
+check("with no afk epic, a story is taken by its own label alone", intakeJql([], "JF"), `${SPRINT} AND labels = afk AND ${HOLD}`);
+check("an afk epic's stories are taken with the labelled ones", intakeJql(["JCLAW-538", "JCLAW-902"], "JF"),
   `${SPRINT} AND (labels = afk OR "Epic Link" in (JCLAW-538, JCLAW-902)) AND ${HOLD}`);
 
 // Why a blocker is no candidate, with a fake epic read that counts its calls.
@@ -479,11 +195,11 @@ check("a blocker in Review whose work landed on main clears, one that has not ho
     "blocked by JF-502 (Review), JF-504 (In Progress)", ["JF-501", "JF-502"]]);
 
 const MERGE = "project = JF AND labels in (afk) AND status = Review";
-check("with no afk-merge epic, a story merges by its own label, and one already merged never again", mergeJql([]),
+check("with no afk-merge epic, a story merges by its own label, and one already merged never again", mergeJql([], "JF"),
   `${MERGE} AND labels = afk-merge AND labels not in (no-afk-merge, afk-merged) ORDER BY rank`);
-check("an afk-merge epic's stories merge with the labelled ones", mergeJql(["JCLAW-538"]),
+check("an afk-merge epic's stories merge with the labelled ones", mergeJql(["JCLAW-538"], "JF"),
   `${MERGE} AND (labels = afk-merge OR "Epic Link" in (JCLAW-538)) AND labels not in (no-afk-merge, afk-merged) ORDER BY rank`);
-check("a story in review is one whose branch waits for the operator, not one merged and waiting for a release", inReviewJql,
+check("a story in review is one whose branch waits for the operator, not one merged and waiting for a release", inReviewJqlOf("JF"),
   "project = JF AND labels in (afk, afk-review) AND status = Review AND labels not in (afk-merged)");
 const merged = (who: string, at: string) => ({ __typename: "LabeledEvent", createdAt: at, actor: { login: who }, label: { name: "afk-merge" } });
 check("afk-merge counts when the owner applied it last", ownerApplied(issue({ timelineItems: { nodes: [merged("stranger", BEFORE), merged(OWNER, LATER)] } }), OWNER, "afk-merge"), true);
@@ -497,18 +213,12 @@ check("one closed without landing drops them and is not marked merged", settleLa
   { remove: ["afk-running", "afk-review"], add: [] });
 
 const brief = (met: boolean[]) => ({ brief: { acceptanceCriteria: met.map((m, i) => ({ criterion: `AC ${i + 1}`, met: m })) } });
-check("a clean report with ordinary files may merge", mergeVerdict(brief([true, true]), [], []), undefined);
-check("no report: another harness built it", mergeVerdict(undefined, [], []), "this harness has no report for it, so another developer's factory built it");
-check("an unvalidated brief is refused", mergeVerdict({}, [], []), "the agent's brief did not validate, so its acceptance criteria are unconfirmed");
-check("an unmet criterion is refused", mergeVerdict(brief([true, false]), [], []), "acceptance criteria not met: AC 2");
-check("files that run on the Mac need a human", mergeVerdict(brief([true]), [".githooks/pre-push"], []),
+check("a clean report with ordinary files may merge", mergeVerdict(brief([true, true]), []), undefined);
+check("no report: another harness built it", mergeVerdict(undefined, []), "this harness has no report for it, so another developer's factory built it");
+check("an unvalidated brief is refused", mergeVerdict({}, []), "the agent's brief did not validate, so its acceptance criteria are unconfirmed");
+check("an unmet criterion is refused", mergeVerdict(brief([true, false]), []), "acceptance criteria not met: AC 2");
+check("files that run on the Mac need a human", mergeVerdict(brief([true]), [".githooks/pre-push"]),
   "it changes files that run on your Mac once merged, which a human must read first: .githooks/pre-push");
-check("trust-boundary code needs a human, whatever the label says",
-  mergeVerdict(brief([true]), [], ["app/agents/DangerousActionGate.java", "app/utils/SsrfGuard.java"]),
-  "it changes trust-boundary code, which a human must review first: app/agents/DangerousActionGate.java, app/utils/SsrfGuard.java");
-check("a branch with both kinds is refused for the files that run on the Mac first",
-  mergeVerdict(brief([true]), ["jclaw.sh"], ["install.sh"]),
-  "it changes files that run on your Mac once merged, which a human must read first: jclaw.sh");
 
 // The brief's pre-existing defects: the schema accepts the older shape, each location is filed once, and the comment
 // section renders exactly.
@@ -568,7 +278,7 @@ const findA = { location: "app/A.java:1", defect: "a" }, findB = { location: "ap
     [[{ ...findA, error: "Jira GET /rest/api/2/search: 401" }], []]);
 }
 const withOld: Report = { brief: { ...briefJson, preExisting: oneOld } as Report["brief"] };
-check("pre-existing defects do not refuse auto-merge", mergeVerdict(withOld, [], []), undefined);
+check("pre-existing defects do not refuse auto-merge", mergeVerdict(withOld, []), undefined);
 
 // The board: one transition per state, what moves `since`, retention at its boundary, and the document's shape.
 const T0 = new Date("2026-10-01T10:00:00.000Z"), T1 = new Date("2026-10-01T11:00:00.000Z"), T2 = new Date("2026-10-01T12:00:00.000Z");
@@ -627,7 +337,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), "jclaw-board-check-"));
 const boardLogs = path.join(home, "logs"), boardFile = path.join(home, "board.json");
 fs.mkdirSync(boardLogs);
 for (const f of ["JCLAW-1-build.log", "JCLAW-1-report.json", "JCLAW-10-build.log", "factory.log", "plan.log"]) fs.writeFileSync(path.join(boardLogs, f), "");
-const settings = { FACTORY_MAX_PARALLEL: 2, FACTORY_CPUS: 6, FACTORY_POLL_SECONDS: 120, FACTORY_MODEL: "claude-opus-5-5" };
+const settings = { FACTORY_MAX_PARALLEL: 2, FACTORY_POLL_SECONDS: 120, FACTORY_MODEL: "claude-opus-5-5" };
 const newBoard = () => new Board({ file: boardFile, logs: boardLogs, pid: 4242, startedAt: T0, settings, enabled: true });
 const board = newBoard();
 board.main = "f".repeat(40);
@@ -886,7 +596,7 @@ process.exit(3);
 `);
 process.env.GIT_CONFIG_COUNT ??= "0";
 check("the landing command runs in the checkout with its git hooks on, though the harness turns them off, and its exit code comes back",
-  await askForBuild(buildHome), { code: 3, said: "landed true 0" });
+  await askForBuild(buildHome, "node bin/main-build.mjs landed"), { code: 3, said: "landed true 0" });
 fs.rmSync(buildHome, { recursive: true, force: true });
 
 // landBranch between a throwaway checkout and its clone, signing with the operator's own git configuration.
@@ -987,18 +697,9 @@ const resetDuringGate: Regate = async () => {
 check("main reset back during the re-gate waits, and keeps the reset", [await attempt("T-6", head6, resetDuringGate), g(checkout, "rev-parse", "main") === resetTo],
   ["waiting: your checkout's main moved while the branch was landing", true]);
 
-// The clone took a commit the checkout then amended, so the two mains have diverged.
+// Branches an earlier run left as main then moved on: one empty, one a worktree holds, one with a commit of its own.
 const mirror = path.join(sandbox, "mirror");
 g(sandbox, "clone", "--quiet", checkout, mirror);
-commit(checkout, "amended.txt", "draft\n");
-followMain(mirror);
-write(checkout, "amended.txt", "final\n");
-g(checkout, "commit", "--quiet", "--amend", "--all", "--no-edit");
-followMain(mirror);
-check("the clone's main follows an amend in the checkout",
-  [g(mirror, "rev-parse", "main") === g(checkout, "rev-parse", "main"), fs.readFileSync(path.join(mirror, "amended.txt"), "utf8")], [true, "final\n"]);
-
-// Branches an earlier run left as main then moved on: one empty, one a worktree holds, one with a commit of its own.
 const stale = g(mirror, "rev-parse", "main");
 g(mirror, "branch", "agent/T-7", stale);
 g(mirror, "branch", "agent/T-8", stale);
@@ -1006,7 +707,7 @@ g(mirror, "worktree", "add", "--quiet", path.join(sandbox, "held"), "agent/T-8")
 g(mirror, "branch", "agent/T-9", g(mirror, "commit-tree", "-p", stale, "-m", "work", `${stale}^{tree}`));
 const worked = g(mirror, "rev-parse", "agent/T-9");
 commit(checkout, "later.txt", "later\n");
-followMain(mirror);
+g(mirror, "pull", "--quiet", "--ff-only");
 check("a retried story's empty branch restarts from main; a held one and one with commits stay",
   [restartEmptyBranch(mirror, "agent/T-7"), g(mirror, "rev-parse", "agent/T-7") === g(mirror, "rev-parse", "main"),
     restartEmptyBranch(mirror, "agent/T-8"), g(mirror, "rev-parse", "agent/T-8") === stale,
@@ -1056,29 +757,29 @@ named(checkout, "fix: a change made by hand (T-270)");
 named(checkout, "chore: unrelated", "The body names T-26, which is not this commit's ticket.");
 check("with no branch, a subject on main naming the key lands it, but not a longer key or a body that names it",
   [landedOn(checkout, "T-270"), landedOn(checkout, "T-27"), landedOn(checkout, "T-26")], [true, false, false]);
-// The commands a review comment gives, run as written up to the last, `./jclaw.sh land`, whose own terms are then checked:
-// the branch in a clean worktree of its own, ahead of main, with every commit signed by the operator.
+// The commands the installer's list gives JClaw, run as a review comment has them up to the last, `./jclaw.sh land`, whose
+// own terms are then checked: the branch in a clean worktree of its own, ahead of main, every commit signed by the operator.
+const { landing } = JSON.parse(fs.readFileSync(path.join(HERE, "first-repositories.json"), "utf8")).repositories[0] as { landing: string[] };
 const byHand = (key: string, message?: string) => {
   keyedStory(key, `${key}.txt`);
   named(checkout, `chore: main moved while ${key} waited`);
-  const commands = landingCommands(key, message);
-  for (const command of commands.slice(0, -1)) execFileSync("/bin/bash", ["-c", command], { cwd: checkout, stdio: "ignore" });
   const branch = `agent/${key}`, worktree = path.join(checkout, ".claude/worktrees", branch);
+  const commands = landing.filter((c) => message !== undefined || !c.includes("{message}")).map((c) => c.replaceAll("{branch}", branch).replaceAll("{message}", message ?? ""));
+  for (const command of commands.slice(0, -1)) execFileSync("/bin/bash", ["-c", command], { cwd: checkout, stdio: "ignore" });
   const signed = new Set(g(checkout, "log", "--format=%G? %ce", `main..${branch}`).split("\n"));
   const before = [g(worktree, "branch", "--show-current"), g(worktree, "status", "--porcelain"), [...signed], landedOn(checkout, key)];
   g(checkout, "merge", "--quiet", "--ff-only", branch);
   return [commands.at(-1), ...before, landedOn(checkout, key)];
 };
 const landable = (key: string) => [`./jclaw.sh land agent/${key}`, `agent/${key}`, "", [`G ${operatorEmail}`], false, true];
-check("a review comment's commands leave the branch as `land` wants it, though main moved, and land it", byHand("T-31"), landable("T-31"));
+check("JClaw's landing commands leave the branch as `land` wants it, though main moved, and land it", byHand("T-31"), landable("T-31"));
 check("…and for a GitHub issue put the line that closes it on main as well",
   [byHand("GH-32", "Closes #32"), g(checkout, "log", "-1", "--format=%s|%b"), landedAs(checkout, "GH-32") === g(checkout, "rev-parse", "main")],
   [landable("GH-32"), "Merge branch 'agent/GH-32'|Closes #32", true]);
 fs.rmSync(sandbox, { recursive: true, force: true });
 
-// The Jira tracker itself, in a child whose FACTORY_HOME holds a jira.env for a local stub, so no check reaches Jira. Its
-// checkout is this repository, where the subjects on main name JF-504 and no agent/JF-504 branch exists.
-const jiraHome = fs.mkdtempSync(path.join(os.tmpdir(), "jclaw-jira-check-"));
+// The Jira tracker itself, against a local stub, so no check reaches Jira. Its checkout is this repository, where the
+// subjects on main name JF-504 and no agent/JF-504 branch exists.
 const asked: string[] = [];
 const stub = http.createServer((req, res) => {
   let body = "";
@@ -1092,30 +793,23 @@ const stub = http.createServer((req, res) => {
   });
 });
 await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
-fs.writeFileSync(path.join(jiraHome, "jira.env"), `JIRA_URL=http://127.0.0.1:${(stub.address() as { port: number }).port}\nJIRA_PERSONAL_TOKEN=stand-in\n`);
-const tracker = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
-  const { jira } = await import(${JSON.stringify(path.join(HERE, "jira.ts"))});
-  await jira.started("JF-5");
-  await jira.reviewing("JF-2");
-  await jira.merged("JF-1");
-  await jira.settled("JF-3", true);
-  await jira.settled("JF-4", false);
-  process.stdout.write(JSON.stringify({ afterMerge: jira.afterMerge, landed: await jira.done("JF-504"), open: await jira.done("JF-999999") }));
-`], { cwd: HERE, env: { ...process.env, FACTORY_HOME: jiraHome } });
-let trackerOut = "";
-tracker.stdout.on("data", (d) => (trackerOut += d));
-tracker.stderr.on("data", (d) => (trackerOut += d));
-await new Promise((resolve) => tracker.on("exit", resolve));
+const jira = jiraTracker({
+  project: "JF",
+  connect: () => ({ url: `http://127.0.0.1:${(stub.address() as { port: number }).port}`, token: "stand-in" }),
+  landed: (key) => landedOn(REPO_ROOT, key),
+  save: () => {},
+  afterMerge: "",
+  workflow: { review: true, sprints: true },
+});
+await jira.started("JF-5");
+await jira.reviewing("JF-2");
+await jira.merged("JF-1");
+await jira.settled("JF-3", true);
+await jira.settled("JF-4", false);
+const done = [await jira.done("JF-504"), await jira.done("JF-999999")];
 await new Promise((resolve) => stub.close(resolve));
-const said = (() => {
-  try {
-    return JSON.parse(trackerOut);
-  } catch {
-    return trackerOut;
-  }
-})();
-check("one landed on main is done without asking Jira, and one that has not landed is asked about", said,
-  { afterMerge: "The story stays in Review: /deploy ships it and moves it to Done when a release carries it.", landed: true, open: false });
+check("one landed on main is done without asking Jira, and one that has not landed is asked about", done,
+  [true, false]);
 const label = (key: string, op: "add" | "remove", name: string) => `PUT /rest/api/2/issue/${key} {"update":{"labels":[{"${op}":"${name}"}]}}`;
 const moveTo = (key: string, id: string) =>
   [`GET /rest/api/2/issue/${key}/transitions`, `POST /rest/api/2/issue/${key}/transitions {"transition":{"id":"${id}"}}`];
@@ -1128,4 +822,3 @@ check("a claimed story sheds afk-review, an offered one gains it, a merged one s
   label("JF-4", "remove", "afk-running"), label("JF-4", "remove", "afk-review"),
   "GET /rest/api/2/issue/JF-999999?fields=status",
 ]);
-fs.rmSync(jiraHome, { recursive: true, force: true });

@@ -103,5 +103,5 @@ test("a list that cannot be read stops the load, rather than serving nothing in 
   fs.writeFileSync(REPOSITORIES_FILE, JSON.stringify([{ name: "one", checkout: one }]));
   assert.throws(() => loadRepositories(), { message: `${REPOSITORIES_FILE}: Invalid input: expected object, received array` });
   fs.rmSync(REPOSITORIES_FILE);
-  assert.throws(() => loadRepositories(), { message: `${REPOSITORIES_FILE} is missing: it lists the repositories the factory serves` });
+  assert.throws(() => loadRepositories(), { message: `${REPOSITORIES_FILE} is missing: it lists the repositories the factory serves, and install-agent.sh writes one` });
 });

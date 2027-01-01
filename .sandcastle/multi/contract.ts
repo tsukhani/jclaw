@@ -1,4 +1,4 @@
-// The types the parts of the several-repository factory meet at (JF-1753), with no behavior. Each part implements its
+// The types the factory's parts meet at (JF-1753), with no behavior. Each part implements its
 // own, named above it here, and main.ts joins them.
 import type { BindMountSandboxProvider } from "@ai-hero/sandcastle";
 import type { Document } from "../board.ts";
@@ -106,7 +106,7 @@ export type ReviewPoint = {
 // a `fixed` one is so by the second reviewer's word, in the commit it names.
 export type ReviewResult = { standing: ReviewPoint[]; reopened: ReviewPoint[]; fixed: (ReviewPoint & { commit: string })[] };
 
-// intake.ts: today's Tracker for one of a repository's ticket sources. Every key it takes or gives is a StoryKey, a blocker's
+// intake.ts: the Tracker for one of a repository's ticket sources. Every key it takes or gives is a StoryKey, a blocker's
 // included when a served repository's source owns it. An epic, and a story `findings` filed, keep the ticket's own key.
 // `others` says that people besides the operator may read its tickets.
 export type TicketSource = Tracker & { readonly repository: string; readonly others: boolean };

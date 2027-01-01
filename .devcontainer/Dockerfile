@@ -1,5 +1,6 @@
-# JClaw development container, and the image Sandcastle runs AFK coding
-# agents in — one image for both, so the agents' toolchain is the developers'.
+# JClaw development container, and the image the AFK factory runs coding
+# agents in, under a small layer of its own — one image for both, so the agents'
+# toolchain is the developers'.
 #
 # Installs the toolchain ./jclaw.sh setup's check_prereqs expects: Java 25
 # (Azul Zulu), Node 26 (NodeSource), pnpm, the Play 1.13.x fork from
@@ -126,7 +127,7 @@ ARG AGENT_UID=1000
 ARG AGENT_GID=1000
 RUN groupmod -o -g "$AGENT_GID" -n agent ubuntu && \
     usermod -o -u "$AGENT_UID" -g "$AGENT_GID" -d /home/agent -m -l agent ubuntu
-# Sandcastle cannot start a container with no-new-privileges, so leave nothing setuid or setgid to escalate through;
+# The dev container runs without no-new-privileges, so leave nothing setuid or setgid to escalate through;
 # sudo is not installed, so no workflow here relies on them.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 USER agent

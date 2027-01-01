@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { ENV_FILE, GITHUB_ENV_FILE } from "../paths.ts";
+import { ENV_FILE } from "../paths.ts";
 import { LOCK, boardOf, brief, but, entryOf, factory, fileOf, github, image, jira, killed, lastComment, later, lines, list, named, once, phases, points, pollUntil, repository, seen, stateOf, until, well, type Agent } from "./check-factory.ts";
 import { commit, gitIn } from "./check-repo.ts";
 import { ME } from "./check-tickets.ts";
@@ -158,23 +158,6 @@ test("without BMAD in the checkout, a story labelled bmad is refused with what t
   assert.ok(lastComment(judged).includes("\nBuilt plain because: the planner would have used BMAD, which this repository does not have. The shape is left open.\n"), lastComment(judged));
 });
 
-test("while today's factory runs, it keeps its own ticket source", async () => {
-  list(repository("jclaw", { tickets: { source: "jira", project: "JF" } }));
-  const ticket = jira.add("JF-1");
-  const today = path.join(HOME, "state/factory.pid");
-  fs.mkdirSync(path.dirname(today), { recursive: true });
-  fs.writeFileSync(today, String(process.pid));
-  await once(factory());
-  assert.deepEqual([ticket.status, ticket.comments], ["To Do", []]);
-  const refused = JSON.parse(fs.readFileSync(path.join(HOME, "served.json"), "utf8")).repositories;
-  // It was killed, and another program has its number.
-  fs.utimesSync(today, new Date("2000-01-01"), new Date("2000-01-01"));
-  await once(factory());
-  fs.rmSync(today);
-  assert.deepEqual([ticket.status, stateOf("jclaw-JF-1")], ["Review", "review"]);
-  assert.deepEqual(refused, [{ name: "jclaw", refused: "today's factory works its ticket source, and a story has one factory" }]);
-});
-
 // In place of Docker, which none of these must reach: this factory's names are made up, but the daemon is this machine's.
 const NO_DOCKER = path.join(HOME, "no-docker");
 fs.mkdirSync(NO_DOCKER);
@@ -198,16 +181,27 @@ test("started for a story that cannot be, for no list or beside another factory,
   // The lock it left is of a process that is gone, and one that is there is not to be joined.
   assert.equal(fs.existsSync(LOCK), false);
   fs.writeFileSync(LOCK, String(process.pid));
-  assert.deepEqual(await start("vv-VV-1"), { code: 1, said: `[factory] another factory for several repositories (pid ${process.pid}) is running; stop it first\n` });
+  assert.deepEqual(await start("vv-VV-1"), { code: 1, said: `[factory] another factory (pid ${process.pid}) is running; stop it first\n` });
   // Another program has the number of one that was killed.
   fs.utimesSync(LOCK, new Date("2000-01-01"), new Date("2000-01-01"));
   assert.match((await start("ww-WW-1")).said, /\n\[factory\] FACTORY_TICKET: ww-WW-1 is of ww, which is not served\n$/);
   fs.rmSync(REPOSITORIES_FILE);
-  assert.deepEqual(await start("vv-VV-1"), { code: 1, said: `[factory] ${REPOSITORIES_FILE} is missing: it lists the repositories the factory serves\n` });
+  assert.deepEqual(await start("vv-VV-1"), { code: 1, said: `[factory] ${REPOSITORIES_FILE} is missing: it lists the repositories the factory serves, and install-agent.sh writes one\n` });
   fs.renameSync(ENV_FILE, `${ENV_FILE}.away`);
   assert.match((await start("vv-VV-1")).said, /^\[factory\] .*\.env is missing: it holds the model credential/);
   fs.renameSync(`${ENV_FILE}.away`, ENV_FILE);
   assert.equal(fs.existsSync(path.join(NO_DOCKER, "asked")), false);
+});
+
+test("settings.env may still hold the processors a container gets, which each repository's settings file now sets, and no other key", async () => {
+  list(repository("se"));
+  const file = path.join(HOME, "settings.env");
+  const start = (text: string) => {
+    fs.writeFileSync(file, text);
+    return started({ FACTORY_TICKET: "xx-XX-1" }).finally(() => fs.rmSync(file));
+  };
+  assert.match((await start("FACTORY_CPUS=4\nFACTORY_MAX_PARALLEL=3\n")).said, /^\[factory\] FACTORY_TICKET: xx-XX-1 is of xx, which .*repositories\.json does not list\n$/);
+  assert.match((await start("FACTORY_CPU=4\n")).said, /settings\.env: FACTORY_CPU is not a setting it can hold \(FACTORY_MAX_PARALLEL, FACTORY_POLL_SECONDS, FACTORY_MODEL\)/);
 });
 
 test("started for named stories, it runs those alone, labels or sprint aside, and then ends", async () => {
@@ -245,34 +239,20 @@ test("under launchd it ends once nothing runs and its code or its settings chang
       if (supervised) await until(() => asked.length >= looks + 2);
       return well(turn);
     };
-    return factory(but({ implement }), { version: () => (asked.push(version), version) }, { supervised, pollSeconds: supervised ? 0.05 : 3600 }).run();
+    // Its code cannot be read once, as while a merge rewrites it, and that ends nothing.
+    const look = () => {
+      if (asked.push(version) === 2) throw new Error("not a git repository");
+      return version;
+    };
+    return factory(but({ implement }), { version: look }, { supervised, pollSeconds: supervised ? 0.05 : 3600 }).run();
   };
   assert.equal(await run(true), 0);
   assert.deepEqual([ticket.status, stateOf("vf-VF-1"), lines.at(-1)], ["Review", "review", "[factory] its code or its settings changed; it ends, and launchd starts it again with the change"]);
+  assert.ok(lines.some((l) => l.startsWith("[factory] could not read whether its code changed: ")));
   version = "1";
   jira.add("VF-2");
   void run(false);
   await until(() => lines.at(-1) === "[factory] its code or its settings changed; restart it to load the change");
-});
-
-test("under launchd it ends once its list is taken away and nothing runs, and starts no story meanwhile", async () => {
-  list(repository("vg"));
-  const [first, second] = [jira.add("VG-1"), jira.add("VG-2")];
-  let looks = 0;
-  const implement: Agent = async (turn) => {
-    fs.rmSync(REPOSITORIES_FILE);
-    await until(() => lines.includes(`[factory] ${REPOSITORIES_FILE} is gone; it ends once nothing of it runs`));
-    return well(turn);
-  };
-  fs.rmSync(LOCK, { force: true });
-  // Its code cannot be read once, as while a merge rewrites it, and that ends nothing.
-  const version = () => {
-    if (++looks === 2) throw new Error("not a git repository");
-    return "1";
-  };
-  assert.equal(await factory(but({ implement }), { version }, { supervised: true, limit: 1, pollSeconds: 0.05 }).run(), 0);
-  assert.deepEqual([first.status, second.status], ["Review", "To Do"]);
-  assert.ok(lines.some((l) => l.startsWith("[factory] could not read whether its code changed: ")));
 });
 
 test("named stories that wait for a slot or a file start once it is free, and one that cannot be read stops no other", async () => {
@@ -464,23 +444,13 @@ test("a story the planner would not build is labelled and told why, unless you n
   assert.deepEqual([phases("cf-CF-2").slice(3), phases("cf-CF-3")], [["rework", "review", "brief"], ["review", "brief"]]);
 });
 
-test("an issue that someone else edited after you labelled it is refused, and today's GitHub issues stay with today's factory", async () => {
+test("an issue that someone else edited after you labelled it is refused", async () => {
   github.repositories.set("example/cg", []);
   const issue = github.add("example/cg", 4, { editedBy: "stranger" });
   list(repository("cg", { tickets: { source: "github", repository: "example/cg" } }));
   await once(factory());
   assert.deepEqual([issue.labels.map((l) => l.name), phases("cg-GH-4")], [["afk", "afk-blocked"], []]);
   assert.match(issue.comments.at(-1)!, /^### AFK factory will not start this\nstranger edited the issue after you labelled it afk, so the agent would read text you have not approved\. /);
-
-  const env = fs.readFileSync(GITHUB_ENV_FILE, "utf8");
-  const today = path.join(HOME, "state/factory.pid");
-  fs.mkdirSync(path.dirname(today), { recursive: true });
-  fs.writeFileSync(today, String(process.pid));
-  fs.writeFileSync(GITHUB_ENV_FILE, `${env}GITHUB_REPO=Example/CG\n`);
-  await once(factory());
-  fs.writeFileSync(GITHUB_ENV_FILE, env);
-  fs.rmSync(today);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(HOME, "served.json"), "utf8")).repositories, [{ name: "cg", refused: "today's factory works its ticket source, and a story has one factory" }]);
 });
 
 test("a repository with two ticket sources builds and merges the stories of both, and tells each on its own ticket", async () => {

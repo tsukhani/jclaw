@@ -10,8 +10,7 @@ import type { BindMountSandboxHandle, BindMountSandboxProvider, BindMountSandbox
 import type { Image, Network, Repository } from "./contract.ts";
 import { openRepository } from "./folders.ts";
 import { EGRESS_NETWORK, ensureNetwork, gatewayOf, networkOf, sandboxFor } from "./network.ts";
-import { factorySandbox } from "../factory.ts";
-import { CLONE, ENV_FILE } from "../paths.ts";
+import { ENV_FILE } from "../paths.ts";
 
 // It keeps each network and gateway as a file, whose text is what `docker inspect` prints of a gateway, and logs every
 // command but an inspect. A file `down` holds the error of a Docker that does not answer.
@@ -184,15 +183,6 @@ test("a story that BMAD builds has the checkout's copy of BMAD in its container,
   const handle = await (sandboxFor(one, image, network, bmad) as Creates).create({ worktreePath, hostRepoPath: one.folders.clone, mounts, env: {} });
   const run = asked().find((line) => line.startsWith("run ")) ?? "";
   assert.deepEqual([...run.matchAll(/ -v (\S+bmad\S*)/g)].map((m) => m[1]), [`${bmad}:/opt/factory-bmad:ro,z`]);
-  await handle.close();
-});
-
-test("today's factory takes no link out of a container either", async () => {
-  const [git, worktreePath] = [path.join(CLONE, ".git"), path.join(CLONE, ".sandcastle/worktrees/agent-JF-1")];
-  for (const dir of [worktreePath, path.join(HOME, "gradle-seed")]) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(worktreePath, ".git"), `gitdir: ${git}/worktrees/agent-JF-1\n`);
-  const handle = await (factorySandbox() as Creates).create({ worktreePath, hostRepoPath: CLONE, mounts: [{ hostPath: git, sandboxPath: git }], env: {} });
-  await copiesOnlyFiles(handle);
   await handle.close();
 });
 

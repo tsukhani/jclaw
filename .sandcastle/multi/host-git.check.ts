@@ -9,11 +9,11 @@ import * as path from "node:path";
 import { test } from "node:test";
 
 const marker = path.join(HOME, "ran");
-// Each in a process of its own, as each factory is: what it sets for git must come from its own modules.
-const close = (factory: string | undefined, clone: string, branch: string, leave: string): { ran: boolean; kept: boolean } => {
+// Each in a process of its own: what it sets for git must come from the module it loads.
+const close = (loads: string | undefined, clone: string, branch: string, leave: string): { ran: boolean; kept: boolean } => {
   fs.rmSync(marker, { force: true });
   const code = `
-    ${factory ? `await import(${JSON.stringify(path.join(import.meta.dirname, factory))});` : ""}
+    ${loads ? `await import(${JSON.stringify(path.join(import.meta.dirname, loads))});` : ""}
     const { createWorktree } = await import("@ai-hero/sandcastle");
     const { execFileSync } = await import("node:child_process");
     const opened = await createWorktree({ cwd: ${JSON.stringify(clone)}, branchStrategy: { type: "branch", branch: ${JSON.stringify(branch)} } });
@@ -38,13 +38,11 @@ test("git without a factory's settings runs what a repository nested in a story'
   assert.deepEqual(close(undefined, clone, "agent/T-1", NESTED), { ran: true, kept: true });
 });
 
-for (const [i, factory] of ["../factory.ts", "folders.ts"].entries()) {
-  test(`with ${factory} it does not, and still keeps a folder with work in it and drops a clean one`, () => {
-    const closed = (n: number, leave: string) => close(factory, clone, `agent/F-${i}${n}`, leave);
-    assert.deepEqual(closed(1, NESTED), { ran: false, kept: true });
-    assert.deepEqual(closed(2, "echo two > code.txt"), { ran: false, kept: true });
-    assert.deepEqual(closed(3, "echo new > new.txt"), { ran: false, kept: true });
-    assert.deepEqual(closed(4, "true"), { ran: false, kept: false });
-    assert.equal(gitIn(clone, "branch", "--list", `agent/F-${i}4`).trim(), `agent/F-${i}4`);
-  });
-}
+test("the factory's own modules keep git out of it, which still keeps a folder with work in it and drops a clean one", () => {
+  const closed = (n: number, leave: string) => close("folders.ts", clone, `agent/F-${n}`, leave);
+  assert.deepEqual(closed(1, NESTED), { ran: false, kept: true });
+  assert.deepEqual(closed(2, "echo two > code.txt"), { ran: false, kept: true });
+  assert.deepEqual(closed(3, "echo new > new.txt"), { ran: false, kept: true });
+  assert.deepEqual(closed(4, "true"), { ran: false, kept: false });
+  assert.equal(gitIn(clone, "branch", "--list", "agent/F-4").trim(), "agent/F-4");
+});

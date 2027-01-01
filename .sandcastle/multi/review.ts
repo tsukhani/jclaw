@@ -188,7 +188,7 @@ export const repairedSection = (tests: string[], base: string, m: Markup): strin
 // changed, and what its reviews left.
 export type StoryReport = Report & { review?: ReviewResult; repairedTests?: string[] };
 export const mergeRefusal = (report: StoryReport | undefined, sensitive: string[]): string | undefined => {
-  const other = mergeVerdict(report, sensitive, []);
+  const other = mergeVerdict(report, sensitive);
   if (other) return other;
   if (!report?.review) return "its report does not say which review points were left unfixed";
   if (!report.repairedTests) return "its report does not say whether a repair round changed a test";

@@ -1,19 +1,17 @@
 // Jenkins tests main, Sonar included, after the factory merges a story, as `./jclaw.sh land` has it do after a landing.
 import * as fs from "node:fs";
-import * as path from "node:path";
 import { execFile } from "node:child_process";
 
 // The exit code of `bin/main-build.mjs landed` (bin/README.md) and what it printed.
 export type Asked = { code: number; said: string };
 const CREDENTIAL = 1;
 
-// The script pushes main's commit to a branch Jenkins builds, and that push must pass the checkout's hooks, which
-// factory.ts turns off for the git it runs on the clone. `command` runs in its place for another repository (multi/).
-export const askForBuild = (checkout: string, command?: string) =>
+// Runs one of the repository list's commands in the checkout. JClaw's pushes main's commit to a branch Jenkins builds, and
+// that push must pass the checkout's hooks, which host-git.ts turns off for the git the factory runs itself.
+export const askForBuild = (checkout: string, command: string) =>
   new Promise<Asked>((resolve) => {
-    const [file, args] = command === undefined ? [process.execPath, [path.join(checkout, "bin/main-build.mjs"), "landed"]] : ["/bin/sh", ["-c", command]];
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_CONFIG_")));
-    execFile(file, args, { cwd: checkout, env, timeout: 600_000 }, (error, stdout, stderr) =>
+    execFile("/bin/sh", ["-c", command], { cwd: checkout, env, timeout: 600_000 }, (error, stdout, stderr) =>
       resolve({ code: error ? (typeof error.code === "number" ? error.code : 2) : 0, said: `${stdout}${stderr}`.trim() }));
   });
 

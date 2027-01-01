@@ -1,5 +1,5 @@
 // Host-side Jira access for one project's stories: intake of `afk` stories and the write-backs. The agent never touches
-// Jira; it only sees the snapshot saved here. jira.ts opens it for today's factory, multi/intake.ts for each repository.
+// Jira; it only sees the snapshot saved here. multi/intake.ts opens it for each repository.
 import { blockersOf, cleared, inReviewJqlOf, intakeJql, mergeJql, notCandidate, openBlockersOf, ownedBy, unblocked } from "./jira-intake.ts";
 import { FOUND_LABEL, findingLocation, findingSummary, type Finding } from "./brief.ts";
 import { settleLabels, type Blocker, type Snapshot, type Tracker } from "./tracker.ts";

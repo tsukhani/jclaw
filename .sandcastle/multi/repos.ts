@@ -27,7 +27,7 @@ const Entry = z.strictObject({
 // A repository whose entry or settings file is wrong is refused with the reason, and the others are served. Throws only
 // when the list itself cannot be read.
 export const loadRepositories = (file = REPOSITORIES_FILE): { served: ListedRepository[]; refused: RefusedRepository[] } => {
-  if (!fs.existsSync(file)) throw new Error(`${file} is missing: it lists the repositories the factory serves`);
+  if (!fs.existsSync(file)) throw new Error(`${file} is missing: it lists the repositories the factory serves, and install-agent.sh writes one`);
   const { repositories } = parseJson(List, fs.readFileSync(file, "utf8"), file, UNKNOWN_KEY);
   const served: ListedRepository[] = [];
   const refused: RefusedRepository[] = [];

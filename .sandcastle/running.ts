@@ -1,4 +1,4 @@
-// Whether the factory that wrote a lock file still runs. Both factories ask it of either's file.
+// Whether the factory that wrote a lock file still runs.
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 

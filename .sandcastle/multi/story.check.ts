@@ -6,7 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { FOUND_LABEL } from "../brief.ts";
-import { POINT, boardOf, boxes, brief, but, entryOf, factory, fileOf, github, jira, killed, lastComment, list, once, phases, points, report, repository, ruling, seen, stands, stateOf, stopping, until, well, type Agent, type Turn } from "./check-factory.ts";
+import { POINT, boardOf, boxes, brief, but, factory, fileOf, github, jira, killed, lastComment, list, once, phases, points, report, repository, ruling, seen, stands, stateOf, stopping, until, well, type Agent, type Turn } from "./check-factory.ts";
 import { commit, gitIn } from "./check-repo.ts";
 import type { ReviewPoint } from "./contract.ts";
 import { UNLISTED } from "./review.ts";

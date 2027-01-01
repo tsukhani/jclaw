@@ -7,8 +7,7 @@ import "../host-git.ts";
 import { FACTORY_HOME } from "../paths.ts";
 import type { Folders, ListedRepository, NotReady, Repository } from "./contract.ts";
 
-// In a folder of their own, since a repository can be named jclaw or logs, which are folders of the factory JF-1762
-// replaces.
+// In a folder of their own, since a repository can be named logs, which is the factory's own.
 export const foldersOf = (name: string): Folders => {
   const own = path.join(FACTORY_HOME, "repositories", name);
   return { clone: path.join(own, "clone"), logs: path.join(own, "logs"), state: path.join(own, "state"), caches: path.join(own, "caches"), board: path.join(own, "board.json") };
