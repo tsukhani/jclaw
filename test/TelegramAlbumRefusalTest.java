@@ -2,6 +2,8 @@ import channels.InboundMessage;
 import channels.PendingAttachment;
 import channels.TelegramChannel;
 import channels.TelegramFileDownloader;
+import channels.TelegramInboundTurn;
+import com.google.gson.JsonParser;
 import models.Agent;
 import models.MessageAttachment;
 import okhttp3.MediaType;
@@ -12,12 +14,17 @@ import okhttp3.ResponseBody;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import play.test.UnitTest;
 import services.AgentService;
 import services.AttachmentService;
+import services.EventLogger;
 import services.Tx;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -61,7 +68,7 @@ class TelegramAlbumRefusalTest extends UnitTest {
     }
 
     @Test
-    void aFileOverTheLimitTakesTheAlbumsStagedFilesWithIt() throws Exception {
+    void aFileOverTheLimitTakesTheAlbumsStagedFilesWithIt() {
         mock.enqueueResponse("getFile", 200, fileOf(CONTENT.length));
         mock.enqueueResponse("getFile", 200, fileOf(TelegramFileDownloader.MAX_FILE_BYTES + 1));
 
@@ -72,7 +79,7 @@ class TelegramAlbumRefusalTest extends UnitTest {
     }
 
     @Test
-    void aFileThatCannotBeDownloadedTakesTheAlbumsStagedFilesWithIt() throws Exception {
+    void aFileThatCannotBeDownloadedTakesTheAlbumsStagedFilesWithIt() {
         mock.enqueueResponse("getFile", 200, fileOf(CONTENT.length));
         mock.enqueueResponse("getFile", 200, GONE);
 
@@ -95,7 +102,7 @@ class TelegramAlbumRefusalTest extends UnitTest {
     }
 
     @Test
-    void anAlbumWithNoRefusalKeepsEveryFileStaged() throws Exception {
+    void anAlbumWithNoRefusalKeepsEveryFileStaged() {
         mock.respondWith("getFile", 200, fileOf(CONTENT.length));
 
         var inputs = TelegramChannel.prepareInboundAttachments(TOKEN, agent, album());
@@ -104,6 +111,50 @@ class TelegramAlbumRefusalTest extends UnitTest {
         assertEquals(List.of("first.pdf", "second.pdf"), inputs.stream().map(AttachmentService.Input::originalFilename).toList());
         assertEquals(inputs.stream().map(i -> i.attachmentId() + ".pdf").sorted().toList(), stagedFiles());
         assertEquals(0, mock.countRequests("sendMessage"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("refusals")
+    void aStagedFileThatCannotBeDeletedIsLoggedAndTheSenderGetsTheRefusalAlone(String secondFile, String notice) {
+        mock.enqueueResponse("getFile", 200, fileOf(CONTENT.length));
+        mock.enqueueResponse("getFile", 200, secondFile);
+        mock.beforeAnswering(request -> {
+            if ("getfile".equalsIgnoreCase(request.method()) && mock.countRequests("getFile") == 2) replaceStagedFile();
+        });
+
+        var logged = EventLogger.captureForTest(() ->
+                TelegramInboundTurn.run(1811L, TOKEN, "42", agent, album()));
+
+        assertEquals(List.of(notice), sentTexts());
+        var left = stagedFiles();
+        assertEquals(1, left.size(), "the first file could not be deleted: " + left);
+        assertEquals(List.of("Could not delete the staged files of a message that will not run: " + left.getFirst()
+                        + " (DirectoryNotEmptyException)"),
+                logged.stream().filter(e -> "queue".equals(e.category())).map(EventLogger.Captured::message).toList());
+    }
+
+    private static Stream<Arguments> refusals() {
+        return Stream.of(
+                Arguments.of(fileOf(TelegramFileDownloader.MAX_FILE_BYTES + 1),
+                        "That file is too large — Telegram bots can only accept up to 20 MB."),
+                Arguments.of(GONE, "Sorry, I couldn’t download your file from Telegram."));
+    }
+
+    /** Puts a folder holding a file, which no delete takes, where the album's first file is staged. */
+    private void replaceStagedFile() {
+        try {
+            var staged = staging.resolve(stagedFiles().getFirst());
+            Files.delete(staged);
+            Files.createDirectory(staged);
+            Files.write(staged.resolve("inside"), CONTENT);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private List<String> sentTexts() {
+        return mock.requests().stream().filter(r -> r.method().equalsIgnoreCase("sendMessage"))
+                .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString()).toList();
     }
 
     private static InboundMessage album() {
@@ -127,10 +178,12 @@ class TelegramAlbumRefusalTest extends UnitTest {
                 && r.body().contains(part)), () -> mock.requests().toString());
     }
 
-    private List<String> stagedFiles() throws IOException {
+    private List<String> stagedFiles() {
         if (!Files.isDirectory(staging)) return List.of();
         try (Stream<Path> files = Files.list(staging)) {
             return files.map(f -> f.getFileName().toString()).sorted().toList();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 }
