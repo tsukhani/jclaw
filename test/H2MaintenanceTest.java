@@ -1046,6 +1046,62 @@ class H2MaintenanceTest extends UnitTest {
                 m.tables());
     }
 
+    /**
+     * Three jobs, the second of which names a chat that is gone while {@code chat_id}'s key still stands, as a repair up
+     * to 1.2.6 left it: no table is short of a row, so nothing but the key can tell that the file is not whole.
+     */
+    private Path aJobWhoseChatIsGone(String nullable) throws Exception {
+        var dir = Files.createDirectories(tmp.resolve("d"));
+        try (var c = open(dir); var s = c.createStatement()) {
+            s.execute("CREATE TABLE chat(id BIGINT PRIMARY KEY)");
+            s.execute("CREATE TABLE job(id BIGINT PRIMARY KEY, chat_id BIGINT " + nullable + " CONSTRAINT job_chat REFERENCES chat ON DELETE SET NULL)");
+            s.execute("INSERT INTO chat VALUES(1), (2), (3)");
+            s.execute("INSERT INTO job VALUES(1, 1), (2, 2), (3, 3)");
+            s.execute("SET REFERENTIAL_INTEGRITY FALSE");
+            s.execute("DELETE FROM chat WHERE id = 2");
+        }
+        return dir;
+    }
+
+    private static void assertIncompleteWithEveryRowAndItsFilesKept(Path dir, H2Maintenance.Manifest m) throws Exception {
+        assertEquals(List.of(new H2Maintenance.TableResult("PUBLIC.CHAT", 2L, 2, 2), new H2Maintenance.TableResult("PUBLIC.JOB", 3L, 3, 3)),
+                m.tables());
+        assertFalse(m.ok());
+        assertEquals("the repair on " + REPAIRED_AT + " did not recover everything (" + m.summary()
+                + "); the damaged file is kept for another attempt", H2Maintenance.clean(dir, m, false).reason());
+        assertEquals(recorded(m), onDisk(dir, m));
+    }
+
+    @Test
+    void aRepairWhoseOnlyFaultIsAClearedLinkIsIncomplete() throws Exception {
+        var dir = aJobWhoseChatIsGone("NULL");
+
+        var m = H2Maintenance.repair(dir, REPAIRED_AT);
+
+        assertEquals(List.of("1 1", "2 -", "3 3"),
+                column(dir, "SELECT id || ' ' || COALESCE(CAST(chat_id AS VARCHAR), '-') FROM job ORDER BY id", String.class));
+        assertEquals(List.of("1 row of PUBLIC.JOB kept without its row of PUBLIC.CHAT, which is lost"),
+                m.failures().stream().map(H2Maintenance.Failure::error).toList());
+        assertIncompleteWithEveryRowAndItsFilesKept(dir, m);
+    }
+
+    @Test
+    void aRepairWhoseOnlyFaultIsAForeignKeyItCouldNotAddIsIncomplete() throws Exception {
+        var dir = aJobWhoseChatIsGone("NOT NULL");
+        var before = constraints(dir);
+
+        var m = H2Maintenance.repair(dir, REPAIRED_AT);
+
+        assertEquals(List.of("1 1", "2 2", "3 3"), column(dir, "SELECT id || ' ' || chat_id FROM job ORDER BY id", String.class));
+        assertEquals(before.stream().filter(c -> !c.contains("JOB_CHAT")).toList(), constraints(dir), "every key but the refused one");
+        assertEquals("2 tables, 5 rows restored; 1 statement failed", m.summary());
+        assertEquals(1, m.failures().size());
+        assertTrue(m.failures().getFirst().statement().startsWith("ALTER TABLE \"PUBLIC\".\"JOB\" ADD CONSTRAINT \"PUBLIC\".\"JOB_CHAT\" FOREIGN KEY"),
+                m.failures().toString());
+        assertTrue(m.failures().getFirst().error().startsWith("Referential integrity constraint violation: \"JOB_CHAT: "), m.failures().toString());
+        assertIncompleteWithEveryRowAndItsFilesKept(dir, m);
+    }
+
     @Test
     void anUndamagedDatabaseComesBackWholeWithItsConstraints() throws Exception {
         var dir = chats();
