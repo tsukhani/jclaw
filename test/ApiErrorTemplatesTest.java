@@ -36,6 +36,17 @@ class ApiErrorTemplatesTest extends UnitTest {
     }
 
     @Test
+    void aTaskStateRefusalSaysTheTaskOrRunMovedOnAndOffersNoRetry() {
+        // The Tasks page prints this under the message: invalid_request's row would say to correct a value there.
+        var template = ErrorTemplates.forCode("task_state");
+
+        assertEquals("Nothing was changed: the task or run is in another state than this needs.", template.whatBroke());
+        assertEquals("It may have moved on a moment before: a run ended, or the task was canceled or brought back. "
+                + "The list shows the state it is in now.", template.whatToCheck());
+        assertNull(template.howToRetry());
+    }
+
+    @Test
     void aCloudApiVerifyRefusalNamesOnlyTheCredentialsTheProbeSends() {
         // WhatsAppCloudApiProbe.probe takes the phone number id and the access token; the app secret plays no part.
         var template = ErrorTemplates.forCode(ApiResponses.CLOUD_API_VERIFICATION_FAILED);

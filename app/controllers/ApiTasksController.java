@@ -39,6 +39,7 @@ import utils.Strings;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
 import static controllers.AgentAccess.Level.OWN_ONLY;
@@ -344,13 +345,21 @@ public class ApiTasksController extends Controller {
     private static Task requireTask(Long id) {
         Task task = TaskService.findById(id);
         if (task == null) {
-            notFound();
+            ApiResponses.error(404, ApiResponses.NOT_FOUND, "This task does not exist: it may have been deleted.");
             throw ApiResponses.unreachable();
         }
         if (!RequestPrincipal.mayReachAgentScopedRow(task.agent)) {
             ApiResponses.error(403, ApiResponses.AGENT_SCOPE, "Task " + id + " belongs to another agent.");
         }
         return task;
+    }
+
+    /** Ends the request with a 400 naming the state {@code task} is in, unless it is one that can be {@code done}. */
+    private static void requireStatus(Task task, String done, Task.Status... from) {
+        var allowed = List.of(from);
+        if (allowed.contains(task.status)) return;
+        ApiResponses.error(400, ApiResponses.TASK_STATE, "Only a %s task can be %s, and this one is %s.".formatted(
+                allowed.stream().map(Task.Status::name).collect(Collectors.joining(" or ")), done, task.status));
     }
 
     /**
@@ -592,9 +601,7 @@ public class ApiTasksController extends Controller {
     @AgentAccess(value = OWN_ONLY, reason = "schedule control on a task the caller owns (JF-284)")
     public static void cancel(Long id) {
         Task task = requireTask(id);
-        if (task.status != Task.Status.PENDING && task.status != Task.Status.ACTIVE) {
-            badRequest();
-        }
+        requireStatus(task, "canceled", Task.Status.PENDING, Task.Status.ACTIVE);
         task.transitionTo(Task.Status.CANCELLED);
         task.save();
         // Once the cancel is committed: a fire ending before that still finds the task live, and arms it again.
@@ -648,9 +655,7 @@ public class ApiTasksController extends Controller {
         // Pause only applies to live tasks (PENDING one-shot waiting / ACTIVE
         // recurring ongoing); pausing a terminal Task has no effect since the
         // scheduler row is already gone.
-        if (task.status != Task.Status.PENDING && task.status != Task.Status.ACTIVE) {
-            badRequest();
-        }
+        requireStatus(task, "paused", Task.Status.PENDING, Task.Status.ACTIVE);
         TaskSchedulingService.pause(task.id);
         EventLogger.info("TASK_MGMT_PAUSE",
                 task.agent != null ? task.agent.name : null, null,
@@ -665,9 +670,7 @@ public class ApiTasksController extends Controller {
     @AgentAccess(value = OWN_ONLY, reason = "schedule control on a task the caller owns (JF-284)")
     public static void resume(Long id) {
         Task task = requireTask(id);
-        if (task.status != Task.Status.PENDING && task.status != Task.Status.ACTIVE) {
-            badRequest();
-        }
+        requireStatus(task, "resumed", Task.Status.PENDING, Task.Status.ACTIVE);
         TaskSchedulingService.resume(task.id);
         EventLogger.info("TASK_MGMT_RESUME",
                 task.agent != null ? task.agent.name : null, null,
@@ -719,9 +722,7 @@ public class ApiTasksController extends Controller {
         // Re-enable only applies to a CANCELLED task: reviving a live Task
         // would double-schedule, and reviving a COMPLETED/FAILED one would
         // resurrect a finished fire. Anything else is a client error.
-        if (task.status != Task.Status.CANCELLED) {
-            badRequest();
-        }
+        requireStatus(task, "re-enabled", Task.Status.CANCELLED);
         task.transitionTo(TaskSchedulingService.statusRevivedFromCancel(task));
         task.paused = false;
         task.save();
@@ -796,10 +797,8 @@ public class ApiTasksController extends Controller {
         // for db-scheduler's own recovery); operator click pre-empts that
         // auto-recovery by removing the stale row and firing on a fresh one.
         // Never register(): it arms a CRON task for its next cron time.
+        requireStatus(task, "retried", Task.Status.FAILED, Task.Status.LOST);
         boolean wasLost = task.status == Task.Status.LOST;
-        if (task.status != Task.Status.FAILED && !wasLost) {
-            badRequest();
-        }
         task.retryCount = 0;
         // Recurring tasks return to ACTIVE, one-shot to PENDING.
         task.transitionTo(wasLost ? TaskSchedulingService.statusRevivedFromLost(task) : Task.initialStatusFor(task.type));

@@ -306,6 +306,12 @@ public final class ApiErrorTemplates {
                     "Sending it again takes out every message after it, and the running reply is writing there.",
                     "Wait for the reply to end, then press Regenerate again."),
 
+            // --- tasks ---
+            e(ApiResponses.TASK_STATE, "Nothing was changed: the task or run is in another state than this needs.",
+                    "It may have moved on a moment before: a run ended, or the task was canceled or brought back. "
+                            + "The list shows the state it is in now.",
+                    null),
+
             // --- Steer (JF-205) ---
             e(ApiResponses.STEER_NO_TURN, "Nothing was steered: no reply is running, or another one runs now.",
                     "A Steer joins only the reply it was sent for. The message keeps its place in line.",

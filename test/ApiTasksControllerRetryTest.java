@@ -183,16 +183,6 @@ class ApiTasksControllerRetryTest extends FunctionalTest {
     }
 
     @Test
-    void retryRejectsPendingTask() {
-        var agent = seedAgent();
-        var taskId = seedTask(agent, "pending-noretry", "every 1h");
-
-        var resp = POST("/api/tasks/" + taskId + "/retry", "application/json", "");
-        // Retry is FAILED-or-LOST only; PENDING is not a valid source state.
-        assertStatus(400, resp);
-    }
-
-    @Test
     void retryEmitsManualRunEventMentioningLost() {
         var agent = seedAgent();
         var taskId = seedTask(agent, "lost-audit", "every 1h");

@@ -4,12 +4,15 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
 import services.Tx;
 
+import java.util.List;
 import java.util.regex.Pattern;
 
 /**
@@ -59,21 +62,35 @@ class ApiTasksControllerLifecycleTest extends FunctionalTest {
         return m.group(1);
     }
 
-    @ParameterizedTest(name = "{0}Returns404ForUnknownTask")
-    @ValueSource(strings = {"cancel", "pause", "resume", "run", "reenable"})
-    void lifecycleActionReturns404ForUnknownTask(String action) {
-        var resp = POST("/api/tasks/999999/" + action, "application/json", "");
-        assertEquals(404, resp.status.intValue());
+    @ParameterizedTest(name = "{0}OnATaskThatIsGoneSaysSo")
+    @ValueSource(strings = {"cancel", "pause", "resume", "run", "reenable", "retry", "trust"})
+    void anActionOnATaskThatIsGoneSaysSo(String action) {
+        assertRefused(404, "not_found", "This task does not exist: it may have been deleted.",
+                POST("/api/tasks/999999/" + action, "application/json", ""));
     }
 
-    @ParameterizedTest(name = "{0}RejectsNonPendingTaskWith400")
-    @ValueSource(strings = {"cancel", "pause", "resume"})
-    void lifecycleActionRejectsNonPendingTaskWith400(String action) {
-        var agentId = seedAgent();
-        var taskId = seedTask(agentId, action + "-after-cancel", "every 1h");
-        assertIsOk(POST("/api/tasks/" + taskId + "/cancel", "application/json", ""));
-        var resp = POST("/api/tasks/" + taskId + "/" + action, "application/json", "");
-        assertEquals(400, resp.status.intValue());
+    @ParameterizedTest(name = "{0}OnA{1}TaskNamesItsState")
+    @CsvSource(delimiter = '|', value = {
+            "cancel   | RUNNING   | Only a PENDING or ACTIVE task can be canceled, and this one is RUNNING.",
+            "cancel   | CANCELLED | Only a PENDING or ACTIVE task can be canceled, and this one is CANCELLED.",
+            "pause    | COMPLETED | Only a PENDING or ACTIVE task can be paused, and this one is COMPLETED.",
+            "resume   | LOST      | Only a PENDING or ACTIVE task can be resumed, and this one is LOST.",
+            "reenable | ACTIVE    | Only a CANCELLED task can be re-enabled, and this one is ACTIVE.",
+            "reenable | COMPLETED | Only a CANCELLED task can be re-enabled, and this one is COMPLETED.",
+            "retry    | PENDING   | Only a FAILED or LOST task can be retried, and this one is PENDING.",
+            "retry    | CANCELLED | Only a FAILED or LOST task can be retried, and this one is CANCELLED."
+    })
+    void anActionOnATaskInAnotherStateNamesThatStateAndChangesNothing(String action, Task.Status status, String message) {
+        var taskId = seedTask(seedAgent(), action + "-refused", "every 1h");
+        Tx.run(() -> {
+            Task task = Task.findById(taskId);
+            task.status = status;
+            task.save();
+        });
+
+        assertRefused(400, "task_state", message,
+                POST("/api/tasks/" + taskId + "/" + action, "application/json", ""));
+        assertEquals(status, Tx.run(() -> Task.<Task>findById(taskId).status));
     }
 
     // --- cancel ---
@@ -154,12 +171,10 @@ class ApiTasksControllerLifecycleTest extends FunctionalTest {
                 "re-enabled recurring task must report ACTIVE: " + getContent(resp));
     }
 
-    @Test
-    void reenableRejectsLiveTaskWith400() {
-        var agentId = seedAgent();
-        var taskId = seedTask(agentId, "reenable-live", "every 1h");
-        // Never canceled — reenable on a live task is a client error.
-        var resp = POST("/api/tasks/" + taskId + "/reenable", "application/json", "");
-        assertEquals(400, resp.status.intValue());
+    private static void assertRefused(int status, String code, String message, Http.Response response) {
+        assertStatus(status, response);
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(List.of("error", code, message), List.of(body.get("type").getAsString(),
+                body.get("code").getAsString(), body.get("message").getAsString()));
     }
 }

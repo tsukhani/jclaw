@@ -109,6 +109,10 @@ public final class ApiResponses {
     /** 422 — the skill would fail Anthropic's skill validator, so it is not exported. */
     public static final String NOT_EXPORTABLE = "not_exportable";
 
+    // Tasks.
+    /** 400 — the task, or its run, is in another state than the action applies to; the message names it (JF-1818). */
+    public static final String TASK_STATE = "task_state";
+
     // Chat's queue (JF-228).
     /** 409 — a Chat send found the queue at its limit: nothing was queued and nothing dropped. */
     public static final String QUEUE_FULL = "queue_full";

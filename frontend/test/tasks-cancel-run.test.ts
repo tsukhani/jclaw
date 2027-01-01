@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { setResponseStatus } from 'h3'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
@@ -94,5 +95,38 @@ describe('Tasks page — cancel-running-fire action', () => {
     await flushPromises()
 
     expect(cancelledRunId).toBe(42)
+  })
+
+  it('says in plain words that the run had already ended, and redraws the row, when the stop is refused', async () => {
+    let ended = false
+    registerTaskMounts([])
+    registerEndpoint('/api/tasks', () => [ended
+      ? task({ id: 4, name: 'hourly-digest', status: 'ACTIVE', runningRunId: null })
+      : task({ id: 4, name: 'hourly-digest', status: 'RUNNING', runningRunId: 77 })])
+    registerEndpoint('/api/task-runs/77/cancel', {
+      method: 'POST',
+      handler: (event) => {
+        ended = true
+        setResponseStatus(event, 400)
+        return {
+          type: 'error',
+          code: 'task_state',
+          message: 'This run has already ended (COMPLETED).',
+          template: { whatBroke: 'Nothing was changed.', whatToCheck: 'The list shows the state it is in now.', howToRetry: null },
+        }
+      },
+    })
+    const component = await mountSuspended(Tasks)
+    await flushPromises()
+
+    await component.find('button[aria-label="Cancel the running fire of hourly-digest"]').trigger('click')
+    await vi.waitFor(() => expect(component.find('button[aria-label="Run hourly-digest now"]').exists()).toBe(true))
+
+    const alert = component.find('[data-testid="api-error"]')
+    expect(alert.findAll('p').map(p => p.text())).toEqual([
+      'This run has already ended (COMPLETED).',
+      'What broke — Nothing was changed.',
+      'What to check — The list shows the state it is in now.',
+    ])
   })
 })

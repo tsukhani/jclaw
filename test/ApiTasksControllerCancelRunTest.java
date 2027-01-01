@@ -1,8 +1,12 @@
+import com.google.gson.JsonParser;
 import models.Task;
 import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
@@ -86,17 +90,26 @@ class ApiTasksControllerCancelRunTest extends FunctionalTest {
     }
 
     @Test
-    void cancelMissingRunIs404() {
-        assertStatus(404, POST("/api/task-runs/999999/cancel", "application/json", ""));
+    void stoppingARunThatIsGoneSaysSo() {
+        assertRefused(404, "not_found", "This run does not exist: it may have been deleted.",
+                POST("/api/task-runs/999999/cancel", "application/json", ""));
     }
 
-    @Test
-    void cancelTerminalRunIs400() {
-        var agent = seedAgent();
-        var taskId = seedTask(agent, "terminal-run-task");
-        var runId = seedRun(taskId, TaskRun.Status.COMPLETED);
-        // A run that isn't RUNNING has nothing to stop.
-        assertStatus(400, POST("/api/task-runs/" + runId + "/cancel", "application/json", ""));
+    @ParameterizedTest
+    @EnumSource(value = TaskRun.Status.class, names = "RUNNING", mode = EnumSource.Mode.EXCLUDE)
+    void stoppingARunThatHasEndedSaysSoAndLeavesItAsItEnded(TaskRun.Status ended) {
+        var runId = seedRun(seedTask(seedAgent(), "ended-run-task"), ended);
+
+        assertRefused(400, "task_state", "This run has already ended (%s).".formatted(ended),
+                POST("/api/task-runs/" + runId + "/cancel", "application/json", ""));
+        assertEquals(ended, Tx.run(() -> TaskRun.<TaskRun>findById(runId).status));
+    }
+
+    private static void assertRefused(int status, String code, String message, Http.Response response) {
+        assertStatus(status, response);
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(List.of("error", code, message), List.of(body.get("type").getAsString(),
+                body.get("code").getAsString(), body.get("message").getAsString()));
     }
 
     @Test

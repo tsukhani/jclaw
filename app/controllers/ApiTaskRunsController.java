@@ -111,7 +111,7 @@ public class ApiTaskRunsController extends Controller {
     public static void runs(Long id, Integer limit, Integer offset) {
         Task task = TaskService.findById(id);
         if (task == null) {
-            notFound();
+            ApiResponses.error(404, ApiResponses.NOT_FOUND, "This task does not exist: it may have been deleted.");
             throw ApiResponses.unreachable();
         }
         if (!RequestPrincipal.mayReachAgentScopedRow(task.agent)) {
@@ -202,7 +202,7 @@ public class ApiTaskRunsController extends Controller {
     private static TaskRun requireRun(Long id) {
         TaskRun run = TaskService.findRunById(id);
         if (run == null) {
-            notFound();
+            ApiResponses.error(404, ApiResponses.NOT_FOUND, "This run does not exist: it may have been deleted.");
             throw ApiResponses.unreachable();
         }
         if (!RequestPrincipal.mayReachAgentScopedRow(run.task != null ? run.task.agent : null)) {
@@ -259,9 +259,7 @@ public class ApiTaskRunsController extends Controller {
         // either closed the run first, which refuses the cancel below, or waits here and finds it canceled (JF-46).
         JPA.em().refresh(run, LockModeType.PESSIMISTIC_WRITE);
         if (run.status != TaskRun.Status.RUNNING) {
-            // Only an in-flight run can be canceled; a terminal run has nothing
-            // to stop.
-            badRequest();
+            ApiResponses.error(400, ApiResponses.TASK_STATE, "This run has already ended (%s).".formatted(run.status));
         }
 
         // Flip the cooperative flag first so the loop's next checkpoint observes
