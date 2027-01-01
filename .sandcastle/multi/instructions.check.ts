@@ -46,6 +46,8 @@ test("an agent is told the commands, hosts and guides of its own repository", ()
   const { RULES } = prompt("implement", leaveflow, story).promptArgs;
   assert.equal(RULES.split("\n\n").slice(1).join("\n\n"), `These are the repository's own commands. Each runs in the root of the worktree, for up to 15 minutes. The factory runs the check and every test command itself after you finish, and compares what fails with the base branch. So where a test command can run only some tests, run those that cover your change.
 
+This container has 4 GB of memory, and a process that takes it past that is killed, which looks like a failed test. So start no more test processes at once than these commands do by themselves.
+
 - Setup, which has run already. Run it again when you change what it installs:
 
       npm ci --cache "$FACTORY_CACHE/npm" && cp .env.example .env
@@ -69,7 +71,7 @@ test("an agent is told the commands, hosts and guides of its own repository", ()
 
 test("a repository in another language gets its own, and nothing of the first", () => {
   const { RULES } = prompt("review", crate, { ...story, FEEDBACK: "none", POINTS: "None." }).promptArgs;
-  assert.equal(RULES.split("\n\n").slice(2).join("\n\n"), `- Setup, which has run already. Run it again when you change what it installs:
+  assert.equal(RULES.split("\n\n").slice(3).join("\n\n"), `- Setup, which has run already. Run it again when you change what it installs:
 
       cargo fetch
 

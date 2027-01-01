@@ -35,6 +35,9 @@ const commands = ({ settings: { setup, check, tests, limits } }: Repository): st
   return [
     `These are the repository's own commands. Each runs in the root of the worktree, for up to ${limits.commandMinutes} minutes. The factory runs the check and every test command itself after you finish, and compares what fails with the base branch. So where a test command can run only some tests, run those that cover your change.`,
     "",
+    // JF-1291's reviewer started three test JVMs where the setup sets one, and they took 7.3 GB.
+    `This container has ${limits.memoryGb} GB of memory, and a process that takes it past that is killed, which looks like a failed test. So start no more test processes at once than these commands do by themselves.`,
+    "",
     "- Setup, which has run already. Run it again when you change what it installs:",
     ...block(setup),
     "- Check, for everything but the tests:",

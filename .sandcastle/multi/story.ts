@@ -232,7 +232,7 @@ export const runStory = async ({ repository, source, board, overloads, picked, m
 
     const builtFile = path.join(state, `${key}-built.json`);
     // A file an earlier version of the factory wrote has no `repairs`.
-    const kept = (): Built | undefined => (fs.existsSync(builtFile) ? { repairs: [], ...JSON.parse(fs.readFileSync(builtFile, "utf8")) } : undefined);
+    const kept = (): Built | undefined => (fs.existsSync(builtFile) ? JSON.parse(fs.readFileSync(builtFile, "utf8")) : undefined);
     const save = (was: Omit<Built, "offers" | "feedback" | "repairs">): Built => {
       const whole = { offers, feedback, repairs: kept()?.repairs ?? [], ...was };
       fs.writeFileSync(builtFile, JSON.stringify(whole, null, 2));
