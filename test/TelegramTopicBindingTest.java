@@ -5,6 +5,7 @@ import channels.TelegramBotIdentityTestHooks;
 import channels.TelegramChannel;
 import channels.TelegramFileDownloader;
 import channels.TelegramInboundTurn;
+import channels.TelegramModelCallback;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.gson.JsonParser;
 import models.Agent;
@@ -28,6 +29,7 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.AttachmentService;
+import services.ConversationService;
 import services.Tx;
 
 import java.io.IOException;
@@ -38,6 +40,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
@@ -292,6 +295,60 @@ class TelegramTopicBindingTest extends FunctionalTest {
 
         TelegramInboundTurn.receive("telegram-dispatch", 430L, TOKEN, "42", null, photoFrom(null), false);
         assertSent(noticeInTopic(failure), plainNotice(FORUM, failure));
+    }
+
+    // ── JF-1808: the owner's press on a /model button, whose chat id outside a private chat is not the owner's ──
+
+    @ParameterizedTest
+    @EnumSource(value = ChannelTransport.class, names = {"POLLING", "WEBHOOK"})
+    void theOwnersModelPressInATopicIsAnswered(ChannelTransport transport) throws Exception {
+        try (var model = HeldModel.answering()) {
+            var forum = seedForum(model, transport);
+
+            deliver(transport, forum.bindingId, ownersPress("\"message_thread_id\":7,\"is_topic_message\":true,",
+                    menuIn(FORUM + ":topic:7", forum.topicAgent)));
+
+            assertMenuShown();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ChannelTransport.class, names = {"POLLING", "WEBHOOK"})
+    void theOwnersModelPressInAGroupWithNoTopicsIsAnswered(ChannelTransport transport) throws Exception {
+        try (var model = HeldModel.answering()) {
+            var forum = seedForum(model, transport);
+
+            deliver(transport, forum.bindingId, ownersPress("", menuIn(FORUM, forum.bindingAgent)));
+
+            assertMenuShown();
+        }
+    }
+
+    /** The data on the button that opens the menu of the conversation {@code agent} holds under {@code peerId}. */
+    private static String menuIn(String peerId, Agent agent) {
+        return TelegramModelCallback.encodeBrowse(Tx.run(() ->
+                ConversationService.findOrCreate(agent, "telegram", peerId, "supergroup")).id);
+    }
+
+    /** Owner 42's press on a button of the bot's message 4308 in the forum, {@code fields} naming its topic, if any. */
+    private static String ownersPress(String fields, String data) {
+        return """
+                {"update_id":1,"callback_query":{"id":"press-1","chat_instance":"ci","data":"%s",
+                  "from":{"id":42,"is_bot":false,"first_name":"Ada"},
+                  "message":{"message_id":4308,"from":{"id":4301,"is_bot":true,"first_name":"Topics"},
+                  "chat":{"id":%s,"type":"supergroup"},%s"date":2,"text":"Model Configuration"}}}"""
+                .formatted(data, FORUM, fields);
+    }
+
+    /** Waits for message 4308 to become the menu, the last thing an accepted press does. */
+    private void assertMenuShown() {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of("answercallbackquery", "editmessagetext"),
+                mock.answered().stream().map(r -> r.method().toLowerCase(Locale.ROOT)).toList()));
+        var edit = JsonParser.parseString(mock.answered().getLast().body()).getAsJsonObject();
+        assertEquals(FORUM, edit.get("chat_id").getAsString());
+        assertEquals(4308, edit.get("message_id").getAsInt());
+        assertEquals("Current model: <code>" + HeldModel.MODEL + "</code>",
+                edit.get("text").getAsString().lines().skip(2).findFirst().orElseThrow());
     }
 
     private record Forum(Long bindingId, Agent bindingAgent, Agent topicAgent) {}

@@ -323,17 +323,6 @@ class WebhookTelegramControllerTest extends FunctionalTest {
         }
     }
 
-    // ===== Callback query (inline keyboard) — peer mismatch only =====
-    //
-    // The accepted-callback path spawns a virtual thread that calls
-    // TelegramCallbackDispatcher.dispatch(), which routes through the live
-    // OkHttp-backed TelegramChannel against api.telegram.org. That leaks
-    // socket activity into the shared test JVM and destabilizes later
-    // suite-mates. We only cover the peer-mismatch branch here, which
-    // returns 200 BEFORE the dispatcher is invoked. The accepted-callback
-    // happy path is covered end-to-end by TelegramChannelTest with a
-    // MockTelegramServer harness.
-
     // ===== JCLAW-375: inbound message_reaction handling =====
 
     @Test
@@ -378,6 +367,7 @@ class WebhookTelegramControllerTest extends FunctionalTest {
                 + "}}";
     }
 
+    // TelegramTopicBindingTest sends the owner's press, through the webhook and the poller alike.
     @Test
     void silentlyDropsCallbackQueryFromOtherUser() {
         // JCLAW-109: callback parsed successfully, signature passes, but

@@ -374,6 +374,43 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aSelectInAMappedTopicNamesTheDefaultOfTheAgentTheTopicRunsOn() {
+        var conv = topicConversation(agentMappedToTheTopic());
+
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, new InboundCallback("cbid-t4", FORUM, "supergroup",
+                "tg-user-1", 205, TelegramModelCallback.encodeSelect(conv.id, providerIndex("openrouter"), 0)));
+
+        var reloaded = Tx.run(() -> (Conversation) Conversation.findById(conv.id));
+        assertEquals("openrouter", reloaded.modelProviderOverride);
+        assertEquals("gpt-4.1", reloaded.modelIdOverride);
+        assertEquals("""
+                Switched this conversation to <code>openrouter/gpt-4.1</code>.
+                Agent default (ollama-cloud/kimi-k2) is unchanged. \
+                Use <code>/model reset</code> to revert this conversation.""", sentText("editMessageText"));
+    }
+
+    @Test
+    void theModelsPagesOfAMappedTopicMarkTheModelOfTheAgentTheTopicRunsOn() {
+        var conv = topicConversation(agentMappedToTheTopic());
+
+        assertEquals(List.of("✓ kimi-k2", "◀ Back", "× Cancel"), modelsPageOpenedInTheTopic(conv, "ollama-cloud"));
+        assertEquals(List.of("GPT 4.1", "◀ Back", "× Cancel"), modelsPageOpenedInTheTopic(conv, "openrouter"));
+    }
+
+    /** The buttons the message shows once the owner has pressed {@code provider}'s button in the topic. */
+    private List<String> modelsPageOpenedInTheTopic(Conversation conv, String provider) {
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, new InboundCallback("cbid-t5", FORUM, "supergroup",
+                "tg-user-1", 206, TelegramModelCallback.encodeProviderPage(conv.id, providerIndex(provider), 0)));
+
+        var edit = server.requests().stream().filter(r -> r.method().equalsIgnoreCase("editMessageText"))
+                .toList().getLast();
+        return JsonParser.parseString(edit.body()).getAsJsonObject().getAsJsonObject("reply_markup")
+                .getAsJsonArray("inline_keyboard").asList().stream()
+                .flatMap(row -> row.getAsJsonArray().asList().stream())
+                .map(button -> button.getAsJsonObject().get("text").getAsString()).toList();
+    }
+
+    @Test
     void aPressFromAnotherChatOnATopicsButtonIsRefused() {
         var conv = topicConversation(agent);
 
