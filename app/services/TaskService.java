@@ -34,6 +34,17 @@ public final class TaskService {
         return locked(Task.class, "SELECT t.id FROM Task t WHERE t.id = :id", id);
     }
 
+    /**
+     * {@link #findLocked} with its runs in flight locked first, for a caller that then locks or writes one of them: a
+     * delete holds the runs as it takes the task, so with the task's lock held here the two would wait for each other.
+     */
+    public static @Nullable Task findLockedAfterItsRuns(Long id) {
+        JPA.em().createQuery("SELECT r.id FROM TaskRun r WHERE r.task.id = :id AND r.status = :running", Long.class)
+                .setParameter("id", id).setParameter("running", TaskRun.Status.RUNNING)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
+        return findLocked(id);
+    }
+
     /** {@link #findLocked} for a run; its task is not locked with it. */
     public static @Nullable TaskRun findRunLocked(Long id) {
         return locked(TaskRun.class, "SELECT r.id FROM TaskRun r WHERE r.id = :id", id);

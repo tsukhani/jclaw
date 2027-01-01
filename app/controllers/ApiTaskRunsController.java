@@ -6,12 +6,10 @@ import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
-import jakarta.persistence.LockModeType;
 import models.Task;
 import models.TaskRun;
 import models.TaskRunMessage;
 import org.jspecify.annotations.Nullable;
-import play.db.jpa.JPA;
 import play.mvc.Controller;
 import play.mvc.With;
 import services.BackgroundWork;
@@ -200,13 +198,18 @@ public class ApiTaskRunsController extends Controller {
      * to another agent. {@code main} reaches every agent's runs; nothing reaches across (JF-284).
      */
     private static TaskRun requireRun(Long id) {
-        TaskRun run = TaskService.findRunById(id);
+        TaskRun run = orGone(TaskService.findRunById(id));
+        if (!RequestPrincipal.mayReachAgentScopedRow(run.task != null ? run.task.agent : null)) {
+            ApiResponses.error(403, ApiResponses.AGENT_SCOPE, "Task run " + id + " belongs to another agent.");
+        }
+        return run;
+    }
+
+    /** {@code run}, or the request ends with a 404 when it is null. */
+    private static TaskRun orGone(@Nullable TaskRun run) {
         if (run == null) {
             ApiResponses.error(404, ApiResponses.NOT_FOUND, "This run does not exist: it may have been deleted.");
             throw ApiResponses.unreachable();
-        }
-        if (!RequestPrincipal.mayReachAgentScopedRow(run.task != null ? run.task.agent : null)) {
-            ApiResponses.error(403, ApiResponses.AGENT_SCOPE, "Task run " + id + " belongs to another agent.");
         }
         return run;
     }
@@ -254,10 +257,10 @@ public class ApiTaskRunsController extends Controller {
     @Operation(summary = "Cancel an in-progress task run by runId (cooperative flag + stamp CANCELLED), 400 if not RUNNING")
     @AgentAccess(value = OWN_ONLY, reason = "cooperative cancel of a run of a task the caller owns (JF-284)")
     public static void cancelRun(Long runId) {
-        TaskRun run = requireRun(runId);
+        requireRun(runId);
         // Read again under the row's write lock, held until this request commits: a fire ending at the same moment
         // either closed the run first, which refuses the cancel below, or waits here and finds it canceled (JF-46).
-        JPA.em().refresh(run, LockModeType.PESSIMISTIC_WRITE);
+        TaskRun run = orGone(TaskService.findRunLocked(runId));
         if (run.status != TaskRun.Status.RUNNING) {
             ApiResponses.error(400, ApiResponses.TASK_STATE, "This run has already ended (%s).".formatted(run.status));
         }

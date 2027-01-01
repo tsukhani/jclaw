@@ -80,7 +80,6 @@ public class ApiTasksController extends Controller {
     public static final int DESCRIPTION_PREVIEW_CHARS = 200;
 
     /** Asserted after a mutation re-reads the row it just wrote. */
-    private static final String TASK_DELETED_MID_REQUEST = "task deleted mid-request";
 
     private record TaskView(Long id, String name, String description, String type, String status,
                             String cronExpression, Long intervalSeconds, String scheduleDisplay,
@@ -343,15 +342,36 @@ public class ApiTasksController extends Controller {
      * owns it. {@code main} reaches every agent's tasks; nothing reaches across (JF-284).
      */
     private static Task requireTask(Long id) {
-        Task task = TaskService.findById(id);
-        if (task == null) {
-            ApiResponses.error(404, ApiResponses.NOT_FOUND, "This task does not exist: it may have been deleted.");
-            throw ApiResponses.unreachable();
-        }
+        Task task = orGone(TaskService.findById(id));
         if (!RequestPrincipal.mayReachAgentScopedRow(task.agent)) {
             ApiResponses.error(403, ApiResponses.AGENT_SCOPE, "Task " + id + " belongs to another agent.");
         }
         return task;
+    }
+
+    /** {@code task}, or the request ends with a 404 when it is null. */
+    private static Task orGone(@Nullable Task task) {
+        if (task == null) {
+            ApiResponses.error(404, ApiResponses.NOT_FOUND, "This task does not exist: it may have been deleted.");
+            throw ApiResponses.unreachable();
+        }
+        return task;
+    }
+
+    /**
+     * {@link #requireTask} for a request that changes the task: its row is locked until the request commits. A delete at
+     * work on it, as of a reminder that has just been delivered, is waited for and answered as one that came before is,
+     * where a save after it fails as a server error (JF-1819).
+     */
+    private static Task requireTaskToChange(Long id) {
+        requireTask(id);
+        return orGone(TaskService.findLocked(id));
+    }
+
+    /** {@link #requireTaskToChange} for a request that also locks or writes the task's run in flight. */
+    private static Task requireTaskAndItsRunsToChange(Long id) {
+        requireTask(id);
+        return orGone(TaskService.findLockedAfterItsRuns(id));
     }
 
     /** Ends the request with a 400 naming the state {@code task} is in, unless it is one that can be {@code done}. */
@@ -508,7 +528,7 @@ public class ApiTasksController extends Controller {
     @Operation(summary = "Patch a task by id from a JSON body of changed fields, re-registering the scheduler when the schedule changes")
     @AgentAccess(value = OWN_ONLY, reason = "a task another agent owns is refused with agent_scope (JF-284); DangerousActionGate bounds the mutating verb")
     public static void update(Long id) {
-        Task task = requireTask(id);
+        Task task = requireTaskToChange(id);
 
         var body = JsonBodyReader.readJsonBody();
         if (body == null) {
@@ -600,7 +620,7 @@ public class ApiTasksController extends Controller {
     @Operation(summary = "Cancel a PENDING or ACTIVE task by id (sets status CANCELLED and unschedules)")
     @AgentAccess(value = OWN_ONLY, reason = "schedule control on a task the caller owns (JF-284)")
     public static void cancel(Long id) {
-        Task task = requireTask(id);
+        Task task = requireTaskToChange(id);
         requireStatus(task, "canceled", Task.Status.PENDING, Task.Status.ACTIVE);
         task.transitionTo(Task.Status.CANCELLED);
         task.save();
@@ -639,7 +659,7 @@ public class ApiTasksController extends Controller {
         var taskName = task.name;
         var taskId = task.id;
 
-        TaskWriteService.deleteWithHistory(task);
+        if (!TaskWriteService.deleteWithHistory(task)) orGone(null);
 
         EventLogger.info("TASK_MGMT_HARD_DELETE", agentName, null,
                 "Task '%s' (id=%d) hard-deleted via API".formatted(taskName, taskId));
@@ -651,7 +671,7 @@ public class ApiTasksController extends Controller {
     @Operation(summary = "Pause a PENDING or ACTIVE task by id so it won't fire until resumed")
     @AgentAccess(value = OWN_ONLY, reason = "schedule control on a task the caller owns (JF-284)")
     public static void pause(Long id) {
-        Task task = requireTask(id);
+        Task task = requireTaskToChange(id);
         // Pause only applies to live tasks (PENDING one-shot waiting / ACTIVE
         // recurring ongoing); pausing a terminal Task has no effect since the
         // scheduler row is already gone.
@@ -660,8 +680,7 @@ public class ApiTasksController extends Controller {
         EventLogger.info("TASK_MGMT_PAUSE",
                 task.agent != null ? task.agent.name : null, null,
                 "Task '%s' (id=%d) paused via API".formatted(task.name, task.id));
-        // Re-read so the response reflects the flipped flag.
-        renderJSON(gson.toJson(TaskView.of(Objects.requireNonNull(TaskService.findById(task.id), TASK_DELETED_MID_REQUEST))));
+        renderJSON(gson.toJson(TaskView.of(task)));
     }
 
     @SuppressWarnings("java:S2259")
@@ -669,13 +688,13 @@ public class ApiTasksController extends Controller {
     @Operation(summary = "Resume a paused PENDING or ACTIVE task by id so it fires on schedule again")
     @AgentAccess(value = OWN_ONLY, reason = "schedule control on a task the caller owns (JF-284)")
     public static void resume(Long id) {
-        Task task = requireTask(id);
+        Task task = requireTaskToChange(id);
         requireStatus(task, "resumed", Task.Status.PENDING, Task.Status.ACTIVE);
         TaskSchedulingService.resume(task.id);
         EventLogger.info("TASK_MGMT_RESUME",
                 task.agent != null ? task.agent.name : null, null,
                 "Task '%s' (id=%d) resumed via API".formatted(task.name, task.id));
-        renderJSON(gson.toJson(TaskView.of(Objects.requireNonNull(TaskService.findById(task.id), TASK_DELETED_MID_REQUEST))));
+        renderJSON(gson.toJson(TaskView.of(task)));
     }
 
     /**
@@ -688,7 +707,7 @@ public class ApiTasksController extends Controller {
     @Operation(summary = "Record the operator origin on a task so its fires run dangerous tools at operator trust")
     @AgentAccess(value = OPERATOR_ONLY, reason = "raises a task's fire-time trust to the operator's")
     public static void trust(Long id) {
-        Task task = requireTask(id);
+        Task task = requireTaskToChange(id);
         var previous = task.originChannel;
         task.originChannel = ChannelOriginTrust.WEB;
         task.save();
@@ -718,7 +737,7 @@ public class ApiTasksController extends Controller {
     @Operation(summary = "Re-arm a CANCELLED task's schedule at its next natural fire without firing immediately")
     @AgentAccess(value = OWN_ONLY, reason = "schedule control on a task the caller owns (JF-284)")
     public static void reenable(Long id) {
-        Task task = requireTask(id);
+        Task task = requireTaskAndItsRunsToChange(id);
         // Re-enable only applies to a CANCELLED task: reviving a live Task
         // would double-schedule, and reviving a COMPLETED/FAILED one would
         // resurrect a finished fire. Anything else is a client error.
@@ -730,7 +749,7 @@ public class ApiTasksController extends Controller {
         EventLogger.info("TASK_MGMT_REENABLE",
                 task.agent != null ? task.agent.name : null, null,
                 "Task '%s' (id=%d) re-enabled via API".formatted(task.name, task.id));
-        renderJSON(gson.toJson(TaskView.of(Objects.requireNonNull(TaskService.findById(task.id), TASK_DELETED_MID_REQUEST))));
+        renderJSON(gson.toJson(TaskView.of(task)));
     }
 
     /**
@@ -750,7 +769,7 @@ public class ApiTasksController extends Controller {
             + "an agent calling from a chat is told there how the run ended")
     @AgentAccess(value = OWN_ONLY, reason = "fires a task the caller owns (JF-284)")
     public static void run(Long id) {
-        Task task = requireTask(id);
+        Task task = requireTaskAndItsRunsToChange(id);
         // TaskExecutionHandler skips a paused task's fire: say so now rather than leave an agent waiting.
         if (task.paused) {
             response.setHeader(RequestPrincipal.AGENT_NOTE_HEADER, TaskRunReports.pausedNote(task.name));
@@ -789,7 +808,7 @@ public class ApiTasksController extends Controller {
     @Operation(summary = "Retry a FAILED or LOST task by id (reset retryCount/lastError and fire it now)")
     @AgentAccess(value = OWN_ONLY, reason = "schedule control on a task the caller owns (JF-284)")
     public static void retry(Long id) {
-        Task task = requireTask(id);
+        Task task = requireTaskToChange(id);
         // JCLAW-258 extends retry to accept LOST in addition to FAILED.
         // FAILED: no scheduled_tasks row (it was removed when the failure
         // terminated the previous fire) — runNow() inserts a fresh row.

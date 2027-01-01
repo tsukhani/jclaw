@@ -1,6 +1,7 @@
 package services;
 
 import com.google.gson.JsonObject;
+import jakarta.persistence.OptimisticLockException;
 import models.Agent;
 import models.Task;
 import models.TaskRun;
@@ -318,16 +319,27 @@ public final class TaskWriteService {
      * lockstep (reminder tasks emit one Notification per fire, and the
      * Reminders surface must not re-show a deleted task's row); then the
      * scheduler row is dropped (idempotent), then the Task row itself.
+     *
+     * @return false when another delete took the task first, as a reminder's own does once it is delivered
      */
-    public static void deleteWithHistory(Task task) {
-        deleteWithHistory(task, null);
+    public static boolean deleteWithHistory(Task task) {
+        return deleteRowsOf(task, null);
     }
 
     /**
      * {@link #deleteWithHistory(Task)} called by the fire of run {@code callerRunId}, which is not canceled when it is
      * its own task it deletes, so its later steps, such as telling someone it deleted the task, still run.
+     *
+     * @throws OptimisticLockException when another delete took the task first: the rollback is what cancels a fire that
+     *     {@link #spareFireDeletingItsOwnTask} spared for a delete it then lost
      */
     public static void deleteWithHistory(Task task, @Nullable Long callerRunId) {
+        if (!deleteRowsOf(task, callerRunId)) {
+            throw new OptimisticLockException("Task id %d was deleted by another delete first".formatted(task.id));
+        }
+    }
+
+    private static boolean deleteRowsOf(Task task, @Nullable Long callerRunId) {
         var taskId = task.id;
         String taskIdParam = "taskId";
 
@@ -357,10 +369,13 @@ public final class TaskWriteService {
         TaskSchedulingService.cancel(taskId);
 
         // Re-read: deleting the runs above can clear the persistence context and detach `task`.
-        Task.<Task>findById(taskId).delete();
+        var stored = TaskService.findLocked(taskId);
+        if (stored == null) return false;
+        stored.delete();
         // Last, so a constraint failure in any DB work above aborts before the
         // non-transactional index is touched.
         LuceneIndexer.removeAll(LuceneIndexer.Scope.TASK_RUN_MESSAGE, transcriptIds);
+        return true;
     }
 
     /**
