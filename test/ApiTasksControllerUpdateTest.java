@@ -664,25 +664,29 @@ class ApiTasksControllerUpdateTest extends FunctionalTest {
         assertEquals(before, storedRow(taskId));
     }
 
-    @Test
-    void aPatchRefusedOnANameOverTheLimitSavesNoneOfItsOtherFields() {
+    /** The column counts an emoji as two characters, so 128 of them are one too many. */
+    @ParameterizedTest
+    @CsvSource({"256, 0", "0, 128"})
+    void aPatchRefusedOnANameOverTheLimitSavesNoneOfItsOtherFields(int letters, int emojis) {
         var agent = seedAgent();
         var taskId = seedTask(agent, "keep", "every 1h");
         var before = storedRow(taskId);
+        var name = "n".repeat(letters) + "\uD83D\uDD14".repeat(emojis);
 
         var refused = PATCH("/api/tasks/" + taskId, "application/json", """
                 {"schedule": "every 2h", "description": "changed", "paused": true, "name": "%s"}
-                """.formatted("n".repeat(256)));
+                """.formatted(name));
 
         assertEquals("400 invalid_request name must be at most 255 characters", refusal(refused));
         assertEquals(before, storedRow(taskId));
     }
 
-    @Test
-    void aRenameToANameOfExactlyTheLimitIsStored() {
+    @ParameterizedTest
+    @CsvSource({"255, 0", "1, 127"})
+    void aRenameToANameOfExactlyTheLimitIsStored(int letters, int emojis) {
         var agent = seedAgent();
         var taskId = seedTask(agent, "short", "every 1h");
-        var name = "n".repeat(255);
+        var name = "n".repeat(letters) + "\uD83D\uDD14".repeat(emojis);
 
         assertIsOk(PATCH("/api/tasks/" + taskId, "application/json", """
                 {"name": "%s"}

@@ -551,9 +551,11 @@ class TaskToolTest extends TransactionalUnitTest {
                 "got: " + result);
     }
 
-    @Test
-    void createTaskRefusesANameOverTheLimitAndStoresNothing() {
-        var name = "n".repeat(256);
+    /** The column counts an emoji as two characters, so 128 of them are one too many. */
+    @ParameterizedTest
+    @CsvSource({"256, 0", "0, 128"})
+    void createTaskRefusesANameOverTheLimitAndStoresNothing(int letters, int emojis) {
+        var name = "n".repeat(letters) + "\uD83D\uDD14".repeat(emojis);
 
         var result = execute("""
                 {"action":"createTask","name":"%s","schedule":"30m"}""".formatted(name));
@@ -564,9 +566,10 @@ class TaskToolTest extends TransactionalUnitTest {
         assertEquals(0, stub.schedules.size());
     }
 
-    @Test
-    void createTaskStoresANameOfExactlyTheLimit() {
-        var name = "n".repeat(255);
+    @ParameterizedTest
+    @CsvSource({"255, 0", "1, 127"})
+    void createTaskStoresANameOfExactlyTheLimit(int letters, int emojis) {
+        var name = "n".repeat(letters) + "\uD83D\uDD14".repeat(emojis);
 
         execute("""
                 {"action":"createTask","name":"%s","schedule":"30m"}""".formatted(name));

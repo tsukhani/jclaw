@@ -221,10 +221,12 @@ class ApiTasksControllerCreateTest extends FunctionalTest {
         assertStatus(400, resp);
     }
 
-    @Test
-    void rejectsANameOverTheLimitAndStoresNothing() {
+    /** The column counts an emoji as two characters, so 128 of them are one too many. */
+    @ParameterizedTest
+    @CsvSource({"256, 0", "0, 128"})
+    void rejectsANameOverTheLimitAndStoresNothing(int letters, int emojis) {
         var agentId = seedAgent();
-        var name = "n".repeat(256);
+        var name = "n".repeat(letters) + "\uD83D\uDD14".repeat(emojis);
 
         var resp = POST("/api/tasks", "application/json", """
                 {"agentId": %d, "name": "%s", "schedule": "2h"}
@@ -237,10 +239,11 @@ class ApiTasksControllerCreateTest extends FunctionalTest {
         assertEquals(0L, (long) Tx.run(() -> Task.count("name = ?1", name)));
     }
 
-    @Test
-    void acceptsANameOfExactlyTheLimit() {
+    @ParameterizedTest
+    @CsvSource({"255, 0", "1, 127"})
+    void acceptsANameOfExactlyTheLimit(int letters, int emojis) {
         var agentId = seedAgent();
-        var name = "n".repeat(255);
+        var name = "n".repeat(letters) + "\uD83D\uDD14".repeat(emojis);
 
         var resp = POST("/api/tasks", "application/json", """
                 {"agentId": %d, "name": "%s", "schedule": "2h"}
