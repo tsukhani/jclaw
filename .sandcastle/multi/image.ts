@@ -8,6 +8,7 @@ import * as path from "node:path";
 import { z } from "zod";
 import { FACTORY_HOME, HERE } from "../paths.ts";
 import type { EnsureImage, Image, Repository, SetUp } from "./contract.ts";
+import { withinMemory } from "./gate.ts";
 import { parseJson, plainJson } from "./settings.ts";
 
 export const TOOL = path.join(HERE, "node_modules/.bin/devcontainer");
@@ -245,8 +246,8 @@ const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 export const setUp: SetUp = async ({ settings: { setup, limits } }, exec) => {
   const seconds = Math.ceil(limits.commandMinutes * 60);
   const started = Date.now();
-  const { stdout, exitCode } = await exec(`timeout -k 10 ${seconds} sh -c ${quoted(setup)} > /tmp/setup.log 2>&1; code=$?; tail -n 40 /tmp/setup.log; exit $code`);
-  // Not by 124 alone: a command that ignores TERM ends with 137, as one stopped for its memory does.
+  const { exitCode, said } = await withinMemory(limits, exec, setup, `timeout -k 10 ${seconds} sh -c ${quoted(setup)} > /tmp/setup.log 2>&1; code=$?; tail -n 40 /tmp/setup.log; exit $code`);
+  // Not by 124 alone: a command that ignores TERM ends with 137, as one that is killed for another reason does.
   const late = exitCode === 124 || Date.now() - started >= seconds * 1000;
-  if (exitCode !== 0) throw new Error(`setup ${late ? `ran past its ${limits.commandMinutes} minutes` : `failed with exit code ${exitCode}`}:\n${stdout.trimEnd()}`);
+  if (exitCode !== 0) throw new Error(`setup ${late ? `ran past its ${limits.commandMinutes} minutes` : `failed with exit code ${exitCode}`}:\n${said.trimEnd()}`);
 };

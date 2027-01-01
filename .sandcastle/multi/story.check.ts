@@ -6,9 +6,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { FOUND_LABEL } from "../brief.ts";
-import { POINT, boardOf, boxes, brief, but, factory, fileOf, github, jira, killed, lastComment, list, once, phases, points, report, repository, ruling, seen, stands, stateOf, stopping, until, well, type Agent, type Turn } from "./check-factory.ts";
+import { POINT, boardOf, boxes, brief, but, factory, fileOf, github, jira, killed, lastComment, list, once, openBox, phases, points, report, repository, ruling, seen, stands, stateOf, stopping, until, well, type Agent, type Turn } from "./check-factory.ts";
 import { commit, gitIn } from "./check-repo.ts";
 import type { ReviewPoint } from "./contract.ts";
+import type { Parts } from "./loop.ts";
 import { UNLISTED } from "./review.ts";
 import { fitting } from "./story.ts";
 
@@ -589,6 +590,24 @@ test("a container whose setup fails is closed, and its story stops with what set
   await once(factory());
   assert.deepEqual(boxes.filter((b) => b.startsWith("agent/")), ["agent/am-AM-1 opened", "agent/am-AM-1 closed"]);
   assert.match(lastComment(ticket), /setup failed with exit code 3:\nno such package\n/);
+});
+
+test("a story whose first setup runs out of the container's memory says so on its ticket, with the limit to raise", async () => {
+  const ay = repository("ay", { setup: "sh setup.sh", limits: { memoryGb: 2, cpus: 1, commandMinutes: 1 } });
+  list(ay);
+  commit(ay.checkout, "main", { "setup.sh": "echo unpacking; touch ended; exit 137\n", ".gitignore": "junit.xml\nended\n" });
+  const ticket = jira.add("AY-1");
+  // This machine keeps no count of the processes it ended for want of memory, as a container does.
+  const counting: Parts["openBox"] = async (...asked) => {
+    const box = await openBox(well)(...asked);
+    const exec: typeof box.exec = (command, options) => box.exec(command.includes("memory.events") ? "echo oom_kill $(ls ended | wc -l)" : command, options);
+    return { ...box, exec };
+  };
+  await once(factory(well, { openBox: counting }));
+  assert.deepEqual([ticket.labels, phases("ay-AY-1"), stateOf("ay-AY-1")], [["afk", "afk-blocked"], [], "blocked"]);
+  assert.equal(lastComment(ticket).split("\n\nTimings: ")[0], `h3. AFK factory gave up
+Branch {{agent/ay-AY-1}}, in the factory's clone. the container ran out of its 2 GB of memory while "sh setup.sh" ran, so what it shows is not the story's doing. Raise limits.memoryGb in .software-factory.json
+unpacking`);
 });
 
 test("a gate first ends what the agent left running, and then sets up again", async () => {

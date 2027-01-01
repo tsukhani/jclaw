@@ -8,7 +8,7 @@ import { type TestContext, mock, test } from "node:test";
 import { commit, gitIn, newRepo } from "./check-repo.ts";
 import type { Repository } from "./contract.ts";
 import { type Inspected, type Run, accountOf, ensureImageWith, run, setUp } from "./image.ts";
-import { readSettings } from "./settings.ts";
+import { SETTINGS_PATH, readSettings } from "./settings.ts";
 
 const exampleFile = (file: string) => fs.readFileSync(path.join(import.meta.dirname, "examples/leaveflow", file), "utf8");
 const example = JSON.parse(exampleFile(".software-factory.json"));
@@ -407,22 +407,39 @@ test("a container gets the variables its file sets, with none of this machine's"
   });
 });
 
+// A container that answers setup after `ms`, and counts one more process ended for want of memory once it has when `ends`.
+const answering = (exitCode: number, { ms = 0, ends = false, commands = [] as string[] } = {}) => {
+  let ended = 3;
+  return async (command: string) => {
+    if (command.includes("memory.events")) return { stdout: `oom 9\noom_kill ${ended}\n`, exitCode: 0 };
+    commands.push(command);
+    if (ms) mock.timers.tick(ms);
+    if (ends) ended++;
+    return { stdout: "last line\n", exitCode };
+  };
+};
+const settingUp = (setup: string, commandMinutes: number) => ({ settings: { ...example, setup, limits: { memoryGb: 1.5, cpus: 1, commandMinutes } } }) as Repository;
+
 test("setup runs under its time limit, and one that fails gives the end of its output", async () => {
-  const repository = (setup: string, commandMinutes: number) => ({ settings: { ...example, setup, limits: { memoryGb: 1, cpus: 1, commandMinutes } } }) as Repository;
   const commands: string[] = [];
-  const answering = (exitCode: number) => async (command: string) => (commands.push(command), { stdout: "last line\n", exitCode });
-  await setUp(repository("echo 'a b' && true", 1.5), answering(0));
+  await setUp(settingUp("echo 'a b' && true", 1.5), answering(0, { commands }));
   assert.deepEqual(commands, [`timeout -k 10 90 sh -c 'echo '\\''a b'\\'' && true' > /tmp/setup.log 2>&1; code=$?; tail -n 40 /tmp/setup.log; exit $code`]);
-  await assert.rejects(setUp(repository("false", 15), answering(1)), new Error("setup failed with exit code 1:\nlast line"));
-  await assert.rejects(setUp(repository("sleep 9999", 15), answering(124)), new Error("setup ran past its 15 minutes:\nlast line"));
-  // One that ignores TERM ends as one stopped for its memory does, so the time tells them apart.
+  await assert.rejects(setUp(settingUp("false", 15), answering(1)), new Error("setup failed with exit code 1:\nlast line"));
+  await assert.rejects(setUp(settingUp("sleep 9999", 15), answering(124)), new Error("setup ran past its 15 minutes:\nlast line"));
+  // One that ignores TERM ends as one that is killed for another reason does, so the time tells them apart.
   mock.timers.enable({ apis: ["Date"] });
   try {
-    const after = (ms: number, exitCode: number) => async () => (mock.timers.tick(ms), { stdout: "last line\n", exitCode });
-    await assert.rejects(setUp(repository("trap '' TERM; sleep 9999", 15), after(900_000, 137)), new Error("setup ran past its 15 minutes:\nlast line"));
-    await assert.rejects(setUp(repository("eat-memory", 15), after(899_999, 137)), new Error("setup failed with exit code 137:\nlast line"));
-    await setUp(repository("slow-but-done", 15), after(900_000, 0));
+    await assert.rejects(setUp(settingUp("trap '' TERM; sleep 9999", 15), answering(137, { ms: 900_000 })), new Error("setup ran past its 15 minutes:\nlast line"));
+    await assert.rejects(setUp(settingUp("kill -9 $$", 15), answering(137, { ms: 899_999 })), new Error("setup failed with exit code 137:\nlast line"));
+    await setUp(settingUp("slow-but-done", 15), answering(0, { ms: 900_000 }));
   } finally {
     mock.timers.reset();
   }
+});
+
+test("a setup that ran out of the container's memory says so, with its limit, and one that went well all the same has not", async () => {
+  const outOfMemory = new Error(`the container ran out of its 1.5 GB of memory while "npm ci" ran, so what it shows is not the story's doing. Raise limits.memoryGb in ${SETTINGS_PATH}\nlast line`);
+  // Killed itself, or ended by the failure of a program it had started; short of memory it can run past its time too.
+  for (const exitCode of [137, 1, 124]) await assert.rejects(setUp(settingUp("npm ci", 15), answering(exitCode, { ends: true })), outOfMemory);
+  await setUp(settingUp("npm ci", 15), answering(0, { ends: true }));
 });

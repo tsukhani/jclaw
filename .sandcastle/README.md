@@ -509,10 +509,10 @@ A run that writes no report, an empty one or a cut-off one holds the story back.
 stopped at `commandMinutes`, and one that ends with an error though its report names no failing test. When `setup` or a
 run breaks off on the base branch too, nothing can be judged, and the story stops with that reason.
 
-**A command that ran the container out of memory stops the story too**, whatever its reports say, and the comment names
-the command and the limit. The agent gets no repair round: it would look for a fault the story does not have. Raise
-`limits.memoryGb`, then remove `afk-blocked`, and the story goes on with its branch. When the tests always fitted before,
-look at the story first: it may be what needs so much.
+**A command that ran the container out of memory stops the story too**, whatever its reports say, and so does the `setup`
+a container starts with. The comment names the command and the limit. The agent gets no repair round: it would look for a
+fault the story does not have. Raise `limits.memoryGb`, then remove `afk-blocked`, and the story goes on with its branch.
+When the tests always fitted before, look at the story first: it may be what needs so much.
 
 A failure the base branch has too makes a run end with an error, and that can hide a run that also broke off before its
 last test. So when such a run leaves out tests that the base branch runs, or skips a new one, they run again by name,
