@@ -1,4 +1,5 @@
 import agents.AgentRunner;
+import agents.BackgroundCompletion;
 import agents.DangerousActionGate;
 import agents.QueueDrainOrchestrator;
 import agents.ToolContext;
@@ -2550,6 +2551,37 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertEquals(List.of("user " + ASK, "assistant " + ConversationService.INTERRUPT_MARKER_CONTENT, "user " + NEXT,
                 "assistant " + REPLY), rows(convo.id));
         assertEquals(UNANSWERED, noteTheModelGot(), "JF-1821: the model is told that both are still open");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"telegram", "slack", "whatsapp"})
+    void aSubagentsCompletionWaitsForTheReplyToThePersonWhoStartedIt(String channel) throws Exception {
+        // The subagent's thread inherits the sender, so its wake carries the same id as the message being answered.
+        var convo = seedConversation(channel);
+        if ("whatsapp".equals(channel)) bindWhatsApp(convo.agent, true);
+        var release = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var turn = new RecordingSink();
+        try {
+            streamInGroup(convo, ASK, turn, "4242", true);
+            turn.awaitEvent("update Hel");
+            var notice = SeparateTx.run(() -> BackgroundCompletion.post(Conversation.findById(convo.id), "The subagent finished.",
+                    SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE, "{}").id);
+            onFreshThread(() -> DangerousActionGate.withSender("4242", () -> {
+                BackgroundCompletion.wake(convo.agent, convo, notice, true);
+                return null;
+            }));
+            assertEquals(1, ConversationQueue.getQueueSize(convo.id), "the completion waits");
+            assertEquals(List.of("update Hel"), turn.events(), "and stops nothing");
+        } finally {
+            release.countDown();
+        }
+        turn.awaitEnd();
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals("seal Hello", turn.events().getLast(), "the person's own question is answered");
+        assertEquals(List.of("user " + ASK, "user The subagent finished.", "assistant Hello", "assistant " + REPLY),
+                rows(convo.id), "in the order saved: the completion came in while the question was being answered");
     }
 
     /** What the newest turn is told beside {@link #NEXT} when it cut in on the reply to {@link #ASK}. */

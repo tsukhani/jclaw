@@ -684,7 +684,8 @@ public class ConversationQueue {
             if (!state.processing) return takeIdle(state, message, ownerCancel, ownerNotice);
             // Under the lock: the turn the sender is matched against cannot hand the conversation on meanwhile.
             // Its own sender's turn, in its own thread (JF-1403): a Slack conversation holds every thread of its channel.
-            boolean ownTurn = !interrupts && ownTurnInterrupts && message.senderId() != null
+            // A background completion is no message of the person's, though its thread inherited their id.
+            boolean ownTurn = !interrupts && ownTurnInterrupts && message.notice() == null && message.senderId() != null
                     && message.senderId().equals(state.ownerSender)
                     && Objects.equals(message.senderThread(), state.ownerThread);
             if (interrupts || ownTurn) return joinAtTheFront(state, conversationId, message, ownTurn);
