@@ -221,7 +221,7 @@ class TelegramTopicBindingTest extends FunctionalTest {
             deliver(transport, forum.bindingId, inTopic(MAPPED_TOPIC, QUESTION));
 
             var upload = uploadAnswering(forum.topicAgent);
-            assertEquals("the topic agent's numbers", formField(upload, "report"));
+            assertEquals("the topic agent's numbers", formField(upload, "report.txt"));
             assertEquals("7", formField(upload, "message_thread_id"));
         }
     }
@@ -236,7 +236,7 @@ class TelegramTopicBindingTest extends FunctionalTest {
             deliver(transport, forum.bindingId, inChat(FORUM, "supergroup", QUESTION));
 
             var upload = uploadAnswering(forum.bindingAgent);
-            assertEquals("the binding agent's numbers", formField(upload, "report"));
+            assertEquals("the binding agent's numbers", formField(upload, "report.txt"));
             assertNull(formField(upload, "message_thread_id"));
         }
     }
