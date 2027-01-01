@@ -3,6 +3,7 @@ package services;
 import agents.AgentRunner;
 import agents.RunCancelledException;
 import agents.TaskRunSink;
+import jakarta.persistence.LockModeType;
 import llm.LlmTypes;
 import models.Agent;
 import models.MessageRole;
@@ -762,25 +763,33 @@ public final class TaskExecutor {
      * is left intact because {@code Notification.sourceTaskId} is a plain id,
      * not a foreign key. Gated on reminder + one-shot type, so a recurring
      * reminder (which never completes) and every regular task (audit history
-     * preserved) are untouched. Best-effort — a failure is logged, never
-     * propagated into the fire path.
+     * preserved) are untouched. The stored task decides, not {@code task}, the
+     * one the fire loaded: an edit made while it was sent can have given it a
+     * new schedule, which the fire's completion then arms (JF-50). Best-effort
+     * — a failure is logged, never propagated into the fire path.
      */
     private static void autoDeleteIfRequested(Task task) {
-        if (!isReminder(task) || !task.autoDeleteOnComplete) return;
-        if (task.type != Task.Type.IMMEDIATE && task.type != Task.Type.SCHEDULED) return;
+        if (!isReminder(task) || task.type.recurring()) return;
         try {
-            Tx.run(() -> {
+            boolean deleted = Tx.run(() -> {
+                // Asked ahead of the locks, which a reminder that stays has no use for.
+                if (Task.count("id = ?1 AND autoDeleteOnComplete = true", task.id) == 0) return false;
                 var em = JPA.em();
-                // JCLAW-673: collect the transcript ids before the bulk DELETE so
+                // The transcript, the runs, then the task: the order a delete by hand takes the rows in. With the task
+                // first, the two could each hold what the other waits for.
+                List<Long> messageIds = em.createQuery(
+                        "SELECT m.id FROM TaskRunMessage m WHERE m.taskRun.task.id = :tid",
+                        Long.class)
+                        .setParameter("tid", task.id).setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
+                em.createQuery("SELECT r.id FROM TaskRun r WHERE r.task.id = :tid", Long.class)
+                        .setParameter("tid", task.id).setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
+                if (!deletesItself(TaskService.findLocked(task.id), task)) return false;
+                // JCLAW-673: the transcript ids are collected before the bulk DELETE so
                 // their TASK_RUN_MESSAGE full-text docs can be evicted — bulk JPQL
                 // deletes never fire TaskRunMessage.@PostRemove, nor does the Task
                 // delete fire Task.@PostRemove for its TASK doc.
                 ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.id = :tid", q -> q.setParameter("tid", task.id));
                 SubagentRegistry.deleteRunsStartedBy("r.task.id = :tid", q -> q.setParameter("tid", task.id));
-                List<Long> messageIds = em.createQuery(
-                        "SELECT m.id FROM TaskRunMessage m WHERE m.taskRun.task.id = :tid",
-                        Long.class)
-                        .setParameter("tid", task.id).getResultList();
                 em.createQuery("DELETE FROM TaskRunMessage m WHERE m.taskRun.task.id = :tid")
                         .setParameter("tid", task.id).executeUpdate();
                 em.createQuery("DELETE FROM TaskRun r WHERE r.task.id = :tid")
@@ -796,8 +805,9 @@ public final class TaskExecutor {
                     LuceneIndexer.remove(LuceneIndexer.Scope.TASK, taskId);
                     LuceneIndexer.commit(LuceneIndexer.Scope.TASK);
                 });
-                return null;
+                return true;
             });
+            if (!deleted) return;
             // No cancel here: this runs inside the fire, which holds the scheduled_tasks row, so
             // cancel always fails "currently executing"; what completes the fire removes it.
             EventLogger.info("TASK_MGMT_AUTO_DELETE",
@@ -809,5 +819,10 @@ public final class TaskExecutor {
                     "TaskExecutor.autoDeleteIfRequested: failed for Task id %d: %s"
                             .formatted(task.id, e.getMessage()));
         }
+    }
+
+    private static boolean deletesItself(@Nullable Task stored, Task fired) {
+        return stored != null && isReminder(stored) && stored.autoDeleteOnComplete
+                && !TaskSchedulingService.firesDiffer(fired, stored);
     }
 }

@@ -13,12 +13,15 @@ import com.github.kagkarlsson.scheduler.task.TaskInstanceId;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import jakarta.persistence.OptimisticLockException;
 import jobs.BootConsistencyCheck;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import models.Agent;
+import models.MessageRole;
 import models.Task;
 import models.TaskRun;
+import models.TaskRunMessage;
 import org.hibernate.Session;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -36,10 +39,12 @@ import services.ConfigService;
 import services.EventLogger;
 import services.JClawFailureHandler;
 import services.LostTaskDetector;
+import services.NotificationBus;
 import services.RestartCutOff;
 import services.TaskDeadExecutionHandler;
 import services.TaskExecutionHandler;
 import services.TaskExecutor;
+import services.TaskLifecycleEvents;
 import services.TaskRunRegistry;
 import services.TaskSchedulingService;
 import services.TaskSchedulingServiceTestHooks;
@@ -67,12 +72,15 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * JF-50: an edit of a task's schedule that lands while a fire of it runs is what the task follows once that fire ends,
  * whichever door the edit came through and however the fire ends. The edit itself can change neither the status, which
  * is RUNNING, nor the scheduler row, which the fire holds. A task canceled meanwhile stays canceled, and a fire that a
- * stop of JClaw cut off is left for the next start to close.
+ * stop of JClaw cut off is left for the next start to close. A reminder that deletes itself once it is sent is kept when
+ * it was given a new schedule meanwhile.
  *
  * <p>JF-1803: a one-shot whose run is canceled ends canceled, so that the orphan sweep does not arm it again, unless it
  * was given a new schedule or a run-now waits for that run to end.
@@ -98,6 +106,9 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
 
     /** The ways a canceled task is brought back. */
     private enum Revival { RUN, REENABLE, RUN_BY_TOOL }
+
+    /** How far a delete by hand has come. */
+    private enum Midway { THE_TRANSCRIPT_IS_GONE, THE_RUNS_ARE_GONE }
 
     /** How the model answers a fire: with text, with a 400, or with a 200 that holds no choices, which is retryable. */
     private enum Model { ANSWERS, REFUSES, SAYS_NOTHING }
@@ -1068,7 +1079,191 @@ class TaskEditedDuringItsFireTest extends FunctionalTest {
                 "Task id " + task + ": could not check for a schedule edit made while it ran: ")).count());
     }
 
+    @Test
+    void aReminderThatDeletesItselfIsGoneOnceItIsDelivered() {
+        var task = reminderOn("now");
+
+        send(task, Supplier::get);
+
+        assertNull(stored(task));
+        assertNull(row.fireAt);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "now, API, " + NINE_DAILY + ", CRON, ACTIVE",
+            "now, TOOL, " + NINE_DAILY + ", CRON, ACTIVE",
+            "now, TOOL, " + LATER + ", SCHEDULED, PENDING",
+            LATER + ", API, 2099-07-01T09:00, SCHEDULED, PENDING"
+    })
+    void aReminderGivenANewScheduleWhileItIsSentIsKeptAndFiresOnIt(String from, Door door, String to, Task.Type type,
+                                                                    Task.Status waiting) {
+        var task = reminderOn(from);
+
+        send(task, rest -> {
+            edit(task, door, to);
+            return rest.get();
+        });
+
+        assertKeptOnItsNewSchedule(task, type, waiting);
+    }
+
+    @ParameterizedTest
+    @CsvSource({NINE_DAILY + ", CRON, ACTIVE", LATER + ", SCHEDULED, PENDING"})
+    void aReminderWhoseNewScheduleIsBeingSavedAsItsDeleteIsDecidedIsKeptAndFiresOnIt(String to, Task.Type type,
+                                                                                      Task.Status waiting) {
+        var task = reminderOn("now");
+
+        send(task, rest -> RaceFixture.whileSaving(() -> patchReadBefore(task, """
+                {"schedule": "%s"}""".formatted(to), () -> {}), rest));
+
+        assertKeptOnItsNewSchedule(task, type, waiting);
+    }
+
+    @Test
+    void anEditSavedOnceItsReminderHasDeletedItselfFailsAndArmsNothing() {
+        var task = reminderOn("now");
+
+        send(task, rest -> {
+            var ended = new AtomicReference<Ending>();
+            var patch = """
+                    {"schedule": "%s"}""".formatted(NINE_DAILY);
+            Runnable deleted = () -> apart(() -> ended.set(rest.get()));
+            assertThrows(OptimisticLockException.class, () -> patchReadBefore(task, patch, deleted));
+            return ended.get();
+        });
+
+        assertNull(stored(task));
+        assertNull(row.fireAt);
+    }
+
+    /** As the checkbox on the Reminders page does. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aReminderToldWhileItIsSentWhetherToDeleteItselfDoesAsItWasTold(boolean deletesItself) {
+        var task = reminderOn("now", !deletesItself);
+
+        send(task, rest -> {
+            assertIsOk(PatchFixture.patch(newRequest(), "/api/tasks/" + task, """
+                    {"autoDeleteOnComplete": %b}""".formatted(deletesItself)));
+            return rest.get();
+        });
+
+        assertEquals(deletesItself ? 0 : 1, Tx.run(() -> Task.count("id = ?1", task)));
+        assertNull(row.fireAt);
+    }
+
+    @Test
+    void aReminderThatStaysDoesNotWaitForItsRunsRow() {
+        var task = reminderOn("now", false);
+
+        var failed = loggedOfAFailedDelete(() -> send(task, rest -> RaceFixture.whileHolding(
+                () -> JPA.em().createQuery("UPDATE TaskRun SET outputSummary = 'Held' WHERE task.id = :id")
+                        .setParameter("id", task).executeUpdate(), rest)));
+
+        assertEquals(List.of(), failed);
+        assertEquals(1, Tx.run(() -> Task.count("id = ?1", task)));
+    }
+
+    /** It takes the transcript, the runs and then the task: with the fire in another order, each waits for the other. */
+    @ParameterizedTest
+    @EnumSource(Midway.class)
+    void aDeleteByHandThatIsMidwayAsTheReminderIsToDeleteItselfGoesThrough(Midway midway) {
+        var task = reminderOn("now");
+
+        var failed = loggedOfAFailedDelete(() -> send(task, rest -> {
+            var ending = new AtomicReference<CompletableFuture<Ending>>();
+            Runnable theFireGoesOn = () -> {
+                ending.set(RaceFixture.fork(rest));
+                RaceFixture.awaitASessionWaitingOnThisTransaction();
+            };
+            if (midway == Midway.THE_TRANSCRIPT_IS_GONE) addATranscript(task);
+            Tx.run(() -> {
+                Task byHand = Task.findById(task);
+                switch (midway) {
+                    case THE_TRANSCRIPT_IS_GONE -> {
+                        // What the delete below does first, done ahead of it so that the fire meets it at that point.
+                        JPA.em().createQuery("DELETE FROM TaskRunMessage").executeUpdate();
+                        theFireGoesOn.run();
+                    }
+                    case THE_RUNS_ARE_GONE -> row.beforeTheNextCall = theFireGoesOn;
+                }
+                TaskWriteService.deleteWithHistory(byHand);
+            });
+            return ending.get().orTimeout(WAIT_SECONDS, TimeUnit.SECONDS).join();
+        }));
+
+        assertEquals(List.of(), failed);
+        assertNull(stored(task));
+    }
+
     // === Helpers ===
+
+    private static List<EventLogger.Captured> loggedOfAFailedDelete(Runnable body) {
+        return EventLogger.captureMatchingForTest(
+                e -> e.message().startsWith("TaskExecutor.autoDeleteIfRequested: failed "), _ -> body.run());
+    }
+
+    private static void addATranscript(Long taskId) {
+        Tx.run(() -> {
+            var message = new TaskRunMessage();
+            message.taskRun = TaskRun.find("task.id = ?1", taskId).first();
+            message.turnIndex = 0;
+            message.role = MessageRole.ASSISTANT;
+            message.content = "Hello.";
+            message.save();
+        });
+    }
+
+    private Long reminderOn(String schedule) {
+        return reminderOn(schedule, true);
+    }
+
+    private Long reminderOn(String schedule, boolean deletesItself) {
+        var task = taskOn(schedule);
+        Tx.run(() -> {
+            Task stored = Task.findById(task);
+            stored.payloadType = "reminder";
+            stored.autoDeleteOnComplete = deletesItself;
+            stored.delivery = "web";
+            stored.save();
+        });
+        return task;
+    }
+
+    /**
+     * Fires the reminder and, once it is delivered but before the fire decides whether to delete it, {@code meanwhile}:
+     * its argument lets the fire go on and answers how the fire's run ended.
+     */
+    private void send(Long taskId, Function<Supplier<Ending>, Ending> meanwhile) {
+        var delivered = new CountDownLatch(1);
+        var mayGoOn = new CountDownLatch(1);
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (!TaskLifecycleEvents.BUS_DELIVERY_SETTLED.equals(type) || !taskId.equals(data.get("taskId"))) return;
+            delivered.countDown();
+            RaceFixture.awaitLatch(mayGoOn);
+        });
+        try {
+            var execution = picked(taskId);
+            var body = start(execution, () -> {});
+            RaceFixture.awaitLatch(delivered);
+            end(execution, meanwhile.apply(() -> {
+                mayGoOn.countDown();
+                return body.orTimeout(WAIT_SECONDS, TimeUnit.SECONDS).join();
+            }));
+        } finally {
+            mayGoOn.countDown();
+            unsubscribe.run();
+        }
+    }
+
+    private void assertKeptOnItsNewSchedule(Long taskId, Task.Type type, Task.Status waiting) {
+        assertEquals(1, Tx.run(() -> Task.count("id = ?1", taskId)), "the reminder was deleted");
+        assertEquals(List.of(type, waiting), typeAndStatus(taskId));
+        assertArmedByItsSchedule(taskId);
+        var run = Tx.run(() -> TaskRun.find("task.id = ?1", taskId).<TaskRun>first());
+        assertEquals(TaskRun.DeliveryStatus.DELIVERED, run.deliveryStatus);
+    }
 
     private void answerOnceReleased(HttpExchange exchange) throws IOException {
         asked.countDown();

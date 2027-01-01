@@ -230,7 +230,7 @@ public final class TaskSchedulingService {
         }
     }
 
-    private static boolean firesDiffer(Task before, Task after) {
+    static boolean firesDiffer(Task before, Task after) {
         return before.type != after.type
                 || !Objects.equals(before.scheduledAt, after.scheduledAt)
                 || !Objects.equals(before.cronExpression, after.cronExpression)
