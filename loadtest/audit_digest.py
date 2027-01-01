@@ -14,8 +14,8 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-OUT = Path(sys.argv[1])
-JFR = sys.argv[2]
+OUT = Path()  # main sets both
+JFR = ""
 PASSES = ("mock1", "mock2", "real")
 SNAPSHOTS = ("baseline", "after-mock1", "after-mock2", "after-real")
 BEFORE = {"mock1": "baseline", "mock2": "after-mock1", "real": "after-mock2"}
@@ -185,34 +185,39 @@ def snapshot(tag):
     return s
 
 
+FIELDS = (("heap_mb", "live heap MB (histogram)"), ("committed_mb", "committed heap MB"),
+          ("metaspace_mb", "metaspace MB"), ("classes", "classes"), ("loaders", "class loaders"),
+          ("platform_threads", "platform threads"), ("virtual_threads", "virtual threads"),
+          ("fds", "open fds"), ("rss_mb", "RSS MB"), ("rss_outside_heap_mb", "RSS outside heap MB"))
+
+
+def changed_entries(snaps, tags):
+    """The threads, connections and fds whose count differs between the snapshots named in tags."""
+    out = []
+    for key, label in (("platform_families", "Platform thread families"),
+                       ("virtual_sites", "Virtual threads by parking site (first JClaw frame)"),
+                       ("tcp", "TCP connections"), ("fd_types", "fd types")):
+        names = set().union(*(snaps[t][key] for t in tags))
+        changed = [n for n in names if len({snaps[t][key][n] for t in tags}) > 1]
+        out += [f"### {label}: entries whose count changed", ""]
+        if not changed:
+            out += ["None.", ""]
+            continue
+        changed.sort(key=lambda n: -abs(snaps[tags[-1]][key][n] - snaps[tags[0]][key][n]))
+        out += [table(("entry", *tags), [(n, *(snaps[t][key][n] for t in tags)) for n in changed[:20]]), ""]
+    return out
+
+
 def snapshot_section(snaps):
     out = ["## Settled state (two GC.run 5 s apart before each reading)", ""]
-    fields = (("heap_mb", "live heap MB (histogram)"), ("committed_mb", "committed heap MB"),
-              ("metaspace_mb", "metaspace MB"), ("classes", "classes"), ("loaders", "class loaders"),
-              ("platform_threads", "platform threads"), ("virtual_threads", "virtual threads"),
-              ("fds", "open fds"), ("rss_mb", "RSS MB"), ("rss_outside_heap_mb", "RSS outside heap MB"))
     rows = []
-    for key, label in fields:
+    for key, label in FIELDS:
         vals = [snaps[t].get(key) for t in SNAPSHOTS]
         fmt = [f"{v:.0f}" if isinstance(v, float) else ("?" if v is None else v) for v in vals]
         d = [f"{b - a:+.0f}" if a is not None and b is not None else "?" for a, b in zip(vals, vals[1:])]
         rows.append((label, *fmt, *d))
     out += [table(("measure", *SNAPSHOTS, "Δ mock1", "Δ mock2", "Δ real"), rows), ""]
-
-    for key, label in (("platform_families", "Platform thread families"),
-                       ("virtual_sites", "Virtual threads by parking site (first JClaw frame)"),
-                       ("tcp", "TCP connections"), ("fd_types", "fd types")):
-        names = set().union(*(snaps[t][key] for t in SNAPSHOTS))
-        changed = [n for n in names if len({snaps[t][key][n] for t in SNAPSHOTS}) > 1]
-        out.append(f"### {label}: entries whose count changed")
-        out.append("")
-        if not changed:
-            out += ["None.", ""]
-            continue
-        changed.sort(key=lambda n: -abs(snaps["after-real"][key][n] - snaps["baseline"][key][n]))
-        out += [table(("entry", *SNAPSHOTS), [(n, *(snaps[t][key][n] for t in SNAPSHOTS))
-                                             for n in changed[:20]]), ""]
-    return out
+    return out + changed_entries(snaps, SNAPSHOTS)
 
 
 # ─── Class histograms ───
@@ -378,6 +383,8 @@ def log_section():
 
 
 def main():
+    global OUT, JFR
+    OUT, JFR = Path(sys.argv[1]), sys.argv[2]
     env = read("env.txt")
     max_heap = int(re.search(r"MaxHeapSize=(\d+)", env)[1]) / 2 ** 20 if "MaxHeapSize=" in env else 0
     soft_max = re.search(r"SoftMaxHeapSize=(\d+)", env)
@@ -399,4 +406,5 @@ def main():
     print("\n".join(lines))
 
 
-main()
+if __name__ == "__main__":
+    main()

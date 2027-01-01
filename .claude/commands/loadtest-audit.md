@@ -1,13 +1,15 @@
 ---
-description: Load-test the running JClaw backend with jclaw.sh's harness (two mock passes and one real-provider pass) while sampling the JVM, and report JClaw's own memory leaks and memory or performance bottlenecks. Provider latency is out of scope.
-argument-hint: "[--provider P --model M] [--concurrency N --turns N]   (sizes the real pass; default openrouter nvidia/nemotron-3.5-lightning, 10 x 5)"
+description: Load-test the running JClaw backend (two mock passes, one real-provider pass) while sampling the JVM, and report its own memory leaks, those that built up since it started included, and its bottlenecks. Provider latency is out of scope.
+argument-hint: "[slow]  or  [--provider P --model M] [--concurrency N --turns N]   (sizes the real pass; default openrouter nvidia/nemotron-3.5-lightning, 10 x 5)"
 ---
 
 # JClaw load-test audit
 
-Answer one question: **under load, does JClaw leak memory, run short of memory, or add latency of its own?** The evidence comes from `loadtest/audit.sh`, which drives `./jclaw.sh loadtest` against the backend on :9000 and watches that JVM throughout; you judge the digest it writes. Use `/usr/bin/git` for any git invocation.
+Answer two questions: **under load, does JClaw leak memory, run short of memory, or add latency of its own?** And **has anything grown since it started that a few minutes of chat would not show?** The evidence comes from `loadtest/audit.sh`, which drives `./jclaw.sh loadtest` against the backend on :9000, watches that JVM throughout, and reads what the JVM recorded before the load; you judge the digest it writes. Use `/usr/bin/git` for any git invocation.
 
 **Real-pass arguments:** `$ARGUMENTS`. Empty means `openrouter` / `nvidia/nemotron-3.5-lightning` at concurrency 10 × 5 turns: the cheapest paid nemotron chat model there (2.5 US cents per million tokens in, 10 out), well under a cent per run. The `:free` variants' per-minute and daily caps refuse concurrent calls. The mock passes are always 100 × 50.
+
+**`slow` alone** answers only the second question: run the collector with `--slow-only` in place of the arguments. It takes about 15 seconds, puts no load on the instance and calls no provider. Judge its digest by *Slow leaks* in Phase 3, skip every other check, and report only those rows. **Its best moment is just before a restart, when the JVM has been up longest**: a restart begins again from zero, so a run soon after one settles nothing. It does keep the first snapshot, which a second run on the same JVM, after a day or more of ordinary use, needs to name the types that grew.
 
 ## The rule that governs this command
 
@@ -43,9 +45,9 @@ Run it with `run_in_background: true` and wait for the completion notification; 
 2. Makes one real call (c=1 × 1) to prove the provider and model work before spending anything else.
 3. Starts a 2 s sampler (heap used, RSS, OS threads, fds, TCP ESTABLISHED / CLOSE_WAIT) tagged by phase.
 4. Takes a **settled snapshot** (`GC.run` twice, 5 s apart; one call does not reliably finish a ZGC cycle), then runs **mock1**, **mock2** and **real**. Each pass gets its own JFR recording (`settings=profile`), a slice of `logs/application.log`, and a settled snapshot afterwards: heap, class histogram, metaspace, platform and virtual threads, `lsof`.
-5. Renders JFR views and writes `digest.md`.
+5. Renders JFR views and writes `digest.md`, which ends with *Slow leaks*: the live heap since the JVM started, from `logs/gc.log`, and what grew since earlier audits of this JVM. The first snapshot, taken before any load, is kept in `logs/slow-leaks/<pid>-<start time>/` for the next audit to compare with. A new JVM's first audit deletes the last one's, since two processes do not compare.
 
-**Exit codes:** 2 means usage error or no backend: report it and stop. 3 means the smoke call failed: quote the error from `smoke.out` and stop, because the provider or model is unusable, which is not a JClaw finding unless the error came from JClaw itself (a 500 from `/api/metrics/loadtest`). 4 means the backend died mid-run, which is the most serious possible finding: look for a `logs/heap-oom-<start time>-<pid>.hprof` (the JVM runs `-XX:+HeapDumpOnOutOfMemoryError`), a `logs/hs_err-<start time>-<pid>.log`, and the tail of `logs/application.log`.
+**Exit codes:** 2 means usage error or no backend: report it and stop. 3 means the smoke call failed: quote the error from `smoke.out` and stop, because the provider or model is unusable, which is not a JClaw finding unless the error came from JClaw itself (a 500 from `/api/metrics/loadtest`). 4 means the backend died mid-run, which is the most serious possible finding: look for a `data/heap-dumps/heap-oom-<start time>-<pid>.hprof` (the JVM runs `-XX:+HeapDumpOnOutOfMemoryError`), a `logs/hs_err-<start time>-<pid>.log`, and the tail of `logs/application.log`.
 
 Keep a real pass under 30 minutes (`jclaw.sh` gives a real run 1800 s before its client gives up, while the server keeps going) and within 100 × 50, the endpoint's limits.
 
@@ -58,6 +60,8 @@ Read `$OUT/digest.md`. Before any verdict, confirm the harness measured what it 
 3. **Every JFR has execution samples and GC cycles.** A recording with none measured nothing.
 4. **The mock honored its stub.** `ttft above stub` on the mock passes should be single-digit ms. Hundreds of ms is either a JClaw finding or a broken harness; `queue_wait` and `dispatcher_wait` tell you which.
 5. **The host was not saturated.** JFR's machine CPU sitting far above the JVM's is normal on a workstation: the validation run averaged 52% machine against 6% JVM and still met its stub to within 0.4 ms. Only machine CPU near 100% (a mean above ~85%) makes timing unreliable, and even then the mock proves the point directly: if it still met its stub (check 4) and wall clock stayed within 1.10× ideal, the host kept up. If it did not, say so and keep only the memory verdicts, which do not depend on timing.
+
+6. **The slow-leak table covers the time the JVM has been up.** Its `Readings` are full collections, several an hour even when JClaw is idle. None, or a table that ends hours before `Up`, means the log's format or place changed, not that the heap is flat.
 
 If a check fails, name it and withhold the verdicts that depended on it.
 
@@ -93,6 +97,25 @@ Never take the live set from `GC.heap_info`'s "used". Under ZGC it includes what
 - **Sockets to the mock provider's port (127.0.0.1:19999) after a mock pass.** Teardown stops the mock server while OkHttp's LLM pool (`HttpFactories`: 64 idle connections, 5-minute keep-alive) still holds its idle connections to it. They show as `CLOSE_WAIT`, and on macOS later as `CLOSED` with the fd still open, until the pool evicts them. The count is capped at 64. It is a finding only when it exceeds 64, involves any other peer, or has not cleared 5 minutes after the last pass (`lsof -nP -a -p <pid> -iTCP | grep -c ':19999'`).
 - **ESTABLISHED connections after a pass**: the harness's own keep-alive connections to :9000, and to the provider host after the real pass, bounded by the same pools.
 
+### Slow leaks
+
+The mock passes find what each chat request keeps. They cannot find what builds up over days, or through voice, printing, images, channels and scheduled jobs, since they do none of those. What the instance has done since it started can, and the GC log has recorded it all along.
+
+| Check | Digest source | Healthy | Finding |
+| --- | --- | --- | --- |
+| Live heap since the start | "Live heap since the JVM started", column `lowest live MB` and the two lines under it | flat after the first hours, or a step with a flat line after it: a feature used for the first time loads its classes and fills its caches once | up 24 h or more, and the second half still climbs by about 25 MB a day or more, over most of its rows rather than in one |
+| Types that grew | "Classes that grew between every two snapshots" | library types with a flat live heap, and JClaw types inside the bound their code sets | a JClaw type that grew between every two snapshots a day or more apart and has no bound in the code, even with a flat heap |
+| Metaspace, classes and loaders | the first table, and "Measures" | a step when a feature is first used | classes or loaders that climb in every row |
+| Threads, connections and fds | "Measures", and the tables of changed entries | back to the same count | a family, peer or parking site that grew between every two snapshots |
+| Memory outside the heap | `process memory outside the heap MB` | moves both ways: the heap's own cached pages are in the process's memory | more than ~150 MB a day across three snapshots, with a flat live heap: unconfirmed, as the RSS note above says |
+| Programs JClaw started | "Processes under it that grew by 20 MB or more" | a sidecar that loaded a model keeps it until it idles out | a sidecar that grew between every two snapshots. Match the pid to its sidecar by the port it listens on (`lsof -nP -a -p <pid> -iTCP -sTCP:LISTEN`), never by its arguments, which can hold a secret. An MCP server's memory is its author's: one line of context |
+
+- **Under 24 hours up, every row here is *Not measured*, and the report says so in its first line.** Nothing found is then no all-clear. Say how long it has been up, give the numbers, and offer `/loadtest-audit slow` for just before the next restart. Six hours on a healthy instance read as +77 MB a day, all of it one 15 MB step in the hour a feature was first used, when metaspace rose by 7 MB too (2027-01-01).
+- **With one snapshot, no row names a type.** "JClaw types with the most live instances now" is then the only hint: read the code of any whose count is far above what it holds by design.
+- **An earlier audit, an e2e run or a busy day shows as a step**, and the caches the load test fills take up to two hours to clear. Compare the rows before and after it, not across it.
+- **The hours leave out sleep**, since the JVM's clock stops while the Mac sleeps.
+- **The log holds about four days** of a quiet instance, five files of 10 MB. When the digest says it no longer reaches the start, the trend covers what is left.
+
 ### Memory bottlenecks
 
 | Check | Digest source | Healthy | Finding |
@@ -125,6 +148,7 @@ On the real pass, the JClaw-owned surface is what the stub never exercises: stre
 
 Only for rows judged a finding:
 
+- **Slow leak:** the snapshots name the type, not its holder. Take the heap dump below, and open MAT's path to GC roots for the type that grew. With a climbing heap and only one snapshot, take the second one first: a dump shows what is big, not what grows.
 - **Leak candidate:** find what retains it. `jfr view memory-leaks-by-site <pass>.jfr` gives the allocation site. For the retention path, take one heap dump (`jcmd <pid> GC.heap_dump "$OUT/leak.hprof"`; tell the user first, since it pauses the JVM for about a second per 100 MB of live heap and the file holds in-memory secrets, so it stays local), then run Eclipse MAT's leak-suspects report on it headless: `/Applications/MemoryAnalyzer.app/Contents/Eclipse/ParseHeapDump.sh "$OUT/leak.hprof" org.eclipse.mat.api:suspects` writes `$OUT/leak_Leak_Suspects.zip`, whose suspect pages name the retaining field. The report carries the JVM's system properties, so it stays local too, and MAT's heap is capped by `-Xmx` in `Contents/Eclipse/MemoryAnalyzer.ini` (1 GB as installed), which a larger dump needs raised. Name the retaining JClaw field or collection as `file:line`.
 - **CPU hotspot:** read full stacks with `jfr print --events jdk.ExecutionSample --stack-depth 64 <pass>.jfr`. The default depth of 5 frames attributes everything to library code.
 - **Pinning or contention:** the view files name the site. Open the JClaw frame.
@@ -132,11 +156,11 @@ Only for rows judged a finding:
 
 ## Phase 5 — Report, and stop
 
-1. **Verdict, first line.** Either "No JClaw-attributable leaks, memory bottlenecks or performance bottlenecks" plus the load shape (mock 100 × 50 twice; real `<provider>/<model>` c × t), or the number of findings.
+1. **Verdict, first line.** Either "No JClaw-attributable leaks, memory bottlenecks or performance bottlenecks" plus the load shape (mock 100 × 50 twice; real `<provider>/<model>` c × t) and the hours of uptime the slow-leak check covered, or the number of findings.
 2. **Checks table:** every check from Phase 3, passed or not: `Area | Check | Measured | Verdict` (OK / Finding / Not measured).
 3. **Findings, only if any:** `# | Area | Evidence | Why it is JClaw's | Site (file:line) | Severity`.
 4. **Provider context, one line:** the real pass's ttft mean, tokens/s, and any provider-side errors with their class.
-5. **Caveats:** host load, if Phase 2 flagged it, and what this harness does not exercise: it drives the chat page's path (`POST /api/chat/turn`, read from the conversation stream) through the `__loadtest__` agent only, with no tools, no channels (Telegram, Slack, WhatsApp), no sidecars, and vector recall switched off for the run by the endpoint (the keyword leg still runs). The prompts are short, so compaction and context-window trimming are barely exercised.
+5. **Caveats:** host load, if Phase 2 flagged it, and what the load does not exercise (the slow-leak check covers these only as far as the instance used them since it started): it drives the chat page's path (`POST /api/chat/turn`, read from the conversation stream) through the `__loadtest__` agent only, with no tools, no channels (Telegram, Slack, WhatsApp), no sidecars, and vector recall switched off for the run by the endpoint (the keyword leg still runs). The prompts are short, so compaction and context-window trimming are barely exercised.
 6. **Artifacts:** `$OUT`, including `digest.md` and the three `.jfr` files, which open in JDK Mission Control.
 
 Then **stop and ask which findings to pursue.** Make no edits until the user chooses.

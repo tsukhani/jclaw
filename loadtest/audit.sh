@@ -3,17 +3,19 @@
 # mock passes and one real-provider pass through `jclaw.sh loadtest`, with the
 # backend JVM sampled every 2 s, one JFR recording per pass, and a settled snapshot
 # (heap, class histogram, metaspace, threads, fds) before the first pass and after
-# each. Ends by writing digest.md via audit_digest.py. Never starts, stops or
-# restarts the backend.
+# each. Ends by writing digest.md via audit_digest.py and slow_leaks.py. Never starts,
+# stops or restarts the backend.
 #
 # Usage: loadtest/audit.sh <new-out-dir> [--provider P] [--model M] [--concurrency N] [--turns N]
+#        loadtest/audit.sh <new-out-dir> --slow-only
 #   --concurrency/--turns size the real pass (default 10 x 5); the mock passes are 100 x 50.
+#   --slow-only takes the first snapshot and reports what grew since the JVM started, with no load.
 # Exit: 0 collected, 2 usage or no backend, 3 the smoke call failed, 4 the backend died.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-USAGE="usage: loadtest/audit.sh <new-out-dir> [--provider P] [--model M] [--concurrency N] [--turns N]"
+USAGE="usage: loadtest/audit.sh <new-out-dir> [--provider P] [--model M] [--concurrency N] [--turns N] | --slow-only"
 [[ $# -ge 1 ]] || { echo "$USAGE" >&2; exit 2; }
 OUT=$1
 shift
@@ -22,15 +24,18 @@ PROVIDER=openrouter
 MODEL=nvidia/nemotron-3.5-lightning
 REAL_C=10
 REAL_T=5
+SLOW_ONLY=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --provider) PROVIDER=$2; shift 2 ;;
         --model) MODEL=$2; shift 2 ;;
         --concurrency) REAL_C=$2; shift 2 ;;
         --turns) REAL_T=$2; shift 2 ;;
+        --slow-only) SLOW_ONLY=1; shift ;;
         *) echo "$USAGE" >&2; exit 2 ;;
     esac
 done
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 MOCK_C=100
 MOCK_T=50
 PROMPTS=loadtest/prompts.txt
@@ -99,6 +104,16 @@ sample_loop() {
     done
 }
 
+# Every process's pid, parent, memory and name, never its arguments, which can hold a secret.
+# On macOS ps leaves out compressed pages (JF-1501), and top reports the footprint.
+processes() {
+    if [[ "$(uname)" == Darwin ]]; then
+        top -l 1 -stats pid,ppid,mem,command | awk '$1 ~ /^[0-9]+$/'
+    else
+        ps -eo pid=,ppid=,rss=,comm= | awk '{ $3 = $3 "K"; print }'
+    fi
+}
+
 # One GC.run does not reliably complete a ZGC cycle: two, 5 s apart, before reading the live set.
 snapshot() {
     local tag=$1
@@ -113,6 +128,21 @@ snapshot() {
     "$JCMD" "$PID" Thread.dump_to_file -format=json "$OUT/$tag.threads.json" > /dev/null
     lsof -nP -p "$PID" > "$OUT/$tag.lsof.txt" 2>/dev/null || true
     ps -o rss= -p "$PID" | tr -d ' ' > "$OUT/$tag.rss.txt"
+}
+
+# A later audit of the same process compares this snapshot with its own, so it outlives $OUT.
+# Snapshots of different processes do not compare, so an ended process's are dropped.
+keep_baseline() {
+    local started other
+    "$JCMD" "$PID" VM.uptime > "$OUT/baseline.uptime.txt"
+    processes > "$OUT/baseline.processes.txt"
+    started=$(ps -o lstart= -p "$PID" | tr -cs '[:alnum:]' '-')
+    KEPT=logs/slow-leaks/$PID-${started%-}
+    for other in logs/slow-leaks/*/; do
+        if [[ -d "$other" && "${other%/}" != "$KEPT" ]]; then rm -rf "${other%/}"; fi
+    done
+    mkdir -p "$KEPT/$STAMP"
+    cp "$OUT"/baseline.* "$KEPT/$STAMP/"
 }
 
 alive() {
@@ -148,11 +178,24 @@ run_pass() {
     echo "pid=$PID jdk=$JDK_BIN"
     echo "version=$(sed -n 's/^application\.version=//p' conf/application.conf)"
     echo "head=$(git rev-parse --short HEAD 2>/dev/null || true)"
-    echo "mock=${MOCK_C}x${MOCK_T} real=$PROVIDER/$MODEL ${REAL_C}x${REAL_T}"
+    if [[ -z "$SLOW_ONLY" ]]; then
+        echo "mock=${MOCK_C}x${MOCK_T} real=$PROVIDER/$MODEL ${REAL_C}x${REAL_T}"
+    fi
     echo "cpus=$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
     echo "load-before=$(uptime)"
     "$JCMD" "$PID" VM.flags
 } > "$OUT/env.txt"
+
+if [[ -n "$SLOW_ONLY" ]]; then
+    echo "==> snapshot"
+    snapshot baseline
+    keep_baseline
+    python3 loadtest/slow_leaks.py "$KEPT" > "$OUT/digest.md"
+    cat "$OUT/digest.md"
+    echo
+    echo "==> artifacts: $OUT"
+    exit 0
+fi
 
 echo "==> smoke: one real call to $PROVIDER/$MODEL"
 echo smoke > "$OUT/.phase"
@@ -169,6 +212,7 @@ SAMPLER=$!
 
 echo "==> baseline snapshot"
 snapshot baseline
+keep_baseline
 echo "==> mock1 (${MOCK_C}x${MOCK_T})"
 run_pass mock1 --concurrency "$MOCK_C" --turns "$MOCK_T" --prompts "$PROMPTS"
 echo "==> mock2 (${MOCK_C}x${MOCK_T})"
@@ -191,6 +235,7 @@ for tag in mock1 mock2 real; do
 done
 
 python3 loadtest/audit_digest.py "$OUT" "$JDK_BIN/jfr" > "$OUT/digest.md"
+python3 loadtest/slow_leaks.py "$KEPT" >> "$OUT/digest.md"
 cat "$OUT/digest.md"
 echo
 echo "==> artifacts: $OUT"

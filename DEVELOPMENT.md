@@ -337,7 +337,7 @@ These need a JClaw instance on port 9000, and none of them starts or stops one u
 | `/e2e-audit` | Do the browser tests pass, and is each failure the app's or the test's? | outdated tests, after you approve |
 | `/perf-audit` | Do the pages load and respond quickly? | the pages you choose to fix |
 | `/wcag-audit` | Can everyone read and use the pages (WCAG 2.2 AA)? | fixes you approve, on a branch of its own |
-| `/loadtest-audit` | Does the backend leak memory or slow down under load? | nothing |
+| `/loadtest-audit` | Does the backend leak memory, under load or over days, or slow down under load? | nothing |
 
 **The agent setup itself**
 
