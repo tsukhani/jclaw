@@ -5,6 +5,8 @@ import channels.ChannelTransport;
 import channels.TelegramChannel;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
+import jakarta.persistence.LockModeType;
+import jobs.ScrapeJobRunner;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import models.Agent;
@@ -15,13 +17,16 @@ import models.ScrapeJob;
 import models.ScrapeJobPage;
 import models.TelegramBinding;
 import org.awaitility.core.ThrowingRunnable;
+import org.hibernate.Session;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.EventLogger;
 import services.Tx;
 import services.scrape.ScrapeJobService;
 import services.scrape.ScrapeReason;
@@ -44,6 +49,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -402,6 +408,52 @@ class ScrapeJobServiceTest extends UnitTest {
     }
 
     @Test
+    void aJobThatFinishesWhileTheRunnerTicksStaysFinishedAndIsNotRunAgain() throws Exception {
+        var agent = agent("sj-tick-race");
+        var runs = new CopyOnWriteArrayList<CrawlListener.Resume>();
+        var left = submit(agent, null, resumable(runs), NO_TURN);
+        await(() -> runs.size() == 1 && pagesOf(left) == 1, "the first run reads its first page");
+        Tx.run(() -> ScrapeJobService.pause(left));
+        awaitState(left, ScrapeJob.State.PAUSED);
+        leftRunning(left, 0);
+        var conversationId = conversation(agent, "web", "u-sj-tick-race");
+        var notices = new CopyOnWriteArrayList<Long>();
+        var finishing = new Blocker();
+        var id = submit(agent, conversationId, finishing, (_, _, notice, _) -> notices.add(notice));
+        assertTrue(finishing.started.await(WAIT.toSeconds(), TimeUnit.SECONDS));
+        ScrapeJob running = Tx.run(() -> ScrapeJob.findById(id));
+
+        var finished = new AtomicReference<Map<String, String>>();
+        var events = EventLogger.captureMatchingForTest(
+                e -> e.message().startsWith("Scrape job %d ".formatted(id)), _ -> {
+                    var tick = Tx.run(() -> {
+                        JPA.em().find(ScrapeJob.class, left, LockModeType.PESSIMISTIC_WRITE);
+                        var ticking = new TestModeTick().now();
+                        // The tick has read which jobs are RUNNING, and waits to requeue the older one.
+                        RaceFixture.awaitASessionWaitingOnThisTransaction();
+                        finishing.release.countDown();
+                        await(() -> !runsHere(running), "the newer job finishes and gives up its slot");
+                        finished.set(row(id));
+                        return ticking;
+                    });
+                    assertDoesNotThrow(() -> tick.get(WAIT.toSeconds(), TimeUnit.SECONDS));
+                    await(() -> !notices.isEmpty(), "the completion turn runs");
+                });
+
+        assertEquals("SUCCEEDED", finished.get().get("STATE"), "test precondition: it finished before its re-check");
+        assertEquals(finished.get(), row(id));
+        assertEquals(List.of("Scrape job %d succeeded: 1 of 1 pages read".formatted(id)),
+                events.stream().map(EventLogger.Captured::message).toList(), "it is neither requeued nor started again");
+        assertEquals(1, notices.size(), "one completion turn");
+        assertEquals(notices, completionNotices(conversationId));
+
+        var continued = awaitEnd(left);
+        assertEquals(ScrapeJob.State.SUCCEEDED, continued.state(), "the same tick continued the job a stopped app left");
+        assertEquals(2, continued.pagesRead());
+        assertEquals(2, runs.size());
+    }
+
+    @Test
     void aJobRecordsWhereItsCrawlWentOut() {
         var agent = agent("sj-egress");
         var id = submit(agent, null, (_, listener, _) -> {
@@ -583,6 +635,47 @@ class ScrapeJobServiceTest extends UnitTest {
     }
 
     // ==================== helpers ====================
+
+    /**
+     * The runner's tick, which the runner itself skips in test mode. Started with {@code now()}, it goes through Play's
+     * job filters as the scheduled one does, and inherits the runner's answer to whether they open a transaction.
+     */
+    private static final class TestModeTick extends ScrapeJobRunner {
+        @Override
+        public void doJob() {
+            ScrapeJobService.tickOnce();
+        }
+    }
+
+    /** Whether this process still runs the job {@code running} was read from: only then does its runtime go on. */
+    private static boolean runsHere(ScrapeJob running) {
+        return ScrapeJobService.runtimeMillis(running, running.startedAt.plus(Duration.ofDays(1))) != running.runtimeMillis;
+    }
+
+    private static List<Long> completionNotices(Long conversationId) {
+        return Tx.run(() -> {
+            List<Message> posted = Message.find("conversation.id = ?1 AND messageKind = ?2", conversationId,
+                    ScrapeJobService.MESSAGE_KIND_COMPLETE).fetch();
+            return posted.stream().map(m -> m.id).toList();
+        });
+    }
+
+    /** Every column of a job's row, read past the persistence context. */
+    private static Map<String, String> row(long id) {
+        return Tx.run(() -> JPA.em().unwrap(Session.class).doReturningWork(connection -> {
+            try (var select = connection.prepareStatement("SELECT * FROM scrape_job WHERE id = ?")) {
+                select.setLong(1, id);
+                try (var result = select.executeQuery()) {
+                    assertTrue(result.next(), "the job's row is there");
+                    var columns = new TreeMap<String, String>();
+                    for (int i = 1; i <= result.getMetaData().getColumnCount(); i++) {
+                        columns.put(result.getMetaData().getColumnName(i), result.getString(i));
+                    }
+                    return columns;
+                }
+            }
+        }));
+    }
 
     /** Reads one page, then holds its job RUNNING until the job is stopped or the test releases it. */
     private final class Blocker implements ScrapeJobService.Crawler {
