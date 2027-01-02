@@ -651,7 +651,7 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
         job.save();
         var format = ScrapeJobRequest.fromJson(job.options).output().format();
         var again = job.runNumber == 1 ? "" : " of run " + job.runNumber;
-        var combined = new StringBuilder("Scraped %d pages\n".formatted(job.pagesRead));
+        var combined = new StringBuilder("Scraped ").append(job.pagesRead).append(" pages\n");
         IntStream.rangeClosed(1, job.pagesRead).forEach(i -> {
             var file = ScrapeJobFiles.pageFile(job.folder, i, format);
             AgentService.writeWorkspaceFile(job.agent.name, file, "# Page " + i + again);

@@ -61,9 +61,10 @@ export function useScrapeJobActions(
   }
 
   async function remove(job: ScrapeJob): Promise<boolean> {
+    const whose = job.versionCount > 1 ? `its ${job.versionCount} versions and all their` : 'its'
     const confirmed = await confirm({
       title: 'Delete scrape',
-      message: `Delete the scrape of ${scrapeSite(job.url)}, ${job.versionCount > 1 ? `its ${job.versionCount} versions and all their` : 'its'} pages and files? This cannot be undone.`,
+      message: `Delete the scrape of ${scrapeSite(job.url)}, ${whose} pages and files? This cannot be undone.`,
       confirmText: 'Delete',
       variant: 'danger',
     })

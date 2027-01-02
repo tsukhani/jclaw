@@ -63,7 +63,8 @@ export function useScrapeVersions(jobId: number, say: (text: string) => void) {
       const latest = numbers()[0]
       if (!await change(String(number), 'DELETE')) return false
       const now = numbers()[0]
-      say(`Version ${number} deleted.${now === latest ? '' : ` Version ${now} is the latest version.`}`)
+      const successor = now === latest ? '' : ` Version ${now} is the latest version.`
+      say(`Version ${number} deleted.${successor}`)
       return true
     })
   }

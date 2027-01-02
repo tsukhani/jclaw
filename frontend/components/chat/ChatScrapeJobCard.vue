@@ -25,7 +25,8 @@ async function load() {
     run.value = found
     gone.value = found ? '' : whyGone(job)
     const earlier = found != null && job.latest != null && found.number !== job.latest.number && isEnded(found.state)
-    link.value = `/scrapes/${job.id}${earlier ? `?version=${found.number}` : ''}`
+    const version = earlier ? `?version=${found.number}` : ''
+    link.value = `/scrapes/${job.id}${version}`
   }
   catch (e) {
     if (apiErrorDetails(e).status === 404) {

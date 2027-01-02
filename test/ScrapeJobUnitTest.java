@@ -139,7 +139,7 @@ public abstract class ScrapeJobUnitTest extends UnitTest {
         return (request, listener, _) -> {
             listener.discovered(pages.length);
             for (var page : pages) listener.page(page);
-            return new WebScrapeTool.JobCrawl("Scraped %d pages from %s\n".formatted(pages.length, request.url()),
+            return new WebScrapeTool.JobCrawl("Scraped " + pages.length + " pages from " + request.url() + "\n",
                     stoppedBecause, null);
         };
     }

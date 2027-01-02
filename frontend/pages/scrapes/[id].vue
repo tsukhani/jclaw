@@ -167,10 +167,11 @@ const { confirm } = useConfirm()
 
 async function removeVersion(version: ScrapeVersion) {
   const next = version.number === latest.value?.number ? versions.value[1] : undefined
+  const successor = next ? `Version ${next.number} becomes the latest version. ` : ''
   const confirmed = await confirm({
     title: 'Delete version',
     message: `Delete version ${version.number} of ${scrapeSite(job.value?.url ?? '')}, its ${version.pagesRead} pages and its files? `
-      + `${next ? `Version ${next.number} becomes the latest version. ` : ''}This cannot be undone.`,
+      + `${successor}This cannot be undone.`,
     confirmText: 'Delete',
     variant: 'danger',
   })
