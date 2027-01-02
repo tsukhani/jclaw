@@ -1,7 +1,9 @@
 package channels;
 
+import com.google.errorprone.annotations.MustBeClosed;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.slack.api.Slack;
 import com.slack.api.socket_mode.SocketModeClient;
 import com.slack.api.socket_mode.impl.SocketModeClientJavaWSImpl;
 import models.SlackBinding;
@@ -60,35 +62,79 @@ public final class SlackSocketModeRunner {
     /** How the SDK's IllegalStateException ends for a refusal: {@code … (error: invalid_auth)}. */
     private static final Pattern REFUSAL_CODE = Pattern.compile("\\(error: (\\w+)\\)");
 
-    /** An open connection; {@code gaveUp} completes with the exception that ended the SDK's reconnecting of it. */
-    private record Connection(SocketModeClient client, CompletableFuture<Throwable> gaveUp) {}
+    /**
+     * The SDK's client, which looks at its session every 5 s in a scheduled task. An {@code ok:false} answer to a
+     * reconnect is an exception that ends the task, so the bot would stay offline for good (JF-1570;
+     * slackapi/java-slack-sdk#833, still so in 1.61.0): hence this class, which says so.
+     */
+    private static final class Client extends SocketModeClientJavaWSImpl {
+
+        /** Completes with the exception that ended the SDK's reconnecting. */
+        final CompletableFuture<Throwable> gaveUp = new CompletableFuture<>();
+        private boolean closed;
+
+        Client(Slack slack, String appToken) throws IOException, URISyntaxException {
+            super(slack, appToken, slack.issueSocketModeUrl(appToken));
+        }
+
+        @Override
+        public long maintainCurrentSession() {
+            try {
+                return super.maintainCurrentSession();
+            } catch (Throwable t) {
+                gaveUp.complete(t);
+                // Thrown on, so the SDK does stop: JClaw's connection must not come beside one of the SDK's.
+                throw t;
+            }
+        }
+
+        /** The SDK also reconnects when Slack asks it to, on another thread, which a close does not wait for. */
+        @Override
+        public synchronized void connect() {
+            if (!closed) super.connect();
+        }
+
+        @Override
+        public synchronized void disconnect() {
+            closed = true;
+            super.disconnect();
+        }
+
+        /** A close does nothing to a socket still connecting, so that one ends at the hello Slack greets it with. */
+        @Override
+        public synchronized void enqueueMessage(String message) {
+            if (closed) super.disconnect();
+            else super.enqueueMessage(message);
+        }
+    }
 
     /**
      * Opens each connection, and again by itself after a passing failure (JF-1547): the SDK reconnects a connection it
      * has, but gives up for good when the first call, for the socket's URL, fails.
      */
-    private static final BotConnector<Connection> CONNECTOR = new BotConnector<>("Slack",
+    private static final BotConnector<Client> CONNECTOR = new BotConnector<>("Slack",
             "Socket Mode connect failed for binding %d", SlackSocketModeRunner.class, new BotConnector.Link<>() {
                 @Override
-                public Connection open(BotConnector.Bot bot) throws Exception {
+                @MustBeClosed
+                public Client open(BotConnector.Bot bot) throws Exception {
                     return connect(bot);
                 }
 
                 @Override
-                public void opened(BotConnector.Bot bot, Connection connection) {
-                    HANDLES.put(bot.bindingId(), connection.client());
+                public void opened(BotConnector.Bot bot, Client client) {
+                    HANDLES.put(bot.bindingId(), client);
                     ACTIVE.put(bot.bindingId(), bot.credential());
                     EventLogger.info(LOG_CATEGORY, bot.agentName(), LOG_SOURCE,
                             "Socket Mode connected for binding %s".formatted(bot.bindingId()));
                     // On a thread of its own: closing the client interrupts the one this runs on, and an interrupted
                     // thread that reads the database closes its file.
-                    connection.gaveUp().thenAccept(failure -> BotConnector.later("slack-reconnect", 0,
-                            () -> replace(bot, connection.client(), failure)));
+                    client.gaveUp.thenAccept(failure -> BotConnector.later("slack-reconnect", 0,
+                            () -> replace(bot, client, failure)));
                 }
 
                 @Override
-                public void discard(BotConnector.Bot bot, Connection connection) {
-                    close(bot.bindingId(), connection.client());
+                public void discard(BotConnector.Bot bot, Client client) {
+                    close(bot.bindingId(), client);
                 }
 
                 @Override
@@ -182,7 +228,7 @@ public final class SlackSocketModeRunner {
 
     /** The SDK gave {@code client} up with {@code failure}: closes it and has its bot connected anew, unless a save or a
      *  stop got there first. */
-    private static synchronized void replace(BotConnector.Bot bot, SocketModeClient client, Throwable failure) {
+    private static synchronized void replace(BotConnector.Bot bot, Client client, Throwable failure) {
         if (HANDLES.get(bot.bindingId()) != client || EventLogger.isShuttingDown()) return;
         unregister(bot.bindingId());
         CONNECTOR.lost(bot, failure);
@@ -193,30 +239,16 @@ public final class SlackSocketModeRunner {
      * Java-WebSocket backend, wire the message listener, and connect. The
      * {@link SocketModeClient} is a {@link java.io.Closeable}, so it serves as the teardown
      * handle directly. The SDK owns reconnection ({@code setAutoReconnectEnabled}).
-     *
-     * <p>It looks at its session every 5 s in a scheduled task, and an {@code ok:false} answer to a reconnect is an
-     * exception that ends the task, so the bot would stay offline for good (JF-1570; slackapi/java-slack-sdk#833, still
-     * so in 1.61.0): hence the subclass, which says so.
      */
-    private static Connection connect(BotConnector.Bot bot) throws IOException, URISyntaxException {
-        var gaveUp = new CompletableFuture<Throwable>();
-        var slack = SlackChannel.sdk(bot.credential());
-        var client = new SocketModeClientJavaWSImpl(slack, bot.credential(), slack.issueSocketModeUrl(bot.credential())) {
-            @Override
-            public long maintainCurrentSession() {
-                // On this thread; the future only carries the failure, an Error included.
-                var look = CompletableFuture.supplyAsync(super::maintainCurrentSession, Runnable::run);
-                if (look.isCompletedExceptionally()) gaveUp.complete(look.exceptionNow());
-                // Throws that failure, so the SDK does stop: JClaw's connection must not come beside one of the SDK's.
-                return look.join();
-            }
-        };
+    @MustBeClosed
+    private static Client connect(BotConnector.Bot bot) throws IOException, URISyntaxException {
+        var client = new Client(SlackChannel.sdk(bot.credential()), bot.credential());
         try {
             client.setAutoReconnectEnabled(true);
             client.addWebSocketMessageListener(message ->
                     routeMessage(bot.bindingId(), client::sendSocketModeResponse, message));
             client.connect();
-            return new Connection(client, gaveUp);
+            return client;
         } catch (Throwable t) {
             // Any failure, an Error included, closes the half-open client; t goes on unchanged.
             close(bot.bindingId(), client);

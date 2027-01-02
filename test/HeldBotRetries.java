@@ -9,8 +9,8 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Keeps the retries of Telegram and Slack bots, the end of a Slack connection its SDK gave up, which waits 0 ms, and the
- * looks at a WhatsApp-Web connection and its replacements, from the scheduler, so a test ends each wait itself: on a busy host a real one, however long, can end before the test has made
- * the change its retry must find.
+ * looks at a WhatsApp-Web connection and its replacements, from the scheduler, so a test ends each wait itself: on a
+ * busy host a real one, however long, can end before the test has made the change its retry must find.
  */
 public final class HeldBotRetries {
 

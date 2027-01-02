@@ -1,14 +1,23 @@
 import channels.SlackChannel;
 import com.slack.api.Slack;
+import com.slack.api.SlackConfig;
 import com.slack.api.util.thread.DaemonThreadExecutorServiceProvider;
 import com.slack.api.util.thread.ExecutorServiceProvider;
 import org.java_websocket.WebSocket;
 import org.java_websocket.handshake.ClientHandshake;
 import org.java_websocket.server.WebSocketServer;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -32,9 +41,13 @@ public final class SlackSocketStandIn extends WebSocketServer implements AutoClo
     private static final String FRAME = "{\"type\":\"interactive\",\"envelope_id\":\"stand-in\"}";
 
     private final CountDownLatch listening = new CountDownLatch(1);
+    private final AtomicInteger opened = new AtomicInteger();
     private final AtomicInteger connected = new AtomicInteger();
     private final Semaphore looks = new Semaphore(0);
     private final AtomicInteger looksSurvived = new AtomicInteger();
+    /** The looks and the message threads of the bot opened last. */
+    private volatile ScheduledFuture<?> looking;
+    private volatile ExecutorService messageThreads;
 
     public SlackSocketStandIn() throws InterruptedException {
         super(new InetSocketAddress("127.0.0.1", 0), 1);
@@ -50,9 +63,19 @@ public final class SlackSocketStandIn extends WebSocketServer implements AutoClo
 
     /** From now on the SDK looks at a connection opened with {@code appToken} only when {@link #look} lets it. */
     public void holdLooks(String appToken) throws ReflectiveOperationException {
-        var sdk = SlackChannel.class.getDeclaredMethod("sdk", String.class);
-        sdk.setAccessible(true);
-        ((Slack) sdk.invoke(null, appToken)).getConfig().setExecutorServiceProvider(new HeldLooks());
+        sdkConfig(appToken).setExecutorServiceProvider(new HeldLooks());
+    }
+
+    /**
+     * Sends connections opened with {@code appToken} through a proxy, which lets the next one be made only once the
+     * returned latch is counted down.
+     */
+    public CountDownLatch holdNextConnection(String appToken) throws IOException, ReflectiveOperationException {
+        var let = new CountDownLatch(1);
+        var proxy = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+        sdkConfig(appToken).setProxyUrl("http://127.0.0.1:" + proxy.getLocalPort());
+        Thread.ofVirtual().start(() -> relayOnce(proxy, let));
+        return let;
     }
 
     /** Lets the SDK look at its connection once. */
@@ -65,14 +88,34 @@ public final class SlackSocketStandIn extends WebSocketServer implements AutoClo
         AwaitFixture.await().untilAsserted(() -> assertEquals(count, looksSurvived.get(), "looks the SDK went on after"));
     }
 
+    /** Waits until the SDK has given the bot opened last up, so no {@link #look} makes it look again. */
+    public void awaitLastLook() {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(Future.State.FAILED, looking.state(), "the SDK's looks"));
+    }
+
+    /** Waits until the bot opened last is closed and nothing one of its messages started is still under way. */
+    public void awaitMessagesHandled() {
+        AwaitFixture.await().untilAsserted(() -> assertTrue(messageThreads.isTerminated(), "a message is still handled"));
+    }
+
     /** Waits until bots have connected {@code count} times since the start. */
     public void awaitConnected(int count) {
         AwaitFixture.await().untilAsserted(() -> assertEquals(count, connected.get(), "connections made"));
     }
 
+    /** Waits until {@code count} connections have been opened since the start, acknowledged or not. */
+    public void awaitOpened(int count) {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(count, opened.get(), "connections opened"));
+    }
+
     /** Waits until {@code count} connections are open. */
     public void awaitOpen(int count) {
         AwaitFixture.await().untilAsserted(() -> assertEquals(count, getConnections().size(), "connections open"));
+    }
+
+    /** Tells every bot that its connection is about to end, on which the SDK opens another at once. */
+    public void askToReconnect() {
+        broadcast("{\"type\":\"disconnect\",\"reason\":\"refresh_requested\"}");
     }
 
     /** Ends every connection from Slack's side. */
@@ -93,6 +136,7 @@ public final class SlackSocketStandIn extends WebSocketServer implements AutoClo
 
     @Override
     public void onOpen(WebSocket bot, ClientHandshake handshake) {
+        opened.incrementAndGet();
         bot.send(FRAME);
     }
 
@@ -109,6 +153,33 @@ public final class SlackSocketStandIn extends WebSocketServer implements AutoClo
     @Override
     public void onError(WebSocket bot, Exception failure) {
         // A bot that goes away mid-write is what some tests are about.
+    }
+
+    private static SlackConfig sdkConfig(String appToken) throws ReflectiveOperationException {
+        var sdk = SlackChannel.class.getDeclaredMethod("sdk", String.class);
+        sdk.setAccessible(true);
+        return ((Slack) sdk.invoke(null, appToken)).getConfig();
+    }
+
+    private void relayOnce(ServerSocket proxy, CountDownLatch let) {
+        try (proxy; var bot = proxy.accept(); var server = new Socket("127.0.0.1", getPort())) {
+            var connect = new BufferedReader(new InputStreamReader(bot.getInputStream(), StandardCharsets.US_ASCII));
+            assertTrue(connect.lines().anyMatch(String::isEmpty), "no whole CONNECT request");
+            let.await();
+            bot.getOutputStream().write("HTTP/1.1 200 OK\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            Thread.ofVirtual().start(() -> copy(bot, server));
+            copy(server, bot);
+        } catch (IOException | InterruptedException _) {
+            // The test that waits for this connection fails.
+        }
+    }
+
+    private static void copy(Socket from, Socket to) {
+        try {
+            from.getInputStream().transferTo(to.getOutputStream());
+        } catch (IOException _) {
+            // One side has closed.
+        }
     }
 
     private void whenLet(Runnable look) {
@@ -132,12 +203,16 @@ public final class SlackSocketStandIn extends WebSocketServer implements AutoClo
         @Override
         public ScheduledExecutorService createThreadScheduledExecutor(String name) {
             if (!name.endsWith("session-monitor")) {
-                return DaemonThreadExecutorServiceProvider.getInstance().createThreadScheduledExecutor(name);
+                var threads = DaemonThreadExecutorServiceProvider.getInstance().createThreadScheduledExecutor(name);
+                messageThreads = threads;
+                return threads;
             }
             return new ScheduledThreadPoolExecutor(1, Thread.ofPlatform().daemon().name(name).factory()) {
                 @Override
                 public ScheduledFuture<?> scheduleWithFixedDelay(Runnable look, long first, long between, TimeUnit unit) {
-                    return super.scheduleWithFixedDelay(() -> whenLet(look), 0, 1, TimeUnit.MILLISECONDS);
+                    var all = super.scheduleWithFixedDelay(() -> whenLet(look), 0, 1, TimeUnit.MILLISECONDS);
+                    looking = all;
+                    return all;
                 }
             };
         }

@@ -278,6 +278,78 @@ class SlackConnectionRetryTest extends FunctionalTest {
         assertEquals(Set.of(id), SlackSocketModeRunner.activeBindingIds());
     }
 
+    /** The SDK reconnects from two threads: its look, and the one that reads Slack's request to reconnect. */
+    @Test
+    void aReconnectStillUnderWayWhenTheSdkGivesUpLeavesNoSecondConnection() {
+        retries.hold();
+        var id = connected("slack-two-reconnects");
+        var held = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        slack.answering(OPEN, _ -> switch (calls.incrementAndGet()) {
+            case 1 -> {
+                AwaitFixture.await().until(() -> held.getCount() == 0);
+                yield socket.address();
+            }
+            case 2 -> refusal("internal_error");
+            default -> socket.address();
+        });
+
+        try {
+            socket.askToReconnect();
+            AwaitFixture.await().untilAsserted(() -> assertEquals(1, calls.get(), "reconnects under way"));
+            socket.drop();
+            socket.look();
+            endTheLostConnection();
+        } finally {
+            held.countDown();
+        }
+        socket.awaitMessagesHandled();
+        retries.fire();
+
+        assertEquals(Set.of(id), SlackSocketModeRunner.activeBindingIds());
+        assertEquals(4, opens());
+        socket.awaitConnected(2);
+        socket.awaitOpened(2);
+        socket.awaitOpen(1);
+        SlackSocketModeRunner.stop();
+        socket.awaitOpen(0);
+    }
+
+    /** The SDK's WebSocket library ignores a close that comes before the socket is connected. */
+    @Test
+    void aConnectionStillBeingMadeWhenItsBotIsStoppedIsClosedOnceItIsMade() throws Exception {
+        slack.answering(OPEN, socket.address());
+        seed("slack-connecting");
+        var held = socket.holdNextConnection(appToken);
+        SlackSocketModeRunner.reconcile();
+
+        SlackSocketModeRunner.stop();
+        held.countDown();
+
+        socket.awaitOpened(1);
+        socket.awaitOpen(0);
+    }
+
+    /** JClaw marks itself as stopping before it stops the runners, and the SDK can give a bot up in between. */
+    @Test
+    void aBotTheSdkGivesUpOnceJClawIsStoppingIsLeftToTheStop() {
+        retries.hold();
+        var id = connected("slack-dropped-stopping");
+        dropAndReconnect(refusal("internal_error"));
+        awaitTheSdkGivesUp();
+
+        EventLogger.markShuttingDown();
+        try {
+            retries.fire();
+        } finally {
+            EventLogger.clear();
+        }
+
+        assertEquals(List.of(0L), retries.waits(), "a retry was asked for");
+        assertEquals(Set.of(id), SlackSocketModeRunner.activeBindingIds());
+        assertEquals(JsonNull.INSTANCE, onlyBinding().get("offline"));
+    }
+
     @Test
     void aDroppedBotTurnedOffMeanwhileIsNotConnectedAgain() {
         retries.hold();
@@ -333,9 +405,10 @@ class SlackConnectionRetryTest extends FunctionalTest {
         socket.look();
     }
 
-    /** Until the end of the connection is held like a retry, with no wait. */
+    /** Until the end of the connection is held like a retry, with no wait, and the SDK looks at it no more. */
     private void awaitTheSdkGivesUp() {
         AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(0L), retries.waits()));
+        socket.awaitLastLook();
     }
 
     private void endTheLostConnection() {
