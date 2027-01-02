@@ -14,8 +14,8 @@ import java.util.regex.Pattern;
 /**
  * Cross-family shared support for {@link FileSystemTools}: the shared read/edit size cap,
  * the small result records the edit and patch paths pass around, {@link #loadEditableFile}
- * — the single reader the text-edit and line-edit families agree on so their size-limit and
- * not-found behavior stay identical — and {@link #splitLines} and {@link #detectLineEnding},
+ * — the single reader the text-edit, line-edit and patch families agree on so their size limit
+ * stays identical — and {@link #splitLines} and {@link #detectLineEnding},
  * the one reading of a file's lines the line-edit and patch families share.
  */
 final class FsSupport {

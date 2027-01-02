@@ -40,6 +40,11 @@ public record ErrorTemplate(@NonNull String code, @NonNull String whatBroke,
         }
     }
 
+    /** The same failure with {@code where} in front of what broke, for a call that does several things. */
+    public ErrorTemplate startingWith(String where) {
+        return new ErrorTemplate(code, where + whatBroke, whatToCheck, howToRetry);
+    }
+
     /** Whether this failure has a retry path at all. */
     public boolean hasRetry() {
         return howToRetry != null;

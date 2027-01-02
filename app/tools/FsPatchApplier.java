@@ -3,10 +3,12 @@ package tools;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
 import services.AgentService;
+import services.CodingRunFolders;
 import services.HeldFiles;
 import tools.FsSupport.EditResult;
 import tools.FsSupport.FsOutcome;
 import tools.FsSupport.Line;
+import tools.FsSupport.LoadedFile;
 import tools.UnifiedPatchParser.FileOp;
 import tools.UnifiedPatchParser.PatchChunk;
 import tools.UnifiedPatchParser.PatchLine;
@@ -20,8 +22,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The {@code applyPatch} family for {@link FileSystemTools}: parse a multi-file unified-diff
@@ -32,6 +39,7 @@ import java.util.stream.Collectors;
 final class FsPatchApplier {
 
     private static final String BYTE_ORDER_MARK = "\uFEFF";
+    private static final String BACKUP_PREFIX = ".jclaw-deleted-";
 
     private FsPatchApplier() {}
 
@@ -55,9 +63,9 @@ final class FsPatchApplier {
      * *** End Patch
      * </pre>
      *
-     * All file operations are validated atomically before any write hits disk. On
-     * application IO error, best-effort rollback restores pre-edit content and removes
-     * newly-created files.
+     * All file operations are validated atomically before any write hits disk, each against what the
+     * ones before it leave, so several may name one file. On an IO error while they are applied, the
+     * files are put back as they were, and what the patch made is removed.
      */
     static FsOutcome applyPatch(Agent agent, String patchBody) {
         if (patchBody == null || patchBody.isBlank()) {
@@ -132,7 +140,8 @@ final class FsPatchApplier {
                     return PatchResolution.err(ToolErrorTemplates.fsCredentials(newPath));
                 }
             }
-            resolved.add(new ResolvedOp(op, target, moveTarget));
+            // A move to the file's own name would end by deleting what it wrote: it is an update in place.
+            resolved.add(new ResolvedOp(op, target, target.equals(moveTarget) ? null : moveTarget));
         }
         return PatchResolution.ok(resolved);
     }
@@ -140,8 +149,9 @@ final class FsPatchApplier {
     private static FsOutcome applyPatchLocked(List<ResolvedOp> resolved) {
         // === Phase 1: validate every op and compute the post-patch content for Add/Update ops. ===
         var plans = new ArrayList<OpPlan>();
+        var files = new PlannedFiles();
         for (int i = 0; i < resolved.size(); i++) {
-            var planned = planOp(resolved.get(i), i + 1);
+            var planned = planOp(resolved.get(i), i + 1, files);
             if (planned.error != null) return FsOutcome.fail(planned.error);
             plans.add(planned.plan);
         }
@@ -151,17 +161,14 @@ final class FsPatchApplier {
         try {
             for (var plan : plans) {
                 var err = applyPlannedOp(plan, committed);
-                if (err != null) {
-                    rollback(committed);
-                    return rejected(err);
-                }
+                if (err != null) return rejected(err + rollback(committed));
             }
         } catch (RuntimeException rt) {
             rollback(committed);
             throw rt;
         }
 
-        return FsOutcome.ok(summarizeCommittedOps(committed));
+        return FsOutcome.ok(summarize(plans) + removeBackups(committed));
     }
 
     private record PlannedOp(@Nullable OpPlan plan, @Nullable ErrorTemplate error) {
@@ -173,42 +180,42 @@ final class FsPatchApplier {
     }
 
     /**
-     * Validate a single resolved op and compute its post-patch content (for Add/Update) or
-     * snapshot of pre-edit content (for Update/Delete, used by rollback on IO error).
+     * Validate a single resolved op against what the ones before it leave, and compute its post-patch content (for
+     * Add/Update) and the content an Update replaces, which a rollback writes back.
      */
-    private static PlannedOp planOp(ResolvedOp r, int opIndex) {
+    private static PlannedOp planOp(ResolvedOp r, int opIndex, PlannedFiles files) {
         return switch (r.op) {
             case FileOp.Add(var path, var content) -> {
-                if (Files.exists(r.target)) {
+                if (files.exists(r.target)) {
                     yield PlannedOp.err("op #%d Add File '%s' failed — file already exists".formatted(opIndex, path));
                 }
+                files.write(r.target, content);
                 yield PlannedOp.ok(new OpPlan(r, content, null));
             }
             case FileOp.Delete(var path) -> {
-                if (!Files.exists(r.target)) {
+                if (!files.exists(r.target)) {
                     yield PlannedOp.err("op #%d Delete File '%s' failed — file does not exist".formatted(opIndex, path));
                 }
-                try {
-                    yield PlannedOp.ok(new OpPlan(r, null, HeldFiles.readString(r.target)));
-                } catch (IOException e) {
-                    yield PlannedOp.err("op #%d Delete File '%s' snapshot failed — %s".formatted(opIndex, path, e.getMessage()));
+                if (Files.isDirectory(r.target)) {
+                    yield PlannedOp.err("op #%d Delete File '%s' failed — it is a folder".formatted(opIndex, path));
                 }
+                files.remove(r.target);
+                yield PlannedOp.ok(new OpPlan(r, null, null));
             }
-            case FileOp.Update upd -> {
-                if (!Files.exists(r.target)) {
-                    yield PlannedOp.err("op #%d Update File '%s' failed — file does not exist".formatted(opIndex, upd.path()));
-                }
-                String snapshot;
-                try {
-                    snapshot = HeldFiles.readString(r.target);
-                } catch (IOException e) {
-                    yield PlannedOp.err("op #%d Update File '%s' read failed — %s".formatted(opIndex, upd.path(), e.getMessage()));
-                }
-                var applied = applyUpdateChunks(snapshot, upd.chunks(), upd.path(), opIndex);
-                if (applied.error() != null) yield PlannedOp.err(applied.resolvedError());
-                yield PlannedOp.ok(new OpPlan(r, applied.resolvedResult(), snapshot));
-            }
+            case FileOp.Update upd -> planUpdate(r, upd, opIndex, files);
         };
+    }
+
+    private static PlannedOp planUpdate(ResolvedOp r, FileOp.Update upd, int opIndex, PlannedFiles files) {
+        var failed = "op #%d Update File '%s' failed — ".formatted(opIndex, upd.path());
+        if (!files.exists(r.target)) return PlannedOp.err(failed + "file does not exist");
+        var before = files.load(r.target);
+        if (before.error() != null) return PlannedOp.err(before.resolvedError().startingWith(failed));
+        var applied = applyUpdateChunks(before.resolvedContent(), upd.chunks(), upd.path(), opIndex);
+        if (applied.error() != null) return PlannedOp.err(applied.resolvedError());
+        if (r.moveTarget != null) files.remove(r.target);
+        files.write(r.moveTarget != null ? r.moveTarget : r.target, applied.resolvedResult());
+        return PlannedOp.ok(new OpPlan(r, applied.resolvedResult(), before.resolvedContent()));
     }
 
     /**
@@ -217,91 +224,134 @@ final class FsPatchApplier {
      */
     private static @Nullable String applyPlannedOp(OpPlan plan, List<CommittedOp> committed) {
         var r = plan.resolved;
+        try {
+            switch (r.op) {
+                case FileOp.Add _ -> {
+                    // Two paths the patch tells apart are one file on a disk that ignores case.
+                    if (HeldFiles.attributes(r.target) != null) throw new IOException(r.target.getFileName() + " already exists");
+                    create(r.target, plan.content(), committed);
+                }
+                case FileOp.Delete _ -> setAside(r.target, committed);
+                case FileOp.Update _ when r.moveTarget != null -> move(r.target, r.moveTarget, plan.content(), committed);
+                case FileOp.Update _ -> {
+                    committed.add(new CommittedOp.Updated(r.target, plan.snapshot()));
+                    write(r.target, plan.content(), r.target);
+                }
+            }
+            return null;
+        } catch (IOException e) {
+            return "applying %s failed: %s".formatted(nameOf(r), e.getMessage());
+        }
+    }
+
+    private static String nameOf(ResolvedOp r) {
         return switch (r.op) {
-            case FileOp.Add add -> applyAddOp(r, plan, committed, add.path());
-            case FileOp.Delete(var path) -> applyDeleteOp(r, plan, committed, path);
-            case FileOp.Update upd -> r.moveTarget != null
-                    ? applyUpdateMoveOp(r, r.moveTarget, plan, committed, upd)
-                    : applyUpdateInPlaceOp(r, plan, committed, upd);
+            case FileOp.Add(var path, _) -> "Add File '%s'".formatted(path);
+            case FileOp.Delete(var path) -> "Delete File '%s'".formatted(path);
+            case FileOp.Update upd when r.moveTarget != null -> "Update+Move '%s'→'%s'".formatted(upd.path(), upd.newPath());
+            case FileOp.Update upd -> "Update File '%s'".formatted(upd.path());
         };
     }
 
-    private static @Nullable String applyAddOp(ResolvedOp r, OpPlan plan, List<CommittedOp> committed, String path) {
-        var result = FsWriter.writeFile(r.target, plan.content());
-        if (result.failed()) {
-            return "applying Add File '%s' failed: %s".formatted(path, result.resolvedError().whatBroke());
+    private static void move(Path from, Path to, String content, List<CommittedOp> committed) throws IOException {
+        var replaced = HeldFiles.attributes(to);
+        if (replaced != null) {
+            if (!replaced.isRegularFile()) throw new IOException(to.getFileName() + " is there and is not a file");
+            setAside(to, committed);
         }
-        committed.add(new CommittedOp.Added(r.target));
-        return null;
+        create(to, content, committed);
+        setAside(from, committed);
     }
 
-    private static @Nullable String applyDeleteOp(ResolvedOp r, OpPlan plan, List<CommittedOp> committed, String path) {
-        try {
-            HeldFiles.deleteIfExists(r.target);
-            committed.add(new CommittedOp.Deleted(r.target, plan.snapshot()));
-            return null;
-        } catch (IOException e) {
-            return "applying Delete File '%s' failed: %s".formatted(path, e.getMessage());
-        }
+    /** Writes a file where there is none. Its marker goes first, since a write can fail with part of it done. */
+    private static void create(Path file, String content, List<CommittedOp> committed) throws IOException {
+        committed.add(new CommittedOp.Added(file, HeldFiles.makeFolderFor(file)));
+        write(file, content, textReplacedAt(file, committed));
     }
 
-    private static @Nullable String applyUpdateInPlaceOp(ResolvedOp r, OpPlan plan, List<CommittedOp> committed, FileOp.Update upd) {
-        var result = FsWriter.writeFile(r.target, plan.content());
-        if (result.failed()) {
-            return "applying Update File '%s' failed: %s".formatted(upd.path(), result.resolvedError().whatBroke());
-        }
-        committed.add(new CommittedOp.Updated(r.target, plan.snapshot()));
-        return null;
+    /** Where the text that a new file at {@code file} replaces is by now: in the backup of the last one there, if the patch took one away. */
+    private static Path textReplacedAt(Path file, List<CommittedOp> committed) {
+        return committed.reversed().stream()
+                .flatMap(c -> c instanceof CommittedOp.Deleted(var path, var backup) && path.equals(file) ? Stream.of(backup) : Stream.empty())
+                .findFirst().orElse(file);
     }
 
-    private static @Nullable String applyUpdateMoveOp(ResolvedOp r, Path moveTarget, OpPlan plan,
-                                                      List<CommittedOp> committed, FileOp.Update upd) {
-        var writeResult = FsWriter.writeFile(moveTarget, plan.content());
-        if (writeResult.failed()) {
-            return "applying Update+Move '%s'→'%s' failed: %s"
-                    .formatted(upd.path(), upd.newPath(), writeResult.resolvedError().whatBroke());
-        }
-        committed.add(new CommittedOp.Added(moveTarget));
-        try {
-            HeldFiles.deleteIfExists(r.target);
-            committed.add(new CommittedOp.Deleted(r.target, plan.snapshot()));
-            return null;
-        } catch (IOException e) {
-            return "applying Update+Move '%s'→'%s' failed: %s"
-                    .formatted(upd.path(), upd.newPath(), e.getMessage());
-        }
+    private static void write(Path file, String content, Path replaced) throws IOException {
+        var result = FsWriter.writeFile(file, content, replaced);
+        if (result.failed()) throw new IOException(result.resolvedError().whatBroke());
     }
 
-    private static String summarizeCommittedOps(List<CommittedOp> committed) {
+    /** Takes a file away by renaming it beside itself, which reads none of it, until the whole patch is applied. */
+    private static void setAside(Path file, List<CommittedOp> committed) throws IOException {
+        var backup = file.resolveSibling(BACKUP_PREFIX + UUID.randomUUID());
+        HeldFiles.rename(file, backup);
+        committed.add(new CommittedOp.Deleted(file, backup));
+    }
+
+    private static String summarize(List<OpPlan> plans) {
         int added = 0;
         int updated = 0;
         int deleted = 0;
-        for (var c : committed) {
-            switch (c) {
-                case CommittedOp.Added _ -> added++;
-                case CommittedOp.Updated _ -> updated++;
-                case CommittedOp.Deleted _ -> deleted++;
+        var names = new ArrayList<String>();
+        for (var plan : plans) {
+            var r = plan.resolved;
+            if (r.moveTarget != null) {
+                added++;
+                deleted++;
+                names.add(r.moveTarget.getFileName().toString());
+            } else {
+                switch (r.op) {
+                    case FileOp.Add _ -> added++;
+                    case FileOp.Update _ -> updated++;
+                    case FileOp.Delete _ -> deleted++;
+                }
             }
+            names.add(r.target.getFileName().toString());
         }
-        var paths = committed.stream().map(c -> c.path().getFileName().toString()).toList();
         return "Applied patch: %d added, %d updated, %d deleted (files: %s)"
-                .formatted(added, updated, deleted, String.join(", ", paths));
+                .formatted(added, updated, deleted, String.join(", ", names));
     }
 
-    private static void rollback(List<CommittedOp> committed) {
-        // Replay in reverse, restoring pre-edit state best-effort. We don't surface rollback
-        // errors to the caller — the primary failure already did — but we do try to avoid
-        // leaving partial writes behind.
+    /** Ends each delete, and returns what to add to the summary: a file that could not be removed is named, not left in silence. */
+    private static String removeBackups(List<CommittedOp> committed) {
+        var left = new StringBuilder();
+        for (var c : committed) {
+            if (c instanceof CommittedOp.Deleted deleted) {
+                try {
+                    HeldFiles.deleteIfExists(deleted.backup());
+                } catch (IOException e) {
+                    left.append(deleted.leftAside(e));
+                }
+            }
+        }
+        return left.toString();
+    }
+
+    /**
+     * Replay in reverse, putting each file back as it was. The caller already tells of the failure that led here, so one
+     * here is told only where a deleted file keeps its backup's name, in what this returns to add to that.
+     */
+    private static String rollback(List<CommittedOp> committed) {
+        var left = new StringBuilder();
         for (var c : committed.reversed()) {
             try {
-                switch (c) {
-                    case CommittedOp.Added(var path) -> HeldFiles.deleteIfExists(path);
-                    case CommittedOp.Updated(var path, var preSnapshot) -> HeldFiles.write(path, preSnapshot);
-                    case CommittedOp.Deleted(var path, var preSnapshot) -> HeldFiles.write(path, preSnapshot);
-                }
-            } catch (IOException _) {
-                // swallow — best effort.
+                undo(c);
+            } catch (IOException e) {
+                if (c instanceof CommittedOp.Deleted deleted) left.append(deleted.leftAside(e));
             }
+        }
+        return left.toString();
+    }
+
+    private static void undo(CommittedOp committed) throws IOException {
+        switch (committed) {
+            case CommittedOp.Added(var path, var madeFolder) -> {
+                HeldFiles.deleteIfExists(path);
+                // A file the patch deleted can have been where the folder is now.
+                if (madeFolder != null) madeFolder.removeMade();
+            }
+            case CommittedOp.Updated(var path, var preSnapshot) -> HeldFiles.write(path, preSnapshot);
+            case CommittedOp.Deleted(var path, var backup) -> HeldFiles.rename(backup, path);
         }
     }
 
@@ -446,10 +496,10 @@ final class FsPatchApplier {
     private record ResolvedOp(FileOp op, Path target, @Nullable Path moveTarget) {}
 
     private record OpPlan(ResolvedOp resolved, @Nullable String newContent, @Nullable String preSnapshot) {
-        /** Set by the Add and Update branches of {@link #planOp}; Delete never reads it. */
+        /** Set for Add and Update by {@link #planOp}; Delete never reads it. */
         String content() { return require(newContent, "newContent"); }
 
-        /** Set by the Delete and Update branches of {@link #planOp}; Add never reads it. */
+        /** Set by {@link #planUpdate}; Add and Delete never read it. */
         String snapshot() { return require(preSnapshot, "preSnapshot"); }
 
         private static String require(@Nullable String v, String field) {
@@ -458,10 +508,42 @@ final class FsPatchApplier {
         }
     }
 
+    /** The files as the ops planned so far leave them, so that a later op on one of them builds on the earlier ones. */
+    private static final class PlannedFiles {
+
+        /** Empty for a file an op takes away. One no op has written yet is as it is on disk. */
+        private final Map<Path, Optional<String>> textAfter = new HashMap<>();
+
+        boolean exists(Path file) {
+            var planned = textAfter.get(file);
+            return planned == null ? Files.exists(file) : planned.isPresent();
+        }
+
+        LoadedFile load(Path file) {
+            var planned = textAfter.get(file);
+            return planned == null ? FsSupport.loadEditableFile(file) : LoadedFile.ok(planned.orElseThrow());
+        }
+
+        void write(Path file, String text) {
+            textAfter.put(file, Optional.of(text));
+        }
+
+        void remove(Path file) {
+            textAfter.put(file, Optional.empty());
+        }
+    }
+
+    /** What a rollback needs to undo one change. */
     private sealed interface CommittedOp {
-        Path path();
-        record Added(Path path) implements CommittedOp {}
+        /** @param madeFolder the folder made for the file, or null where it was there */
+        record Added(Path path, CodingRunFolders.@Nullable Folder madeFolder) implements CommittedOp {}
         record Updated(Path path, String preSnapshot) implements CommittedOp {}
-        record Deleted(Path path, String preSnapshot) implements CommittedOp {}
+
+        /** @param backup the name beside {@code path} that the file has until the patch is done */
+        record Deleted(Path path, Path backup) implements CommittedOp {
+            String leftAside(IOException why) {
+                return " '%s' is now '%s': %s.".formatted(path.getFileName(), backup.getFileName(), why.getMessage());
+            }
+        }
     }
 }

@@ -26,6 +26,11 @@ final class FsWriter {
     record Appended(boolean created, long size) {}
 
     static FsOutcome writeFile(Path path, String content) {
+        return writeFile(path, content, path);
+    }
+
+    /** {@link #writeFile(Path, String)} where the file whose text this replaces is at {@code replaced} by now. */
+    static FsOutcome writeFile(Path path, String content, Path replaced) {
         try {
             HeldFiles.makeFolderFor(path);
 
@@ -36,7 +41,7 @@ final class FsWriter {
             String finalContent = content;
             String versionNote = "";
             if (isSkillDefinitionFile(path)) {
-                var previous = textBefore(path);
+                var previous = textBefore(replaced);
                 var previousInfo = previous == null ? null : SkillLoader.parseSkillText(previous, path);
                 finalContent = SkillLoader.finalizeSkillMd(previous, content);
                 var newInfo = SkillLoader.parseSkillContent(finalContent, path);

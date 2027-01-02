@@ -14,6 +14,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -95,10 +96,26 @@ public final class HeldFiles {
         }
     }
 
-    /** Makes the folder {@code file} is in where it is missing, with those above it. */
-    public static void makeFolderFor(Path file) throws IOException {
+    /**
+     * Gives the file at {@code file} the name of {@code sibling}, a path in the same folder, in place of a file that has it.
+     *
+     * @throws NoSuchFileException where nothing is at {@code file}
+     */
+    public static void rename(Path file, Path sibling) throws IOException {
+        try (var folder = CodingRunFolders.held(file.getParent())) {
+            if (folder == null) Files.move(file, sibling, StandardCopyOption.ATOMIC_MOVE);
+            else folder.move(file.getFileName(), folder, sibling.getFileName());
+        }
+    }
+
+    /**
+     * Makes the folder {@code file} is in where it is missing, with those above it.
+     *
+     * @return what it made, for a caller that may have to take it back, or null where the folder was there
+     */
+    public static CodingRunFolders.@Nullable Folder makeFolderFor(Path file) throws IOException {
         var folder = file.getParent();
-        if (folder != null && !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) CodingRunFolders.openAt(folder);
+        return folder == null || Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS) ? null : CodingRunFolders.openAt(folder);
     }
 
     /** What {@code folder} holds, in no order. */

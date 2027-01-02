@@ -76,6 +76,48 @@ class HeldFilesTest extends UnitTest {
     }
 
     @Test
+    void aFileTakesAnotherNameInItsFolderInPlaceOfTheFileThatHasIt() throws IOException {
+        var file = Files.writeString(folder.resolve("a.txt"), "a");
+        var taken = Files.writeString(folder.resolve("b.txt"), "b");
+
+        HeldFiles.rename(file, taken);
+
+        assertEquals("a", Files.readString(taken));
+        assertEquals(List.of(folder, taken), LinkedWorkspaceFixture.filesIn(folder));
+        assertThrows(NoSuchFileException.class, () -> HeldFiles.rename(file, taken));
+        assertEquals("a", Files.readString(taken));
+    }
+
+    @Test
+    void aRenameMovesALinkItselfAndFollowsNoneOnTheWay() throws IOException {
+        var theirs = elsewhere.resolve("theirs.txt");
+        var before = LinkedWorkspaceFixture.filesIn(elsewhere);
+        var throughALink = Files.createSymbolicLink(folder.resolve("way"), elsewhere).resolve("theirs.txt");
+        var link = Files.createSymbolicLink(folder.resolve("link.txt"), theirs);
+        var renamed = folder.resolve("renamed.txt");
+
+        assertThrows(IOException.class, () -> HeldFiles.rename(throughALink, throughALink.resolveSibling("mine.txt")));
+        HeldFiles.rename(link, renamed);
+        HeldFiles.rename(Files.writeString(folder.resolve("a.txt"), "a"), renamed);
+
+        assertFalse(Files.isSymbolicLink(renamed), "the link is replaced, not written through");
+        assertEquals("a", Files.readString(renamed));
+        assertEquals("theirs", Files.readString(theirs));
+        assertEquals(before, LinkedWorkspaceFixture.filesIn(elsewhere));
+    }
+
+    @Test
+    void onlyTheFoldersMadeForAFileAreGivenBackToRemove() throws IOException {
+        var file = folder.resolve("one/two/a.txt");
+
+        var made = Objects.requireNonNull(HeldFiles.makeFolderFor(file));
+
+        assertNull(HeldFiles.makeFolderFor(file), "the folder is there by now");
+        assertTrue(made.removeMade());
+        assertEquals(List.of(folder), LinkedWorkspaceFixture.filesIn(folder));
+    }
+
+    @Test
     void aLinkAtTheNameOrOnTheWayIsNeverFollowed() throws IOException {
         var theirs = elsewhere.resolve("theirs.txt");
         var before = LinkedWorkspaceFixture.filesIn(elsewhere);

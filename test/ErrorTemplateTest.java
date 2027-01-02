@@ -54,6 +54,14 @@ class ErrorTemplateTest extends UnitTest {
                 "every centralized error code needs a template; missing: " + missing);
     }
 
+    @Test
+    void aFailureCanSayWhereItHappenedAndIsOtherwiseTheSame() {
+        assertEquals(new ErrorTemplate("sample_code", "op #2 failed — It broke.", "Check the thing.", "Try again."),
+                WITH_RETRY.startingWith("op #2 failed — "));
+        assertEquals(new ErrorTemplate("terminal_code", "op #2 failed — It broke.", "Check the thing.", null),
+                WITHOUT_RETRY.startingWith("op #2 failed — "));
+    }
+
     // ── rendering ─────────────────────────────────────────────────────────────
 
     @Test
