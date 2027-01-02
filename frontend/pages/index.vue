@@ -1028,7 +1028,7 @@ onBeforeUnmount(() => {
                 :job="job"
                 class="shrink-0 w-40"
               />
-              <span class="shrink-0 w-48 text-right text-xs text-fg-muted font-mono">{{ formatActivityTimestamp(job.createdAt) }}</span>
+              <span class="shrink-0 w-48 text-right text-xs text-fg-muted font-mono">{{ formatActivityTimestamp(job.askedAt) }}</span>
             </div>
           </div>
           <div

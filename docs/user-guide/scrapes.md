@@ -18,9 +18,20 @@ The form starts with the values from your Settings, and your changes apply to th
 
 If a value is wrong, the reason appears beside the field and no scrape starts.
 
+### One scrape for each address
+
+Each agent has one scrape for a starting address. If you enter an address that the agent has already scraped, no second scrape starts. The form shows you the one that exists, and you can press:
+
+- **Run again with these options**, to read the website again with the values in the form. You see it only when the scrape has ended.
+- **Open the scrape**, to look at it first.
+
+These differences do not make a new address: `http` or `https`, `www.` or none, a slash at the end, and capital letters in the site's name.
+
+An agent follows the same rule. Ask it for a background scrape of that address and it runs the scrape again. If the scrape has not ended, the agent starts nothing and tells you so.
+
 ## Follow a scrape
 
-The page lists every background scrape, newest first, and updates by itself.
+The page lists every background scrape and updates by itself. The one that someone last asked to run comes first.
 
 | State | What it means |
 |---|---|
@@ -38,16 +49,44 @@ If JClaw stops while a scrape runs, the scrape continues when JClaw is back.
 
 - **Pause** finishes the pages it is reading and starts no more.
 - **Resume** continues from the pages it already has.
-- **Stop** ends it for good. You keep the pages, but you cannot resume it.
-- **Delete** removes the scrape, its pages and its folder. You cannot undo this.
+- **Stop** ends it. You keep the pages it has read, but you cannot resume it. You can only run the scrape again from the start.
+- **Delete** removes the scrape with all its versions, pages and files. You cannot undo this.
+
+## Run a scrape again
+
+When a website has changed, press **Run again** on the Scrapes page or on the scrape's own page. It is there once the scrape has finished, failed or been stopped. The scrape reads every page again, with the options of its last run.
+
+Each run that reads at least one page is kept as a **version**. Nothing you read before is lost. Open a scrape to see its versions, and select one to read its pages.
+
+The version at the top of the list is the **latest version**. It is the one that opens first and the one your agent uses.
+
+- While a new run goes on, the latest version stays as it is. **Show its pages so far** opens the pages of the new run.
+- When the run finishes, it becomes the latest version.
+- If the run fails or you stop it, its version goes below the latest one.
+
+### Choose the latest version
+
+If a new version is worse than an earlier one, move the earlier one to the top:
+
+- Drag it by the handle at its left.
+- Or select the handle and choose **Move to top**.
+- Or press **Alt+↑** and **Alt+↓** while a control in its row has focus. On a Mac, Alt is the Option key.
+
+The order stays until you change it or a new run finishes.
+
+### Delete a version
+
+**Delete** in a version's row removes the pages and files of that version only. If it was the latest version, the next one in the list takes its place. A scrape's only version has no **Delete**: delete the scrape instead.
 
 ## Read the results
 
-Open a scrape to see every page it tried, and whether the page was read or blocked. Select a page to read its text.
+Open a scrape to see every page that its latest version tried, and whether the page was read or blocked. Select a page to read its text.
 
 The viewer loads nothing from the website, so the site cannot see that you are reading. Images appear as links.
 
-**Download all pages** gives you one file with everything. The same file is in the agent's workspace, in the `scrapes/` folder, next to one file for each page.
+**Download all pages** gives you one file with every page of the version you have open. The same file is in the agent's workspace, in the `scrapes/` folder, next to one file for each page. Each version has a folder of its own.
+
+If someone removed those files from the workspace, the page says that the files of this version are gone. To get the text back, run the scrape again.
 
 ## Use a proxy
 

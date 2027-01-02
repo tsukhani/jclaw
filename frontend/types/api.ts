@@ -532,6 +532,9 @@ export interface ScrapeJob {
   latest: ScrapeVersion | null
 }
 
+/** What the New scrape form says of the scrape that has its address already. */
+export type ScrapeWithAddress = Pick<ScrapeJob, 'id' | 'url' | 'agentName' | 'state'>
+
 /** What one ended run of a scrape read, as {@code GET /api/scrape-jobs/{id}/versions} lists them, the latest first. */
 export interface ScrapeVersion {
   /** Stays the same wherever the version is moved. */
@@ -557,6 +560,13 @@ export interface ScrapeVersion {
   completedAt: string | null
   /** The id it had as a scrape of its own, before an upgrade made one scrape of each address. */
   formerId: number | null
+}
+
+/** One run as the pages show it, whether a version holds it or not. */
+export type ScrapeRun = Omit<ScrapeVersion, 'state' | 'latest' | 'formerId'> & {
+  state: ScrapeJobState
+  /** Only on the last run: a version does not keep it. */
+  interruptions?: number
 }
 
 /** The body of {@code POST /api/scrape-jobs/{id}/versions/{number}/move}. */
@@ -1948,4 +1958,6 @@ export interface ApiErrorDetails {
   field?: string | null
   /** The paths a refusal names for the operator to confirm, when the server lists them (JF-797). */
   paths?: readonly string[]
+  /** The scrape that has the address already, on a New scrape form refused for it (JF-1829). */
+  scrape?: ScrapeWithAddress
 }

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { PlusIcon, XMarkIcon } from '@heroicons/vue/24/outline'
-import type { Agent, ConfigResponse, ScrapeJob } from '~/types/api'
+import type { Agent, ConfigResponse, ScrapeJob, ScrapeWithAddress } from '~/types/api'
+import { canRunAgain, scrapeSite } from '~/utils/scrape-job'
+import ScrapeJobStateBadge from '~/components/scrapes/ScrapeJobStateBadge.vue'
 import { WEB_SCRAPE_DEFAULTS, type WebScrapeDefaultKey } from '~/utils/web-scrape-defaults'
 
 /**
@@ -48,31 +50,50 @@ function fieldError(field: string): string | null {
 }
 
 const KNOWN_FIELDS = new Set(['url', 'agentId', 'maxPages', 'maxDepth', 'maxMinutes', 'language', 'format', 'extract'])
-const generalError = computed(() =>
-  errorDetails.value && !KNOWN_FIELDS.has(errorDetails.value.field ?? '') ? errorDetails.value : null)
+/** The scrape that has the address already (JF-1829): an agent has one for an address, and the form adds no other. */
+const existing = ref<ScrapeWithAddress | null>(null)
+const existingNotice = ref<HTMLElement | null>(null)
+const generalError = computed(() => {
+  const refusal = errorDetails.value
+  return refusal && !refusal.scrape && !KNOWN_FIELDS.has(refusal.field ?? '') ? refusal : null
+})
+watch(() => [form.url, form.agentId], () => {
+  existing.value = null
+})
 
-async function submit() {
+/** The form as {@code web_scrape}'s arguments. */
+function options() {
   const extract = Object.fromEntries(form.extract
     .filter(row => row.name.trim() && row.selector.trim())
     .map(row => [row.name.trim(), row.selector.trim()]))
-  const job = await mutate<ScrapeJob>('/api/scrape-jobs', {
-    method: 'POST',
-    body: {
-      agentId: form.agentId,
-      url: form.url.trim(),
-      maxPages: form.maxPages,
-      maxDepth: form.maxDepth,
-      maxMinutes: form.maxMinutes,
-      sameHostOnly: form.sameHostOnly,
-      respectRobots: form.respectRobots,
-      seedFromSitemap: form.seedFromSitemap,
-      language: form.language.trim(),
-      format: form.format,
-      metadata: form.metadata,
-      ...(Object.keys(extract).length ? { extract } : {}),
-    },
-  })
+  return {
+    url: form.url.trim(),
+    maxPages: form.maxPages,
+    maxDepth: form.maxDepth,
+    maxMinutes: form.maxMinutes,
+    sameHostOnly: form.sameHostOnly,
+    respectRobots: form.respectRobots,
+    seedFromSitemap: form.seedFromSitemap,
+    language: form.language.trim(),
+    format: form.format,
+    metadata: form.metadata,
+    ...(Object.keys(extract).length ? { extract } : {}),
+  }
+}
+
+async function submit() {
+  const job = await mutate<ScrapeJob>('/api/scrape-jobs', { method: 'POST', body: { agentId: form.agentId, ...options() } })
+  existing.value = errorDetails.value?.scrape ?? null
+  await nextTick()
+  existingNotice.value?.scrollIntoView({ block: 'nearest' })
   if (job) await navigateTo(`/scrapes/${job.id}`)
+}
+
+async function runAgain(scrape: ScrapeWithAddress) {
+  const job = await mutate<ScrapeJob>(`/api/scrape-jobs/${scrape.id}/run`, { method: 'POST', body: options() })
+  if (job) await navigateTo(`/scrapes/${job.id}`)
+  // Something else ran it again meanwhile: it is asked for once more, which says what state it is in now.
+  else if (errorDetails.value?.status === 409) await submit()
 }
 
 const breadcrumbExtra = useBreadcrumbExtra()
@@ -352,6 +373,41 @@ const inputClass = 'bg-surface-elevated border border-input text-sm text-fg-prim
           </button>
         </div>
       </fieldset>
+
+      <div
+        v-if="existing"
+        ref="existingNotice"
+        role="alert"
+        class="border border-border border-l-4 border-l-amber-600 dark:border-l-amber-400 bg-surface-elevated p-3 text-sm text-fg-primary"
+        data-testid="scrape-exists"
+      >
+        <p class="font-medium text-fg-strong">
+          {{ existing.agentName }} already has a scrape of {{ scrapeSite(existing.url) }}
+          <ScrapeJobStateBadge :state="existing.state" />
+        </p>
+        <p class="mt-1">
+          {{ canRunAgain(existing.state)
+            ? 'An address has one scrape. Run it again to read every page afresh as a new version; what it read before stays.'
+            : 'An address has one scrape, and this one has not ended. Open it to follow, resume or stop it.' }}
+        </p>
+        <div class="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            v-if="canRunAgain(existing.state)"
+            type="button"
+            class="min-h-6 px-2 py-1 text-xs border border-border text-fg-primary hover:bg-muted aria-disabled:opacity-40"
+            :aria-disabled="loading || undefined"
+            @click="loading || runAgain(existing)"
+          >
+            Run again with these options
+          </button>
+          <NuxtLink
+            :to="`/scrapes/${existing.id}`"
+            class="inline-flex items-center min-h-6 px-1 text-xs text-emerald-700 dark:text-emerald-400 underline underline-offset-2 hover:decoration-2"
+          >
+            Open the scrape
+          </NuxtLink>
+        </div>
+      </div>
 
       <div class="flex items-center gap-2 pt-2">
         <button

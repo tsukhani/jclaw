@@ -11,7 +11,7 @@ import ScrapeJobStateBadge from '~/components/scrapes/ScrapeJobStateBadge.vue'
  */
 const props = defineProps<{ msg: Message }>()
 
-interface CompletionMetadata { jobId?: number, state?: ScrapeJobState, url?: string, pagesRead?: number, pagesFetched?: number }
+interface CompletionMetadata { jobId?: number, state?: ScrapeJobState, url?: string, pagesRead?: number, pagesFetched?: number, version?: number }
 const meta = computed(() => (props.msg.metadata ?? {}) as CompletionMetadata)
 </script>
 
@@ -25,7 +25,7 @@ const meta = computed(() => (props.msg.metadata ?? {}) as CompletionMetadata)
         class="w-4 h-4 shrink-0 text-fg-muted"
         aria-hidden="true"
       />
-      <p class="min-w-0 flex-1 text-sm text-fg-primary">
+      <p class="min-w-0 flex-1 basis-48 text-sm text-fg-primary">
         Background scrape {{ meta.state ? SCRAPE_STATE_LABEL[meta.state].toLowerCase() : 'ended' }}:
         {{ meta.url ? scrapeSite(meta.url) : '' }}
         <span class="text-fg-muted">· {{ meta.pagesFetched ?? 0 }} of {{ meta.pagesRead ?? 0 }} pages read</span>
@@ -36,8 +36,8 @@ const meta = computed(() => (props.msg.metadata ?? {}) as CompletionMetadata)
       />
       <NuxtLink
         v-if="meta.jobId != null"
-        :to="`/scrapes/${meta.jobId}`"
-        class="text-xs text-emerald-700 dark:text-emerald-400 hover:underline"
+        :to="{ path: `/scrapes/${meta.jobId}`, query: meta.version ? { version: meta.version } : {} }"
+        class="inline-flex min-h-6 items-center text-xs text-emerald-700 dark:text-emerald-400 hover:underline"
       >
         Open scrape
       </NuxtLink>

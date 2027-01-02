@@ -144,7 +144,7 @@ A clip can hold 5,000 characters by default. In a scheduled task, ask the agent 
 | **The page's own data** | Facts the site publishes for search engines, such as author and date |
 | **A saved file** | The full result of a `web_scrape` in the workspace, and a summary in the chat |
 
-For more pages, ask for a scrape in the background. It goes on after the reply, by default up to 500 pages or 60 minutes. When it ends, the agent writes to you, which costs one more model call. See [Scrapes](/guide#scrapes).
+For more pages, ask for a scrape in the background. It goes on after the reply, by default up to 500 pages or 60 minutes. When it ends, the agent writes to you, which costs one more model call. Ask for the same address again and the agent reads it afresh, and keeps what it read before. See [Scrapes](/guide#scrapes).
 
 To hide your address from websites, use a proxy. See **Proxy Providers** in [Settings](/guide#settings-providers).
 

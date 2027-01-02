@@ -1,4 +1,4 @@
-import type { ScrapeJob, ScrapeJobState } from '~/types/api'
+import type { ScrapeJob, ScrapeJobState, ScrapeRun } from '~/types/api'
 import { DATAIMPULSE_PLANS, parseProxy } from '~/utils/proxy-providers'
 
 /**
@@ -34,7 +34,7 @@ export function isActive(state: ScrapeJobState): boolean {
   return state === 'PENDING' || state === 'RUNNING'
 }
 
-/** Ended for good; nothing resumes it. */
+/** Ended: nothing resumes the run, though the scrape can run again. */
 export function isEnded(state: ScrapeJobState): boolean {
   return state === 'SUCCEEDED' || state === 'FAILED' || state === 'CANCELLED'
 }
@@ -49,9 +49,33 @@ export function canStop(state: ScrapeJobState): boolean {
   return !isEnded(state)
 }
 
+export const canRunAgain = isEnded
+
 /** The server refuses to delete a job that is queued or running. */
 export function canDelete(state: ScrapeJobState): boolean {
   return !isActive(state)
+}
+
+/** The run going on, or the last one, in the shape a version has (JF-1829). */
+export function lastRun(job: ScrapeJob): ScrapeRun {
+  return { ...job, number: job.runNumber, filesMissing: false }
+}
+
+/**
+ * Whether the last run is in no version: it has not ended, or it read no page. One whose version was deleted since is
+ * neither, and has no pages left to show.
+ */
+export function isBesideVersions(job: Pick<ScrapeJob, 'state' | 'pagesFetched'>): boolean {
+  return !isEnded(job.state) || job.pagesFetched === 0
+}
+
+/** What a run that just ended did to the latest version, for a screen reader. */
+export function endOfRun(job: ScrapeJob): string {
+  const ended = `Version ${job.runNumber}: ${SCRAPE_STATE_LABEL[job.state].toLowerCase()}.`
+  if (!job.latest) return ended
+  return job.latest.number === job.runNumber
+    ? `${ended} It is the latest version.`
+    : `${ended} Version ${job.latest.number} is still the latest version.`
 }
 
 /**

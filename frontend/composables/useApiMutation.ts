@@ -7,7 +7,7 @@
  *   const { mutate, loading, error, errorDetails } = useApiMutation()
  *   await mutate('/api/agents/1', { method: 'DELETE' })
  */
-import type { ApiErrorBody, ApiErrorDetails } from '~/types/api'
+import type { ApiErrorBody, ApiErrorDetails, ScrapeWithAddress } from '~/types/api'
 
 /**
  * Normalize a thrown `$fetch` error into the canonical envelope (JCLAW-1131). `$fetch`
@@ -18,7 +18,7 @@ import type { ApiErrorBody, ApiErrorDetails } from '~/types/api'
  * message is trimmed.
  */
 export function apiErrorDetails(e: unknown): ApiErrorDetails {
-  const err = e as { data?: Partial<ApiErrorBody> & { field?: unknown, paths?: unknown }, status?: number, statusCode?: number } | undefined
+  const err = e as { data?: Partial<ApiErrorBody> & { field?: unknown, paths?: unknown, scrape?: ScrapeWithAddress }, status?: number, statusCode?: number } | undefined
   const data = err?.data
   const thrown = e instanceof Error ? e.message : 'Request failed'
   const message = typeof data?.message === 'string' ? data.message : thrown
@@ -30,6 +30,7 @@ export function apiErrorDetails(e: unknown): ApiErrorDetails {
     field: typeof data?.field === 'string' ? data.field : null,
   }
   if (Array.isArray(data?.paths)) details.paths = data.paths.filter((p): p is string => typeof p === 'string')
+  if (data?.scrape) details.scrape = data.scrape
   return details
 }
 

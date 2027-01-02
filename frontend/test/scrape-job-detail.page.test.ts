@@ -180,7 +180,7 @@ describe('Scrape job detail', () => {
     expect(header).toContain('Finished')
     expect(header).toContain('Stopped: page budget (500) reached.')
     expect(header).toContain('It continued on its own after JClaw restarted once.')
-    expect(view.find('a[download]').attributes('href')).toBe('/api/scrape-jobs/9/download')
+    expect(view.find('a[download]').attributes('href')).toBe('/api/scrape-jobs/9/download?version=1')
     view.unmount()
   })
 

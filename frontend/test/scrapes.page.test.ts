@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
-import { getQuery, setResponseStatus, type H3Event } from 'h3'
+import { getQuery, readBody, setResponseStatus, type H3Event } from 'h3'
 import Scrapes from '~/pages/scrapes/index.vue'
 import type { ScrapeJob, ScrapeJobState } from '~/types/api'
 import { until } from './until'
@@ -99,17 +99,79 @@ describe('Scrapes page', () => {
   })
 
   it('offers the actions each state allows and no others', async () => {
-    registerEndpoint('/api/scrape-jobs', listing(job(1, 'RUNNING'), job(2, 'PAUSED'), job(3, 'SUCCEEDED'), job(4, 'PENDING')))
+    registerEndpoint('/api/scrape-jobs', listing(job(1, 'RUNNING'), job(2, 'PAUSED'), job(3, 'SUCCEEDED'), job(4, 'PENDING'),
+      job(5, 'FAILED'), job(6, 'CANCELLED'), job(7, 'INTERRUPTED')))
 
     const page = await mountSuspended(Scrapes)
-    await until(() => hasRow(page, 1) && hasRow(page, 4))
+    await until(() => hasRow(page, 1) && hasRow(page, 7))
 
     const buttons = (id: number) => page.find(`[data-testid="scrape-row-${id}"]`).findAll('button').map(b => b.text())
     expect(buttons(1)).toEqual(['Pause', 'Stop'])
     expect(buttons(2)).toEqual(['Resume', 'Stop', 'Delete'])
-    expect(buttons(3)).toEqual(['Delete'])
+    expect(buttons(3)).toEqual(['Run again', 'Delete'])
     expect(buttons(4)).toEqual(['Pause', 'Stop'])
+    expect(buttons(5)).toEqual(['Run again', 'Delete'])
+    expect(buttons(6)).toEqual(['Run again', 'Delete'])
+    expect(buttons(7)).toEqual(['Resume', 'Stop', 'Delete'])
     page.unmount()
+  })
+
+  it('runs an ended scrape again with the options it had, and moves focus to what can be done with it now (JF-1829)', async () => {
+    const sent: unknown[] = []
+    let listed = job(3, 'SUCCEEDED')
+    registerEndpoint('/api/scrape-jobs', (event: H3Event) => listing(listed)(event))
+    registerEndpoint('/api/scrape-jobs/3/run', { method: 'POST', handler: async (event: H3Event) => {
+      sent.push(await readBody(event) ?? null)
+      listed = job(3, 'PENDING', { runNumber: 2, versionCount: 1 })
+      return listed
+    } })
+
+    const page = await mountSuspended(Scrapes, { attachTo: document.body })
+    await until(() => hasRow(page, 3))
+    const again = page.find('button[aria-label="Run again the scrape of site3.test/docs"]')
+    ;(again.element as HTMLElement).focus()
+    await again.trigger('click')
+    await until(() => textOf(page, '[data-testid="scrape-row-3"]').includes('Waiting'))
+    await settle()
+
+    expect(sent).toEqual([null])
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Pause the scrape of site3.test/docs')
+  })
+
+  it('sends one request for a button pressed twice', async () => {
+    let calls = 0
+    let answer = () => {}
+    registerEndpoint('/api/scrape-jobs', listing(job(3, 'SUCCEEDED')))
+    registerEndpoint('/api/scrape-jobs/3/run', { method: 'POST', handler: async () => {
+      calls += 1
+      await new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      return job(3, 'PENDING')
+    } })
+
+    const page = await mountSuspended(Scrapes)
+    await until(() => hasRow(page, 3))
+    const again = page.find('button[aria-label="Run again the scrape of site3.test/docs"]')
+    await again.trigger('click')
+    await until(() => again.attributes('aria-disabled') === 'true' && calls === 1)
+    await again.trigger('click')
+    answer()
+    await until(() => again.attributes('aria-disabled') === undefined)
+
+    expect(calls).toBe(1)
+  })
+
+  it('counts a scrape\'s versions once it has two, and dates it by its last run (JF-1829)', async () => {
+    registerEndpoint('/api/scrape-jobs', listing(job(1, 'SUCCEEDED', { versionCount: 1 }),
+      job(2, 'SUCCEEDED', { versionCount: 2, askedAt: '2027-01-02T10:00:00Z' })))
+
+    const page = await mountSuspended(Scrapes)
+    await until(() => hasRow(page, 2))
+
+    expect(page.find('[data-testid="scrape-versions-1"]').exists()).toBe(false)
+    expect(page.find('[data-testid="scrape-versions-2"]').text()).toBe('2 versions')
+    expect(page.find('[data-testid="scrape-row-2"]').findAll('td')[5]!.text()).toBe(new Date('2027-01-02T10:00:00Z').toLocaleString())
   })
 
   it('polls while a job is running, stops once none is, and stops when the page goes', async () => {
@@ -180,12 +242,12 @@ describe('Scrapes page', () => {
 
     const page = await mountSuspended(Scrapes)
     await until(() => hasRow(page, 3))
-    await page.find('[data-testid="scrape-row-3"]').find('button').trigger('click')
+    await page.find('button[aria-label="Delete the scrape of site3.test/docs"]').trigger('click')
     const { _state, _resolve } = useConfirm()
     await until(() => _state.open)
 
     expect(_state.open).toBe(true)
-    expect(_state.message).toContain('site3.test/docs')
+    expect(_state.message).toBe('Delete the scrape of site3.test/docs, its pages and files? This cannot be undone.')
     _resolve(true)
     await until(() => page.text().includes('pause or stop it before deleting it'))
 

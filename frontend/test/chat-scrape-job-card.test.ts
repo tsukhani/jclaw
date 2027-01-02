@@ -5,6 +5,7 @@ import { setResponseStatus, type H3Event } from 'h3'
 import ChatScrapeJobCard from '~/components/chat/ChatScrapeJobCard.vue'
 import ChatScrapeJobNotice from '~/components/chat/ChatScrapeJobNotice.vue'
 import type { ScrapeJob, ScrapeJobState } from '~/types/api'
+import { endRun, scrapeVersion, serveScrape } from './scrape-fixtures'
 import { until } from './until'
 
 /**
@@ -98,6 +99,63 @@ describe('chat scrape job card', () => {
     card.unmount()
   })
 
+  describe('once the scrape has run again (JF-1829)', () => {
+    const card = (id: number, folder: string) => mountSuspended(ChatScrapeJobCard, {
+      props: { jobRef: { id, url: 'https://docs.example.test/', folder } },
+    })
+
+    it('still shows the run its call started, and opens that run\'s version', async () => {
+      serveScrape([scrapeVersion(2), scrapeVersion(1, { state: 'CANCELLED' })], undefined, 41)
+      const earlier = await card(41, 'scrapes/7/v1')
+      await until(() => earlier.find('a').attributes('href') !== '/scrapes/41')
+
+      expect(earlier.text()).toBe('Scraped docs.example.test10 / 90Stopped Open scrape of docs.example.test')
+      expect(earlier.find('a').attributes('href')).toBe('/scrapes/41?version=1')
+    })
+
+    it('opens the scrape, with no version named, for the run that is the latest', async () => {
+      serveScrape([scrapeVersion(2), scrapeVersion(1)], undefined, 42)
+      const last = await card(42, 'scrapes/7/v2')
+      await until(() => last.text().includes('Finished'))
+
+      expect(last.text()).toBe('Scraped docs.example.test, version 220 / 90Finished Open scrape of docs.example.test')
+      expect(last.find('a').attributes('href')).toBe('/scrapes/42')
+    })
+
+    it('follows a run again until it ends, and opens the scrape meanwhile', async () => {
+      const server = serveScrape([scrapeVersion(1)], { ...scrapeVersion(2), state: 'RUNNING' }, 43)
+      const running = await card(43, 'scrapes/7/v2')
+      await until(() => running.text().includes('Running'))
+      expect(running.text()).toBe('Scraping docs.example.test, version 220 / 90Running Open scrape of docs.example.test')
+      expect(running.find('a').attributes('href')).toBe('/scrapes/43')
+
+      endRun(server, 'FAILED', { pagesRead: 21, pagesFetched: 3 })
+      vi.advanceTimersByTime(3000)
+      await until(() => running.text().includes('Failed'))
+      expect(running.text()).toBe('Scraped docs.example.test, version 221 / 90Failed Open scrape of docs.example.test')
+      expect(running.find('a').attributes('href')).toBe('/scrapes/43?version=2')
+    })
+
+    it('says so when its run left no version or its version was deleted', async () => {
+      serveScrape([scrapeVersion(2)], undefined, 44)
+      const gone = await card(44, 'scrapes/7/v1')
+      await until(() => gone.text().includes('left no version'))
+
+      expect(gone.text()).toBe('Scraped docs.example.testThe scrape has run again since. This run left no version, or its version was deleted. Open scrape of docs.example.test')
+      expect(gone.find('a').attributes('href')).toBe('/scrapes/44')
+    })
+
+    it('opens the scrape that an upgrade put its own into, at its version', async () => {
+      serveScrape([scrapeVersion(3), scrapeVersion(1, { folder: 'scrapes/45', formerId: 45 })], undefined, 45).id = 46
+      serveScrape([scrapeVersion(3), scrapeVersion(1, { folder: 'scrapes/45', formerId: 45 })], undefined, 46)
+      const merged = await card(45, 'scrapes/45')
+      await until(() => merged.find('a').attributes('href') !== '/scrapes/45')
+
+      expect(merged.find('a').attributes('href')).toBe('/scrapes/46?version=1')
+      expect(merged.text()).toBe('Scraped docs.example.test10 / 90Finished Open scrape of docs.example.test')
+    })
+  })
+
   it('renders the completion message as a notice with a link, not as the operator\'s message', async () => {
     const notice = await mountSuspended(ChatScrapeJobNotice, {
       props: { msg: {
@@ -111,5 +169,17 @@ describe('chat scrape job card', () => {
     expect(notice.text()).toContain('38 of 40 pages read')
     expect(notice.find('a').attributes('href')).toBe('/scrapes/31')
     notice.unmount()
+  })
+
+  it('opens the version the completion message is about, for a run that has one (JF-1829)', async () => {
+    const notice = await mountSuspended(ChatScrapeJobNotice, {
+      props: { msg: {
+        role: 'user', content: 'Background scrape job 31 finished: …', createdAt: '2027-01-02T10:05:00Z',
+        messageKind: 'scrape_job_complete',
+        metadata: { jobId: 31, state: 'FAILED', url: 'https://docs.example.test/guide', pagesRead: 4, pagesFetched: 3, version: 2 },
+      } },
+    })
+
+    expect(notice.find('a').attributes('href')).toBe('/scrapes/31?version=2')
   })
 })

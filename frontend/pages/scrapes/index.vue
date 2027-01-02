@@ -7,7 +7,7 @@ import ScrapeJobProgress from '~/components/scrapes/ScrapeJobProgress.vue'
 import ScrapeJobStateBadge from '~/components/scrapes/ScrapeJobStateBadge.vue'
 
 /**
- * JCLAW-1273: every background scrape job, newest first, with its progress while it runs and the
+ * JCLAW-1273: every background scrape job, the one last asked to run first, with its progress while it runs and the
  * actions its state allows. A job's pages and content are on its detail view, /scrapes/{id}.
  */
 
@@ -72,7 +72,7 @@ onMounted(() => {
 })
 onUnmounted(() => clearInterval(timer))
 
-const { pause, resume, stop, remove, actionError, busy } = useScrapeJobActions(() => refresh())
+const { pause, resume, stop, runAgain, remove, actionError, busy } = useScrapeJobActions(() => refresh())
 </script>
 
 <template>
@@ -173,7 +173,7 @@ const { pause, resume, stop, remove, actionError, busy } = useScrapeJobActions((
     >
       <table class="w-full text-sm">
         <caption class="sr-only">
-          Background scrape jobs, newest first
+          Background scrapes, the one last asked to run first
         </caption>
         <thead>
           <tr class="border-b border-border text-left text-xs text-fg-muted">
@@ -229,10 +229,10 @@ const { pause, resume, stop, remove, actionError, busy } = useScrapeJobActions((
             :data-testid="`scrape-row-${job.id}`"
           >
             <td class="px-4 py-2.5 max-w-80">
-              <div class="flex items-center gap-2 min-w-0">
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
                 <NuxtLink
                   :to="`/scrapes/${job.id}`"
-                  class="block truncate text-fg-primary hover:underline"
+                  class="block truncate leading-6 text-fg-primary hover:underline"
                   :title="job.url"
                 >
                   {{ scrapeSite(job.url) }}
@@ -243,6 +243,11 @@ const { pause, resume, stop, remove, actionError, busy } = useScrapeJobActions((
                   :title="`Went through ${scrapeProxies(job).map(proxyLabel).join(', then ')}`"
                   :data-testid="`scrape-proxy-${job.id}`"
                 >proxy</span>
+                <span
+                  v-if="job.versionCount > 1"
+                  class="shrink-0 text-xs text-fg-muted border border-border px-1 whitespace-nowrap"
+                  :data-testid="`scrape-versions-${job.id}`"
+                >{{ job.versionCount }} versions</span>
               </div>
             </td>
             <td class="px-4 py-2.5 text-fg-primary">
@@ -257,8 +262,8 @@ const { pause, resume, stop, remove, actionError, busy } = useScrapeJobActions((
             <td class="px-4 py-2.5 text-xs text-fg-muted tabular-nums whitespace-nowrap">
               {{ formatRuntime(job.runtimeSeconds) }}
             </td>
-            <td class="px-4 py-2.5 text-xs text-fg-muted whitespace-nowrap">
-              {{ new Date(job.createdAt).toLocaleString() }}
+            <td class="px-4 py-2.5 text-xs text-fg-muted">
+              {{ new Date(job.askedAt).toLocaleString() }}
             </td>
             <td class="px-4 py-2.5 text-right">
               <ScrapeJobActions
@@ -267,6 +272,7 @@ const { pause, resume, stop, remove, actionError, busy } = useScrapeJobActions((
                 @pause="pause"
                 @resume="resume"
                 @stop="stop"
+                @run="runAgain"
                 @delete="remove"
               />
             </td>

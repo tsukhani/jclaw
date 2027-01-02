@@ -1,36 +1,53 @@
 <script setup lang="ts">
 import { GlobeAltIcon } from '@heroicons/vue/24/outline'
-import type { ScrapeJob, ScrapeJobRef } from '~/types/api'
-import { isActive, isEnded, scrapeSite } from '~/utils/scrape-job'
+import type { ScrapeJob, ScrapeJobRef, ScrapeRun, ScrapeVersion } from '~/types/api'
+import { isActive, isEnded, lastRun, scrapeSite } from '~/utils/scrape-job'
 import ScrapeJobProgress from '~/components/scrapes/ScrapeJobProgress.vue'
 import ScrapeJobStateBadge from '~/components/scrapes/ScrapeJobStateBadge.vue'
 
 /**
- * JCLAW-1273: the background scrape job a {@code web_scrape} call started, on the message that made
- * the call. Reads the job when it mounts, so a reload picks up where the job is, and polls only while
- * the job is queued or running.
+ * JCLAW-1273: the run of a background scrape that a {@code web_scrape} call started, on the message that made the
+ * call. Reads the run when it mounts, so a reload picks up where it is, and polls only while it is queued or running.
+ * A scrape runs again (JF-1829), so a card's run can be an earlier one, which its version then tells of.
  */
 const POLL_MS = 3000
 
 const props = defineProps<{ jobRef: ScrapeJobRef }>()
 
-const job = ref<ScrapeJob | null>(null)
-const deleted = ref(false)
+const run = ref<ScrapeRun | null>(null)
+const link = ref(`/scrapes/${props.jobRef.id}`)
+const gone = ref('')
 
 async function load() {
   try {
-    job.value = await $fetch<ScrapeJob>(`/api/scrape-jobs/${props.jobRef.id}`)
+    const job = await $fetch<ScrapeJob>(`/api/scrape-jobs/${props.jobRef.id}`)
+    const found = await runOf(job)
+    run.value = found
+    gone.value = found ? '' : 'The scrape has run again since. This run left no version, or its version was deleted.'
+    const earlier = found != null && job.latest != null && found.number !== job.latest.number && isEnded(found.state)
+    link.value = `/scrapes/${job.id}${earlier ? `?version=${found.number}` : ''}`
   }
   catch (e) {
-    if (apiErrorDetails(e).status === 404) deleted.value = true
+    if (apiErrorDetails(e).status === 404) {
+      run.value = null
+      gone.value = 'This scrape was deleted.'
+      link.value = ''
+    }
   }
+}
+
+/** Told by its folder, which stays a run's own where an upgrade numbers the versions anew. */
+async function runOf(job: ScrapeJob): Promise<ScrapeRun | null> {
+  if (job.folder === props.jobRef.folder) return lastRun(job)
+  const versions = await $fetch<ScrapeVersion[]>(`/api/scrape-jobs/${job.id}/versions`)
+  return versions.find(version => version.folder === props.jobRef.folder) ?? null
 }
 
 let timer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
   void load()
   timer = setInterval(() => {
-    if (job.value && isActive(job.value.state) && !document.hidden) void load()
+    if (run.value && isActive(run.value.state) && !document.hidden) void load()
   }, POLL_MS)
 })
 onUnmounted(() => clearInterval(timer))
@@ -45,30 +62,33 @@ onUnmounted(() => clearInterval(timer))
       class="w-4 h-4 shrink-0 text-fg-muted"
       aria-hidden="true"
     />
-    <div class="min-w-0 flex-1">
-      <p class="text-sm text-fg-primary truncate">
-        {{ job && isEnded(job.state) ? 'Scraped' : 'Scraping' }} {{ scrapeSite(jobRef.url) }}
+    <div class="min-w-0 flex-1 basis-48">
+      <p class="flex text-sm text-fg-primary">
+        <span class="truncate">{{ gone || (run && isEnded(run.state)) ? 'Scraped' : 'Scraping' }} {{ scrapeSite(jobRef.url) }}</span><span
+          v-if="run && run.number > 1"
+          class="shrink-0"
+        >, version {{ run.number }}</span>
       </p>
       <ScrapeJobProgress
-        v-if="job"
-        :job="job"
+        v-if="run"
+        :job="{ ...run, url: jobRef.url }"
         class="max-w-xs"
       />
       <p
-        v-else-if="deleted"
+        v-else-if="gone"
         class="text-xs text-fg-muted"
       >
-        This scrape was deleted.
+        {{ gone }}
       </p>
     </div>
     <ScrapeJobStateBadge
-      v-if="job"
-      :state="job.state"
+      v-if="run"
+      :state="run.state"
     />
     <NuxtLink
-      v-if="!deleted"
-      :to="`/scrapes/${jobRef.id}`"
-      class="text-xs text-emerald-700 dark:text-emerald-400 hover:underline"
+      v-if="link"
+      :to="link"
+      class="inline-flex min-h-6 items-center text-xs text-emerald-700 dark:text-emerald-400 hover:underline"
     >
       Open scrape<span class="sr-only"> of {{ scrapeSite(jobRef.url) }}</span>
     </NuxtLink>

@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { ArrowDownTrayIcon, ArrowTopRightOnSquareIcon } from '@heroicons/vue/24/outline'
-import type { ApiErrorDetails, ScrapeJob, ScrapeJobPage, ScrapeJobPageContent } from '~/types/api'
-import { egressDescription, formatRuntime, isActive, isEnded, scrapeSite } from '~/utils/scrape-job'
+import type { ApiErrorDetails, ScrapeJob, ScrapeJobPage, ScrapeJobPageContent, ScrapeRun, ScrapeVersion } from '~/types/api'
+import { endOfRun, isActive, isBesideVersions, isEnded, lastRun, scrapeSite } from '~/utils/scrape-job'
 import ScrapeJobActions from '~/components/scrapes/ScrapeJobActions.vue'
-import ScrapeJobProgress from '~/components/scrapes/ScrapeJobProgress.vue'
-import ScrapeJobStateBadge from '~/components/scrapes/ScrapeJobStateBadge.vue'
 import ScrapePageViewer from '~/components/scrapes/ScrapePageViewer.vue'
+import ScrapeRunBeside from '~/components/scrapes/ScrapeRunBeside.vue'
+import ScrapeRunDetails from '~/components/scrapes/ScrapeRunDetails.vue'
+import ScrapeVersionList from '~/components/scrapes/ScrapeVersionList.vue'
 
 /**
- * JCLAW-1273: one background scrape job — its state and options, its pages in the order it read
- * them, and the content of the one selected. While the job runs its pages arrive by cursor: each
- * poll asks only for pages after the last one received.
+ * JCLAW-1273: one background scrape — its versions (JF-1829), and the state, options and pages of one of them, with the
+ * content of the page selected. That one is the latest unless the address names another as `?version=`. While a run
+ * goes on its pages arrive by cursor: each poll asks only for pages after the last one received.
  */
 
 const POLL_MS = 3000
@@ -20,12 +21,31 @@ const PAGE_BATCH = 200
 const route = useRoute()
 const id = Number(route.params.id)
 
+const announcement = ref('')
+/** Emptied first, so the same words twice are read twice. */
+function say(text: string) {
+  announcement.value = ''
+  void nextTick(() => {
+    announcement.value = text
+  })
+}
+
 const job = ref<ScrapeJob | null>(null)
 const jobError = ref<ApiErrorDetails | null>(null)
+const { versions, loadError: versionsError, changeError, load: loadVersions, move, remove: deleteVersion } = useScrapeVersions(id, say)
+
+/**
+ * Reads the versions again only when the job says they are others than those listed, and ahead of showing it: a run that
+ * has just ended would be in neither until they came, and its pages would give way to the latest version's and back.
+ */
+async function show(current: ScrapeJob) {
+  if (current.versionCount !== versions.value.length || current.latest?.number !== versions.value[0]?.number) await loadVersions()
+  job.value = current
+}
 
 async function loadJob() {
   try {
-    job.value = await $fetch<ScrapeJob>(`/api/scrape-jobs/${id}`)
+    await show(await $fetch<ScrapeJob>(`/api/scrape-jobs/${id}`))
     jobError.value = null
   }
   catch (e) {
@@ -33,60 +53,76 @@ async function loadJob() {
   }
 }
 
+const named = computed(() => Number(route.query.version) || null)
+const latest = computed<ScrapeVersion | null>(() => versions.value[0] ?? job.value?.latest ?? null)
+const runBeside = computed<ScrapeRun | null>(() => (job.value && isBesideVersions(job.value) ? lastRun(job.value) : null))
+/** The run whose pages are listed. */
+const shown = computed<ScrapeRun | null>(() => {
+  if (!job.value) return null
+  return versions.value.find(version => version.number === named.value)
+    ?? (runBeside.value?.number === named.value ? runBeside.value : latest.value ?? lastRun(job.value))
+})
+
+const openLatest = () => navigateTo({ path: route.path, query: {} }, { replace: true })
+// So that the page follows the latest version from here on, as one opened without naming a version does.
+watch(() => named.value != null && named.value === latest.value?.number, (isLatest) => {
+  if (isLatest) void openLatest()
+})
+
 const pages = ref<ScrapeJobPage[]>([])
 const pagesError = ref<ApiErrorDetails | null>(null)
-let loadingPages = false
+/** The run `pages` are of, and the one a request is out for. */
+let pagesOf: number | null = null
+let reading: number | null = null
+const pagesLoading = ref(false)
+const pageLoads = useLatestRequest()
 
-/** Everything after the last page received, a batch at a time. */
+/** Every page of the shown run after the last one received, a batch at a time. */
 async function loadNewPages() {
-  if (loadingPages) return
-  loadingPages = true
+  const version = shown.value?.number
+  if (version == null || reading === version) return
+  const request = pageLoads.begin()
+  reading = version
+  if (pagesOf !== version) startPagesOf(version)
   try {
     for (;;) {
       const after = pages.value.at(-1)?.index ?? 0
       const batch = await $fetch<ScrapeJobPage[]>(`/api/scrape-jobs/${id}/pages`, {
-        query: { after, limit: PAGE_BATCH },
+        query: { version, after, limit: PAGE_BATCH },
       })
+      if (!pageLoads.isCurrent(request)) return
       pages.value = [...pages.value, ...batch]
       if (batch.length < PAGE_BATCH) break
     }
     pagesError.value = null
   }
   catch (e) {
-    pagesError.value = apiErrorDetails(e)
+    if (pageLoads.isCurrent(request)) pagesError.value = apiErrorDetails(e)
   }
   finally {
-    loadingPages = false
+    if (pageLoads.isCurrent(request)) {
+      reading = null
+      pagesLoading.value = false
+    }
   }
 }
-
-await loadJob()
-await loadNewPages()
-
-const breadcrumbExtra = useBreadcrumbExtra()
-watch(job, (current) => {
-  breadcrumbExtra.value = current ? scrapeSite(current.url) : null
-}, { immediate: true })
-
-let timer: ReturnType<typeof setInterval> | undefined
-onMounted(() => {
-  timer = setInterval(async () => {
-    if (!job.value || !isActive(job.value.state) || document.hidden) return
-    await loadJob()
-    // Once more after the job stops, for the pages it read on its way out.
-    await loadNewPages()
-  }, POLL_MS)
-})
-onUnmounted(() => {
-  clearInterval(timer)
-  breadcrumbExtra.value = null
-})
 
 const selectedId = ref<number | null>(null)
 const content = ref<ScrapeJobPageContent | null>(null)
 const contentError = ref<ApiErrorDetails | null>(null)
 const contentLoading = ref(false)
 const contentLoads = useLatestRequest()
+
+function startPagesOf(version: number) {
+  pagesOf = version
+  pages.value = []
+  pagesLoading.value = true
+  contentLoads.begin()
+  selectedId.value = null
+  content.value = null
+  contentError.value = null
+  contentLoading.value = false
+}
 
 async function select(page: ScrapeJobPage) {
   if (!page.hasContent) return
@@ -111,13 +147,54 @@ async function select(page: ScrapeJobPage) {
   }
 }
 
-const { pause, resume, stop, remove, actionError, busy } = useScrapeJobActions(async (updated) => {
+async function reload() {
+  await loadJob()
+  await loadNewPages()
+}
+
+const { pause, resume, stop, runAgain, remove, actionError, busy } = useScrapeJobActions(async (updated) => {
   if (!updated) {
     await navigateTo('/scrapes')
     return
   }
-  job.value = updated
+  const again = updated.runNumber !== job.value?.runNumber
+  await show(updated)
+  if (again) say(`The scrape runs again, as version ${updated.runNumber}.`)
   await loadNewPages()
+})
+
+const { confirm } = useConfirm()
+
+async function removeVersion(version: ScrapeVersion) {
+  const next = version.number === latest.value?.number ? versions.value[1] : undefined
+  const confirmed = await confirm({
+    title: 'Delete version',
+    message: `Delete version ${version.number} of ${scrapeSite(job.value?.url ?? '')}, its ${version.pagesRead} pages and its files? `
+      + `${next ? `Version ${next.number} becomes the latest version. ` : ''}This cannot be undone.`,
+    confirmText: 'Delete',
+    variant: 'danger',
+  })
+  if (!confirmed || !await deleteVersion(version.number)) return
+  if (named.value === version.number) await openLatest()
+  await loadJob()
+}
+
+const breadcrumbExtra = useBreadcrumbExtra()
+watch(job, (current) => {
+  breadcrumbExtra.value = current ? scrapeSite(current.url) : null
+}, { immediate: true })
+
+let timer: ReturnType<typeof setInterval> | undefined
+onMounted(() => {
+  timer = setInterval(async () => {
+    if (!job.value || !isActive(job.value.state) || document.hidden) return
+    await reload()
+    if (job.value && isEnded(job.value.state)) say(endOfRun(job.value))
+  }, POLL_MS)
+})
+onUnmounted(() => {
+  clearInterval(timer)
+  breadcrumbExtra.value = null
 })
 
 const OUTCOME_LABEL: Record<ScrapeJobPage['outcome'], string> = {
@@ -130,7 +207,19 @@ function describeSize(chars: number): string {
   return chars >= 1000 ? `${(chars / 1000).toFixed(1)}k chars` : `${chars} chars`
 }
 
-const extractFields = computed(() => Object.entries(job.value?.options.extract ?? {}))
+const noPages = computed(() => {
+  if (pagesLoading.value) return 'Loading the pages…'
+  return shown.value && isActive(shown.value.state) ? 'No page has been read yet.' : 'This scrape read no pages.'
+})
+
+await loadJob()
+// An upgrade made one scrape of each address: the id of one that went into another opens it there, at its own version.
+if (job.value && job.value.id !== id) {
+  const version = versions.value.find(held => held.formerId === id)?.number
+  await navigateTo({ path: `/scrapes/${job.value.id}`, query: version ? { version } : {} }, { replace: true })
+}
+await loadNewPages()
+watch(() => shown.value?.number, () => loadNewPages())
 </script>
 
 <template>
@@ -141,13 +230,20 @@ const extractFields = computed(() => Object.entries(job.value?.options.extract ?
     >
       Scrape
     </h1>
+    <p
+      class="sr-only"
+      role="status"
+      data-testid="scrape-announcement"
+    >
+      {{ announcement }}
+    </p>
     <ApiErrorAlert
       :error="jobError"
       headline="Could not load this scrape"
-      :retry="loadJob"
+      :retry="reload"
       class="mb-4"
     />
-    <template v-if="job">
+    <template v-if="job && shown">
       <div class="flex flex-wrap items-start justify-between gap-3 mb-4">
         <div class="min-w-0">
           <h1 class="text-lg font-semibold text-fg-strong truncate">
@@ -157,23 +253,26 @@ const extractFields = computed(() => Object.entries(job.value?.options.extract ?
             :href="job.url"
             target="_blank"
             rel="noopener noreferrer nofollow"
-            class="inline-flex items-center gap-1 text-xs text-fg-muted hover:text-fg-strong break-all"
+            class="inline-flex items-center min-h-6 gap-1 text-xs text-fg-muted hover:text-fg-strong break-all"
           >{{ job.url }}<ArrowTopRightOnSquareIcon
             class="w-3 h-3 shrink-0"
             aria-hidden="true"
           /><span class="sr-only">(opens the site in a new tab)</span></a>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <a
-            v-if="job.combinedFile"
-            :href="`/api/scrape-jobs/${job.id}/download`"
+            v-if="shown.combinedFile"
+            :href="`/api/scrape-jobs/${job.id}/download?version=${shown.number}`"
             download
             class="inline-flex items-center gap-1 px-2 py-1 text-xs border border-border text-fg-primary hover:bg-muted"
           >
             <ArrowDownTrayIcon
               class="w-3.5 h-3.5"
               aria-hidden="true"
-            />Download all pages
+            />Download all pages<span
+              v-if="versions.length > 1"
+              class="sr-only"
+            > of version {{ shown.number }}</span>
           </a>
           <ScrapeJobActions
             :job="job"
@@ -181,6 +280,7 @@ const extractFields = computed(() => Object.entries(job.value?.options.extract ?
             @pause="pause"
             @resume="resume"
             @stop="stop"
+            @run="runAgain"
             @delete="remove"
           />
         </div>
@@ -191,124 +291,47 @@ const extractFields = computed(() => Object.entries(job.value?.options.extract ?
         class="mb-4"
       />
 
-      <div
-        class="bg-surface-elevated border border-border p-4 mb-4 text-sm"
-        data-testid="scrape-job-header"
+      <ScrapeRunBeside
+        v-if="runBeside && latest && shown.number !== runBeside.number"
+        :run="runBeside"
+        :latest="latest"
+        :url="job.url"
+      />
+
+      <ApiErrorAlert
+        :error="versionsError"
+        headline="Could not load the versions"
+        :retry="loadVersions"
+        class="mb-4"
+      />
+      <ApiErrorAlert
+        :error="changeError"
+        class="mb-4"
+      />
+      <p
+        v-if="named != null && named !== shown.number"
+        class="text-sm text-fg-primary mb-4"
+        data-testid="scrape-version-missing"
       >
-        <div class="flex flex-wrap items-center gap-3 mb-3">
-          <ScrapeJobStateBadge :state="job.state" />
-          <ScrapeJobProgress
-            :job="job"
-            class="flex-1 max-w-md"
-          />
-        </div>
-        <p
-          v-if="job.state === 'FAILED' && job.errorMessage"
-          class="text-danger mb-2"
-        >
-          {{ job.errorMessage }}
-        </p>
-        <p
-          v-else-if="job.state === 'INTERRUPTED'"
-          class="text-fg-primary mb-2"
-        >
-          Restarts of JClaw stopped this scrape {{ job.interruptions }} times while it ran, so it now waits to be resumed.
-          Resuming continues from the {{ job.pagesRead }} pages it has.
-        </p>
-        <p
-          v-else-if="job.state === 'PAUSED'"
-          class="text-fg-primary mb-2"
-        >
-          Paused. Resuming continues from the {{ job.pagesRead }} pages it has.
-        </p>
-        <p
-          v-else-if="isEnded(job.state) && job.stopReason"
-          class="text-fg-muted mb-2"
-        >
-          Stopped: {{ job.stopReason }}.
-        </p>
-        <p
-          v-if="job.interruptions > 0 && job.state !== 'INTERRUPTED'"
-          class="text-fg-muted mb-2"
-        >
-          It continued on its own after JClaw restarted {{ job.interruptions === 1 ? 'once' : `${job.interruptions} times` }}.
-        </p>
-        <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-xs">
-          <dt class="text-fg-muted">
-            Agent
-          </dt>
-          <dd class="text-fg-primary">
-            {{ job.agentName }}
-          </dd>
-          <dt class="text-fg-muted">
-            Pages
-          </dt>
-          <dd class="text-fg-primary">
-            {{ job.pagesFetched }} read of {{ job.pagesRead }} tried, {{ job.pagesDiscovered }} found
-          </dd>
-          <dt class="text-fg-muted">
-            Running time
-          </dt>
-          <dd class="text-fg-primary">
-            {{ formatRuntime(job.runtimeSeconds) }} of {{ job.options.maxMinutes }} min
-          </dd>
-          <dt class="text-fg-muted">
-            Limits
-          </dt>
-          <dd class="text-fg-primary">
-            {{ job.options.maxPages }} pages, {{ job.options.maxDepth }} links deep,
-            {{ job.options.sameHostOnly ? 'same host only' : 'any host' }}
-          </dd>
-          <dt class="text-fg-muted">
-            Output
-          </dt>
-          <dd class="text-fg-primary">
-            {{ job.options.format }}{{ job.options.metadata ? ', with metadata' : '' }},
-            language {{ job.options.language }},
-            {{ job.options.respectRobots ? 'honouring robots.txt' : 'ignoring robots.txt' }}{{ job.options.seedFromSitemap ? ', seeded from sitemaps' : '' }}
-          </dd>
-          <dt class="text-fg-muted">
-            Proxy
-          </dt>
-          <dd
-            class="text-fg-primary"
-            data-testid="scrape-proxy"
-          >
-            {{ egressDescription(job.egress) }}
-          </dd>
-          <template v-if="extractFields.length">
-            <dt class="text-fg-muted">
-              Fields
-            </dt>
-            <dd class="text-fg-primary font-mono break-all">
-              <span
-                v-for="([name, selector], i) in extractFields"
-                :key="name"
-              >{{ name }}: {{ selector }}{{ i < extractFields.length - 1 ? '; ' : '' }}</span>
-            </dd>
-          </template>
-          <dt class="text-fg-muted">
-            Folder
-          </dt>
-          <dd class="text-fg-primary font-mono">
-            {{ job.folder }}
-          </dd>
-          <dt class="text-fg-muted">
-            Queued
-          </dt>
-          <dd class="text-fg-primary">
-            {{ new Date(job.createdAt).toLocaleString() }}{{ job.completedAt ? ` · ended ${new Date(job.completedAt).toLocaleString()}` : '' }}
-          </dd>
-        </dl>
-        <details
-          v-if="job.summary"
-          class="mt-3"
-        >
-          <summary class="text-xs text-fg-muted cursor-pointer">
-            Crawl summary
-          </summary>
-          <pre class="mt-2 text-xs whitespace-pre-wrap text-fg-primary">{{ job.summary }}</pre>
-        </details>
+        This scrape has no version {{ named }}: it was deleted, or its run read no page. The latest one is shown.
+      </p>
+      <div
+        class="grid items-start gap-4 mb-4"
+        :class="versions.length ? 'lg:grid-cols-2' : ''"
+      >
+        <ScrapeVersionList
+          v-if="versions.length"
+          :versions="versions"
+          :shown="shown.number"
+          @move="move"
+          @delete="removeVersion"
+        />
+        <ScrapeRunDetails
+          :run="shown"
+          :url="job.url"
+          :agent-name="job.agentName"
+          :latest="shown.number === latest?.number"
+        />
       </div>
 
       <ApiErrorAlert
@@ -333,7 +356,7 @@ const extractFields = computed(() => Object.entries(job.value?.options.extract ?
             v-if="!pages.length"
             class="px-4 py-6 text-sm text-fg-muted"
           >
-            {{ isActive(job.state) ? 'No page has been read yet.' : 'This scrape read no pages.' }}
+            {{ noPages }}
           </p>
           <ol
             v-else
@@ -349,7 +372,7 @@ const extractFields = computed(() => Object.entries(job.value?.options.extract ?
                 class="w-full text-left px-4 py-2 flex items-start gap-3 hover:bg-muted/40 disabled:cursor-default disabled:hover:bg-transparent"
                 :class="selectedId === page.id ? 'bg-muted' : ''"
                 :aria-pressed="selectedId === page.id"
-                :disabled="!page.hasContent"
+                :disabled="!page.hasContent || shown.filesMissing"
                 :data-testid="`scrape-page-${page.index}`"
                 @click="select(page)"
               >
