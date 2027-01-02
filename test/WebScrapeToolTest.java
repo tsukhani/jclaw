@@ -202,6 +202,37 @@ class WebScrapeToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aHomePageAskedForWithoutItsSlashIsReadOnceWhenItsLinksHaveOne() {
+        routes.put("https://site.test", page("Home", "/", "/a"));
+        routes.put("https://site.test/", page("Home", "/", "/a"));
+        routes.put("https://site.test/a", page("A", "/"));
+        var out = scrape("{\"url\":\"https://site.test\",\"maxDepth\":2}");
+
+        assertEquals(2, routes.pageHits().size(), "the home page and /a: " + routes.pageHits());
+        assertTrue(out.contains("Scraped 2 pages"), out);
+    }
+
+    @Test
+    void aHomePageWithAQueryAndNoSlashIsReadOnceToo() {
+        routes.put("https://site.test?lang=en", page("Home", "/?lang=en"));
+        routes.put("https://site.test/?lang=en", page("Home", "/?lang=en"));
+        var out = scrape("{\"url\":\"https://site.test?lang=en\",\"maxDepth\":2}");
+
+        assertEquals(1, routes.pageHits().size(), routes.pageHits().toString());
+        assertTrue(out.contains("Scraped 1 page from"), out);
+    }
+
+    @Test
+    void aFolderWithAndWithoutItsSlashStaysTwoPages() {
+        routes.put("https://site.test/", page("Home", "/docs", "/docs/"));
+        routes.put("https://site.test/docs", page("Without"));
+        routes.put("https://site.test/docs/", page("With"));
+        var out = scrape("{\"url\":\"https://site.test/\",\"maxDepth\":1}");
+
+        assertTrue(out.contains("# Without") && out.contains("# With\n"), out);
+    }
+
+    @Test
     void queryStringsAreDistinctPagesNotDuplicates() {
         routes.put("https://site.test/", page("Home", "/p?id=1", "/p?id=2"));
         routes.put("https://site.test/p?id=1", page("One"));

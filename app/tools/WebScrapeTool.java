@@ -1147,9 +1147,10 @@ public class WebScrapeTool implements ToolRegistry.Tool {
 
     /** Dedup key: scheme and host lowercased, fragment dropped. Path and query are kept
      *  verbatim — a trailing slash or a query parameter can select a different page, and
-     *  normalizing those away merges pages that are not the same. */
+     *  normalizing those away merges pages that are not the same. No path and {@code /} are
+     *  one request (RFC 9110, section 4.2.3). */
     private static String canonical(URI uri) {
-        var path = uri.getPath() == null ? "" : uri.getPath();
+        var path = uri.getPath() == null || uri.getPath().isEmpty() ? "/" : uri.getPath();
         var query = uri.getQuery() == null ? "" : "?" + uri.getQuery();
         return "%s://%s%s%s".formatted(
                 uri.getScheme() == null ? "https" : uri.getScheme().toLowerCase(Locale.ROOT),
