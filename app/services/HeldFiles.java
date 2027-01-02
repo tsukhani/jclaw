@@ -14,10 +14,12 @@ import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
+import java.nio.file.SecureDirectoryStream;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -106,6 +108,27 @@ public final class HeldFiles {
             if (folder == null) Files.move(file, sibling, StandardCopyOption.ATOMIC_MOVE);
             else folder.move(file.getFileName(), folder, sibling.getFileName());
         }
+    }
+
+    /**
+     * Makes {@code sibling}, a path in the same folder, an empty file that those may read, write and run who may do so with
+     * {@code file}. Where the file system keeps no such permissions, it is a new file like any other.
+     */
+    public static void makeEmptyLike(Path file, Path sibling) throws IOException {
+        write(sibling, "");
+        try (var folder = CodingRunFolders.held(file.getParent())) {
+            var wanted = permissions(folder, file);
+            var made = permissions(folder, sibling);
+            if (wanted == null || made == null) return;
+            var permissions = wanted.readAttributes().permissions();
+            // A file system that has one set for all its files can refuse even the same one.
+            if (!permissions.equals(made.readAttributes().permissions())) made.setPermissions(permissions);
+        }
+    }
+
+    private static @Nullable PosixFileAttributeView permissions(@Nullable SecureDirectoryStream<Path> folder, Path file) {
+        return folder == null ? Files.getFileAttributeView(file, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+                : folder.getFileAttributeView(file.getFileName(), PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
     }
 
     /**

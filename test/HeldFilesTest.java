@@ -11,12 +11,17 @@ import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 class HeldFilesTest extends UnitTest {
+
+    /** Of 201 characters each, past the 4,096 a path may have on Linux and the 1,024 on a Mac. */
+    private static final int LEVELS = 24;
 
     private LinkedWorkspaceFixture links;
     private Path folder;
@@ -104,6 +109,52 @@ class HeldFilesTest extends UnitTest {
         assertEquals("a", Files.readString(renamed));
         assertEquals("theirs", Files.readString(theirs));
         assertEquals(before, LinkedWorkspaceFixture.filesIn(elsewhere));
+    }
+
+    /** A path longer than the system takes cannot be looked up whole, so only the folder held open leads to the file. */
+    @Test
+    void aRenameIsMadeInTheFolderHeldOpenAndNotByItsPath() throws IOException {
+        var level = "d".repeat(200);
+        var top = Files.createDirectory(folder.resolve("top"));
+        var outer = folder.resolve("outer");
+        var deep = top;
+        for (int i = 0; i < LEVELS; i++) {
+            Files.move(top, Files.createDirectory(outer).resolve(level));
+            Files.move(outer, top);
+            deep = deep.resolve(level);
+        }
+        var file = deep.resolve("a.txt");
+        try {
+            HeldFiles.write(file, "a");
+            assertThrows(FileSystemException.class, () -> Files.readAttributes(file, BasicFileAttributes.class));
+
+            HeldFiles.rename(file, file.resolveSibling("b.txt"));
+        } finally {
+            // By path, no one could delete it.
+            for (int i = 0; i < LEVELS; i++) {
+                Files.move(top.resolve(level), outer);
+                Files.delete(top);
+                Files.move(outer, top);
+            }
+        }
+
+        assertEquals(List.of(top, top.resolve("b.txt")), LinkedWorkspaceFixture.filesIn(top));
+        assertEquals("a", Files.readString(top.resolve("b.txt")));
+    }
+
+    @Test
+    void anEmptyFileIsMadeWithThePermissionsOfAnother() throws IOException {
+        var file = Files.writeString(folder.resolve("a.sh"), "a");
+        for (var permissions : List.of("rwxrwxrwx", "r--------", "rw-r--r--")) {
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString(permissions));
+            var like = folder.resolve(permissions);
+
+            HeldFiles.makeEmptyLike(file, like);
+
+            assertEquals(permissions, PosixFilePermissions.toString(Files.getPosixFilePermissions(like)));
+            assertEquals(0, Files.size(like));
+        }
+        assertEquals("a", Files.readString(file));
     }
 
     @Test

@@ -67,7 +67,7 @@ final class FsWriter {
     }
 
     /** The text a write replaces, or null where there is none that can be read. */
-    private static @Nullable String textBefore(Path path) {
+    static @Nullable String textBefore(Path path) {
         try {
             return HeldFiles.readString(path);
         } catch (IOException _) {

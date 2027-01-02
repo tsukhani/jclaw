@@ -12,12 +12,14 @@ import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.stream.IntStream;
 
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -41,6 +43,8 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
+        // What a test that failed left here would be read by the next one, or by every later run.
+        deleteDir(AgentService.workspacePath(AGENT_NAME));
         Fixtures.deleteDatabase();
         tool = new FileSystemTools();
         agent = AgentService.create(AGENT_NAME, "openrouter", "gpt-4.1");
@@ -605,6 +609,25 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
         assertEquals(before, contents());
     }
 
+    /** On a disk that ignores case the second name of each pair leads to the file being moved. */
+    @Test
+    void aFileMovedToANameThatDiffersOnlyByCaseKeepsItsText() throws Exception {
+        Files.writeString(workspace.resolve("keep.txt"), "1\n");
+        var twoMoves = update("keep.txt", "*** Move to: kept.txt\n-1\n+2\n") + update("kept.txt", "*** Move to: Kept.txt\n-2\n+3\n");
+        var addedAndMoved = add("new.txt", "a") + update("new.txt", "*** Move to: NEW.txt\n-a\n+b\n");
+
+        assertEverythingIsPutBackAfter(twoMoves, addedAndMoved);
+
+        var expected = contents();
+        assertEquals("Applied patch: 2 added, 0 updated, 2 deleted (files: kept.txt, keep.txt, Kept.txt, kept.txt)",
+                applyPatch(patch(twoMoves)));
+        assertEquals("Applied patch: 2 added, 0 updated, 1 deleted (files: new.txt, NEW.txt, new.txt)", applyPatch(patch(addedAndMoved)));
+        expected.remove("keep.txt");
+        expected.put("Kept.txt", "3\n");
+        expected.put("NEW.txt", "b");
+        assertEquals(expected, contents());
+    }
+
     @Test
     void aFileMovedToItsOwnNameIsUpdatedInPlace() throws Exception {
         var file = Files.writeString(workspace.resolve("own-name.txt"), "a\n");
@@ -771,6 +794,42 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aFileAMoveReplacesKeepsItsPermissions() throws Exception {
+        Files.writeString(workspace.resolve("draft.sh"), "a\n");
+        var script = withPermissions("rwxr-x---", "run.sh", "old\n");
+        var move = update("draft.sh", "*** Move to: run.sh\n-a\n+b\n");
+
+        assertEverythingIsPutBackAfter(move);
+        assertEquals("rwxr-x---", permissions(script), "put back");
+
+        assertEquals("Applied patch: 1 added, 0 updated, 1 deleted (files: run.sh, draft.sh)", applyPatch(patch(move)));
+        assertEquals("b\n", Files.readString(script));
+        assertEquals("rwxr-x---", permissions(script));
+    }
+
+    @Test
+    void aFileThatMayNotBeWrittenIsNotUpdatedAddedOrMovedOnto() throws Exception {
+        Files.writeString(workspace.resolve("writable.txt"), "a\n");
+        var locked = withPermissions("r--r--r--", "locked.txt", "a\n");
+        assumeFalse(Files.isWritable(locked), "chmod stops no one here, as for root");
+        Files.setPosixFilePermissions(Files.createDirectory(workspace.resolve("locked")), PosixFilePermissions.fromString("r-xr-xr-x"));
+        var before = contents();
+        var undone = "\n\nWhat to check: The patch passed its checks and stopped at this operation. Every file it had changed by "
+                + "then is back as it was.\n\nHow to retry: Re-read the files the patch touches, then re-send the corrected patch — "
+                + "or make the same change with editFile, which needs no patch grammar.";
+
+        assertEquals("Error: applying Update File 'locked.txt' failed: Writing the file failed: locked.txt" + undone,
+                applyPatch(patch(update("writable.txt", "-a\n+b\n"), update("locked.txt", "-a\n+b\n"))));
+        assertEquals("Error: applying Update+Move 'writable.txt'→'locked.txt' failed: Writing the file failed: locked.txt" + undone,
+                applyPatch(patch(update("writable.txt", "*** Move to: locked.txt\n-a\n+b\n"))));
+        assertEquals("Error: applying Add File 'locked/new.txt' failed: Writing the file failed: new.txt" + undone,
+                applyPatch(patch(update("writable.txt", "-a\n+b\n"), add("locked/new.txt", "x"))));
+
+        assertEquals(before, contents());
+        assertEquals("r--r--r--", permissions(locked));
+    }
+
+    @Test
     void aPatchThatFailsTakesAwayTheFoldersItMade() throws Exception {
         Files.write(workspace.resolve("was-a-file"), NOT_TEXT);
 
@@ -784,11 +843,26 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
         Files.writeString(taken.resolve("theirs.txt"), "theirs");
         var backup = Files.write(workspace.resolve("taken-backup"), NOT_TEXT);
 
-        var left = rollback(List.of(committed("Deleted", Path.class, taken, backup)));
+        var left = onCommitted("rollback", List.of(committed("Deleted", Path.class, taken, backup)));
 
         assertTrue(left.startsWith(" 'taken' is now 'taken-backup': "), "got: " + left);
         assertArrayEquals(NOT_TEXT, Files.readAllBytes(backup));
         assertEquals("theirs", Files.readString(taken.resolve("theirs.txt")));
+    }
+
+    @Test
+    void aBackupThatCannotBeRemovedIsNamedOnceThePatchIsApplied() throws Exception {
+        var removed = Files.write(workspace.resolve("removed-backup"), NOT_TEXT);
+        // A folder that holds something stands for what no delete of a file removes.
+        var stays = Files.createDirectories(workspace.resolve("stays-backup"));
+        Files.writeString(stays.resolve("in.txt"), "in");
+
+        var left = onCommitted("removeBackups", List.of(committed("Deleted", Path.class, workspace.resolve("stays"), stays),
+                committed("Deleted", Path.class, workspace.resolve("removed"), removed)));
+
+        assertTrue(left.startsWith(" 'stays' is now 'stays-backup': "), "got: " + left);
+        assertFalse(left.contains("removed"), "got: " + left);
+        assertFalse(Files.exists(removed), "one that fails stops no other");
     }
 
     // ==================== Helpers ====================
@@ -841,6 +915,15 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
                     Files.isDirectory(path) ? "a folder" : Files.readString(path, StandardCharsets.ISO_8859_1));
         }
         return contents;
+    }
+
+    private Path withPermissions(String permissions, String name, String text) throws IOException {
+        var file = Files.writeString(workspace.resolve(name), text);
+        return Files.setPosixFilePermissions(file, PosixFilePermissions.fromString(permissions));
+    }
+
+    private static String permissions(Path file) throws IOException {
+        return PosixFilePermissions.toString(Files.getPosixFilePermissions(file));
     }
 
     private static void sized(Path path, long size) throws IOException {
@@ -907,9 +990,13 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
         var sharedBackup = Files.writeString(workspace.resolve("shared-backup"), "before");
         var deletedBackup = Files.writeString(workspace.resolve("deleted-backup"), "gone");
 
-        assertEquals("", rollback(List.of(committed("Updated", String.class, linked, "planted()"),
-                committed("Updated", String.class, shared, "planted()"), committed("Deleted", Path.class, alsoShared, sharedBackup),
-                committed("Updated", String.class, edited, "before"), committed("Deleted", Path.class, deleted, deletedBackup))));
+        assertEquals(" 'shared.txt' could not be put back and may be cut short: " + shared + ": another name shares this file "
+                        + "(a hard link), so writing it would change that file too."
+                        + " 'linked.txt' could not be put back and may be cut short: Too many levels of symbolic links "
+                        + "(NOFOLLOW_LINKS specified).",
+                onCommitted("rollback", List.of(committed("Updated", String.class, linked, "planted()"),
+                        committed("Updated", String.class, shared, "planted()"), committed("Deleted", Path.class, alsoShared, sharedBackup),
+                        committed("Updated", String.class, edited, "before"), committed("Deleted", Path.class, deleted, deletedBackup))));
 
         assertEquals("ORIGINAL", Files.readString(linkedTo));
         assertEquals("SHARED", Files.readString(sharedWith));
@@ -929,10 +1016,10 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
         return make.newInstance(path, snapshot);
     }
 
-    private static String rollback(List<Object> committed) throws ReflectiveOperationException {
-        var rollback = Class.forName("tools.FsPatchApplier").getDeclaredMethod("rollback", List.class);
-        rollback.setAccessible(true);
-        return (String) rollback.invoke(null, committed);
+    private static String onCommitted(String method, List<Object> committed) throws ReflectiveOperationException {
+        var step = Class.forName("tools.FsPatchApplier").getDeclaredMethod(method, List.class);
+        step.setAccessible(true);
+        return (String) step.invoke(null, committed);
     }
 
     private static void deleteDir(Path dir) {

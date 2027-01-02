@@ -161,7 +161,7 @@ final class FsPatchApplier {
         try {
             for (var plan : plans) {
                 var err = applyPlannedOp(plan, committed);
-                if (err != null) return rejected(err + rollback(committed));
+                if (err != null) return FsOutcome.fail(ToolErrorTemplates.fsPatchUndone(err, rollback(committed)));
             }
         } catch (RuntimeException rt) {
             rollback(committed);
@@ -229,7 +229,7 @@ final class FsPatchApplier {
                 case FileOp.Add _ -> {
                     // Two paths the patch tells apart are one file on a disk that ignores case.
                     if (HeldFiles.attributes(r.target) != null) throw new IOException(r.target.getFileName() + " already exists");
-                    create(r.target, plan.content(), committed);
+                    create(r.target, plan.content(), null, committed);
                 }
                 case FileOp.Delete _ -> setAside(r.target, committed);
                 case FileOp.Update _ when r.moveTarget != null -> move(r.target, r.moveTarget, plan.content(), committed);
@@ -254,18 +254,22 @@ final class FsPatchApplier {
     }
 
     private static void move(Path from, Path to, String content, List<CommittedOp> committed) throws IOException {
-        var replaced = HeldFiles.attributes(to);
-        if (replaced != null) {
-            if (!replaced.isRegularFile()) throw new IOException(to.getFileName() + " is there and is not a file");
-            setAside(to, committed);
-        }
-        create(to, content, committed);
+        var there = HeldFiles.attributes(to);
+        if (there != null && !there.isRegularFile()) throw new IOException(to.getFileName() + " is there and is not a file");
         setAside(from, committed);
+        // Looked up again: on a disk that ignores case, what was there can be the file just set aside.
+        var replaced = HeldFiles.attributes(to) == null ? null : setAside(to, committed);
+        create(to, content, replaced, committed);
     }
 
-    /** Writes a file where there is none. Its marker goes first, since a write can fail with part of it done. */
-    private static void create(Path file, String content, List<CommittedOp> committed) throws IOException {
+    /**
+     * Writes a file where there is none. Its marker goes first, since a write can fail with part of it done.
+     *
+     * @param like the file whose permissions it gets, before any text is in it, or null for those of any new file
+     */
+    private static void create(Path file, String content, @Nullable Path like, List<CommittedOp> committed) throws IOException {
         committed.add(new CommittedOp.Added(file, HeldFiles.makeFolderFor(file)));
+        if (like != null) HeldFiles.makeEmptyLike(like, file);
         write(file, content, textReplacedAt(file, committed));
     }
 
@@ -281,11 +285,16 @@ final class FsPatchApplier {
         if (result.failed()) throw new IOException(result.resolvedError().whatBroke());
     }
 
-    /** Takes a file away by renaming it beside itself, which reads none of it, until the whole patch is applied. */
-    private static void setAside(Path file, List<CommittedOp> committed) throws IOException {
+    /**
+     * Takes a file away by renaming it beside itself, which reads none of it, until the whole patch is applied.
+     *
+     * @return where it is until then
+     */
+    private static Path setAside(Path file, List<CommittedOp> committed) throws IOException {
         var backup = file.resolveSibling(BACKUP_PREFIX + UUID.randomUUID());
         HeldFiles.rename(file, backup);
         committed.add(new CommittedOp.Deleted(file, backup));
+        return backup;
     }
 
     private static String summarize(List<OpPlan> plans) {
@@ -320,24 +329,21 @@ final class FsPatchApplier {
                 try {
                     HeldFiles.deleteIfExists(deleted.backup());
                 } catch (IOException e) {
-                    left.append(deleted.leftAside(e));
+                    left.append(notUndone(deleted, e));
                 }
             }
         }
         return left.toString();
     }
 
-    /**
-     * Replay in reverse, putting each file back as it was. The caller already tells of the failure that led here, so one
-     * here is told only where a deleted file keeps its backup's name, in what this returns to add to that.
-     */
+    /** Replay in reverse, putting each file back as it was, and return what to tell of those that could not be. */
     private static String rollback(List<CommittedOp> committed) {
         var left = new StringBuilder();
         for (var c : committed.reversed()) {
             try {
                 undo(c);
             } catch (IOException e) {
-                if (c instanceof CommittedOp.Deleted deleted) left.append(deleted.leftAside(e));
+                left.append(notUndone(c, e));
             }
         }
         return left.toString();
@@ -350,9 +356,20 @@ final class FsPatchApplier {
                 // A file the patch deleted can have been where the folder is now.
                 if (madeFolder != null) madeFolder.removeMade();
             }
-            case CommittedOp.Updated(var path, var preSnapshot) -> HeldFiles.write(path, preSnapshot);
+            case CommittedOp.Updated(var path, var preSnapshot) -> {
+                // Where the write itself was refused, the file is as it was and the one back would be refused too.
+                if (!preSnapshot.equals(FsWriter.textBefore(path))) HeldFiles.write(path, preSnapshot);
+            }
             case CommittedOp.Deleted(var path, var backup) -> HeldFiles.rename(backup, path);
         }
+    }
+
+    private static String notUndone(CommittedOp committed, IOException why) {
+        return switch (committed) {
+            case CommittedOp.Added(var path, _) -> " '%s' could not be removed".formatted(path.getFileName());
+            case CommittedOp.Updated(var path, _) -> " '%s' could not be put back and may be cut short".formatted(path.getFileName());
+            case CommittedOp.Deleted(var path, var backup) -> " '%s' is now '%s'".formatted(path.getFileName(), backup.getFileName());
+        } + ": " + why.getMessage() + ".";
     }
 
     /**
@@ -540,10 +557,6 @@ final class FsPatchApplier {
         record Updated(Path path, String preSnapshot) implements CommittedOp {}
 
         /** @param backup the name beside {@code path} that the file has until the patch is done */
-        record Deleted(Path path, Path backup) implements CommittedOp {
-            String leftAside(IOException why) {
-                return " '%s' is now '%s': %s.".formatted(path.getFileName(), backup.getFileName(), why.getMessage());
-            }
-        }
+        record Deleted(Path path, Path backup) implements CommittedOp {}
     }
 }

@@ -64,6 +64,9 @@ public final class ToolErrorTemplates {
     public static final String FS_PATCH_REJECTED = "fs_patch_rejected";
     public static final String FS_MASK_IN_WRITE = "fs_mask_in_write";
 
+    private static final String PATCH_RETRY = "Re-read the files the patch touches, then re-send the corrected patch — or "
+            + "make the same change with editFile, which needs no patch grammar.";
+
     public static final String WEB_HOST_UNRESOLVED = "web_host_unresolved";
     public static final String WEB_HOST_UNREACHABLE = "web_host_unreachable";
     public static final String WEB_TIMED_OUT = "web_timed_out";
@@ -443,9 +446,20 @@ public final class ToolErrorTemplates {
         return new ErrorTemplate(FS_PATCH_REJECTED, whatBroke,
                 "The whole patch is validated before any file is touched, so nothing was written. The "
                         + "body must sit between *** Begin Patch and *** End Patch, and context lines "
-                        + "must match the file exactly.",
-                "Re-read the files the patch touches, then re-send the corrected patch — or make the "
-                        + "same change with editFile, which needs no patch grammar.");
+                        + "must match the file exactly.", PATCH_RETRY);
+    }
+
+    /**
+     * {@link #fsPatchRejected} for a patch that failed while it was applied.
+     *
+     * @param notUndone what could not be put back, a sentence for each file with a space before it, or empty where all was
+     */
+    public static ErrorTemplate fsPatchUndone(String whatBroke, String notUndone) {
+        var allUndone = notUndone.isEmpty();
+        return new ErrorTemplate(FS_PATCH_REJECTED, allUndone ? whatBroke : whatBroke + "." + notUndone,
+                "The patch passed its checks and stopped at this operation. Every file it had changed by then is "
+                        + "back as it was" + (allUndone ? "." : ", except those named above."),
+                PATCH_RETRY);
     }
 
     // === web ===

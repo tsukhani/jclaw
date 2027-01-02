@@ -167,6 +167,23 @@ class ToolErrorTemplatesTest extends UnitTest {
                 ToolErrorTemplates.shellSandboxDisturbed("ls"));
     }
 
+    // ── filesystem ────────────────────────────────────────────────────────────
+
+    /** Only a patch refused by its checks can say that nothing was written. */
+    @Test
+    void aPatchThatFailedWhileItWasAppliedSaysWhatIsNotAsItWas() {
+        var undone = ToolErrorTemplates.fsPatchUndone("applying Add File 'a.txt' failed: no room", "");
+        var notAllUndone = ToolErrorTemplates.fsPatchUndone("applying Add File 'a.txt' failed: no room",
+                " 'b.txt' could not be removed: why.");
+
+        assertEquals("The patch passed its checks and stopped at this operation. Every file it had changed by then is back as it was.",
+                undone.whatToCheck());
+        assertEquals("applying Add File 'a.txt' failed: no room. 'b.txt' could not be removed: why.", notAllUndone.whatBroke());
+        assertEquals("The patch passed its checks and stopped at this operation. Every file it had changed by then is back as it was, "
+                + "except those named above.", notAllUndone.whatToCheck());
+        assertEquals(ToolErrorTemplates.fsPatchRejected("x").howToRetry(), notAllUndone.howToRetry());
+    }
+
     // ── web (AC: unreachable vs timed out) ────────────────────────────────────
 
     @Test
