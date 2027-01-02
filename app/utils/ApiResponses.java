@@ -113,6 +113,12 @@ public final class ApiResponses {
     /** 400 — the task, or its run, is in another state than the action applies to; the message names it (JF-1818). */
     public static final String TASK_STATE = "task_state";
 
+    // Scrapes (JF-1829).
+    /** 409 — the agent has a scrape of that address already: nothing was added, and {@code scrape} is that scrape. */
+    public static final String SCRAPE_EXISTS = "scrape_exists";
+    /** 409 — a move named a scrape's versions in another order than theirs now. */
+    public static final String SCRAPE_VERSIONS_CHANGED = "scrape_versions_changed";
+
     // Chat's queue (JF-228).
     /** 409 — a Chat send found the queue at its limit: nothing was queued and nothing dropped. */
     public static final String QUEUE_FULL = "queue_full";

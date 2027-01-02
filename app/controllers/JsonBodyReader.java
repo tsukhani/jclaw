@@ -1,14 +1,19 @@
 package controllers;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import org.jspecify.annotations.Nullable;
 import play.mvc.Http;
 import utils.ApiResponses;
 import utils.JsonArgs;
 
+import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Shared JSON body parsing for API controllers. */
 public final class JsonBodyReader {
@@ -26,6 +31,49 @@ public final class JsonBodyReader {
         } catch (Exception _) {
             return null;
         }
+    }
+
+    /** The body of a request that may leave it out: null for none, and a 400 for anything but a JSON object. */
+    public static @Nullable JsonObject readOptionalJsonBodyOr400() {
+        String text;
+        try (var body = Http.Request.current().body) {
+            text = new String(body.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        if (text.isBlank()) return null;
+        try {
+            return JsonParser.parseString(text).getAsJsonObject();
+        } catch (JsonParseException | IllegalStateException _) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "The request body must be a JSON object.");
+            throw ApiResponses.unreachable();
+        }
+    }
+
+    /**
+     * @param to    the place to move an item to, 0 first
+     * @param order the items in the order the page shows them, so a move against a list that changed since is refused
+     */
+    public record Move(int to, List<Long> order) {}
+
+    /** The body of a drag-and-drop, or a 400. @param what what {@code order} lists, which a refusal says */
+    public static Move readMoveOr400(String what) {
+        var body = readJsonBody();
+        var to = body != null ? JsonArgs.optInteger(body, "to") : null;
+        var order = body != null ? body.get("order") : null;
+        if (to == null || order == null || !order.isJsonArray()) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "A move needs to and order.");
+            throw ApiResponses.unreachable();
+        }
+        var items = new ArrayList<Long>();
+        for (var e : order.getAsJsonArray()) {
+            if (!e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) {
+                ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "order lists " + what + ".");
+                throw ApiResponses.unreachable();
+            }
+            items.add(e.getAsLong());
+        }
+        return new Move(to, items);
     }
 
     /**

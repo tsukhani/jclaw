@@ -15,7 +15,8 @@ function job(id: number, state: ScrapeJobState, extra: Partial<ScrapeJob> = {}):
     folder: `scrapes/${id}`, combinedFile: null,
     options: { url: `https://site${id}.test/docs`, maxPages: 30, maxDepth: 2, maxMinutes: 60, sameHostOnly: true,
       respectRobots: true, seedFromSitemap: true, language: 'en', format: 'markdown', metadata: false },
-    runtimeSeconds: 75, interruptions: 0, egress: null, createdAt: '2026-09-22T10:00:00Z', startedAt: null, completedAt: null,
+    runtimeSeconds: 75, interruptions: 0, egress: null, createdAt: '2026-09-22T10:00:00Z', askedAt: '2026-09-22T10:00:00Z', startedAt: null,
+    completedAt: null, runNumber: 1, versionCount: 0, latest: null,
     ...extra,
   }
 }

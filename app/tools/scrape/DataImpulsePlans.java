@@ -81,6 +81,15 @@ public final class DataImpulsePlans {
         return Optional.of(credentials(plan));
     }
 
+    /** Why no job can go out through {@code plan} now, or null when it can. */
+    public static @Nullable String unusable(String plan) {
+        if (hasCredentials(plan)) return null;
+        var usable = withCredentials();
+        return "the DataImpulse " + label(plan) + " plan has no saved login and password; "
+                + (usable.isEmpty() ? "no DataImpulse plan has credentials saved"
+                        : "plans with credentials: " + String.join(", ", usable));
+    }
+
     /** {@code plan}'s stored credentials, with the shared targeting appended to its login. */
     public static Credentials credentials(String plan) {
         return new Credentials(plan,

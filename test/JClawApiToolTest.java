@@ -998,6 +998,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
             GET /api/scrape-jobs/{id}/download
             GET /api/scrape-jobs/{id}/pages
             GET /api/scrape-jobs/{id}/pages/{pageId}/content
+            GET /api/scrape-jobs/{id}/versions
             GET /api/skills
             GET /api/skills/by-agent
             GET /api/skills/catalog/search

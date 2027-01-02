@@ -8,12 +8,14 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
+import models.ScrapeJob;
 import okhttp3.OkHttpClient;
 import org.jspecify.annotations.Nullable;
 import services.ConfigService;
 import services.EventLogger;
 import services.WorkspaceFiles;
 import services.scrape.BlockClassifier;
+import services.scrape.ScrapeJobFiles;
 import services.scrape.ScrapeJobService;
 import services.scrape.ScrapeObservation;
 import services.scrape.ScrapeReason;
@@ -218,7 +220,9 @@ public class WebScrapeTool implements ToolRegistry.Tool {
                                 "Run the crawl as a background job instead of inside this turn. Returns "
                                 + "a job id at once; pages are written to a workspace folder as they "
                                 + "are read, and a message here says when the job ends. Use it for a "
-                                + "crawl of more pages than one turn can read"),
+                                + "crawl of more pages than one turn can read. An address has one job: "
+                                + "asking for it again once it has ended runs it again and keeps what it "
+                                + "read before"),
                         ScrapeJobRequest.ARG_MAX_MINUTES, Map.of(SchemaKeys.TYPE, "integer",
                                 SchemaKeys.DESCRIPTION,
                                 ("With background, how many minutes the job may run. Defaults to the "
@@ -349,25 +353,72 @@ public class WebScrapeTool implements ToolRegistry.Tool {
                 return ToolRegistry.ToolResult.error(ToolErrorTemplates.webBadArgument(refusal));
             }
         }
-        var job = ScrapeJobService.submit(agent, conversationId, request, ownerInitiated);
-        var folder = ScrapeJobService.folder(job.id);
-        var text = new StringBuilder("Started background scrape job %d for %s (up to %d pages, depth %d, %d minutes)%s. "
-                .formatted(job.id, request.url(), request.maxPages(), request.maxDepth(), request.maxMinutes(),
-                        plan == null ? "" : " through the DataImpulse " + DataImpulsePlans.label(plan) + " plan"));
-        text.append("It keeps running after this turn. Each page is written to the workspace folder '%s' as it is read, "
-                .formatted(folder));
-        text.append("and every page is combined in '%s' when the job ends. "
-                .formatted(ScrapeJobService.combinedFile(job.id, request.output().format())));
-        text.append(conversationId != null
-                ? "A message in this conversation will say when it finishes, so do not start it again or check on it."
-                : "No conversation will be told when it finishes; read the folder later.");
+        var asked = ScrapeJobService.ask(agent, conversationId, request, ownerInitiated,
+                DangerousActionGate.guestTurn(conversationId));
+        if (asked.answer() == ScrapeJobService.Answer.NOT_THEIRS) {
+            return ToolRegistry.ToolResult.error(ToolErrorTemplates.webBadArgument(
+                    "this agent already has a background scrape of that address, and only the operator or the binding's "
+                            + "owner can run it again; leave background out to read the address in this turn"));
+        }
+        var job = asked.job();
         var structured = new JsonObject();
         var ref = new JsonObject();
         ref.addProperty("id", job.id);
-        ref.addProperty("url", request.url().toString());
-        ref.addProperty("folder", folder);
+        ref.addProperty("url", job.url);
+        ref.addProperty("folder", job.folder());
+        ref.addProperty("version", job.runNumber);
         structured.add("scrapeJob", ref);
-        return new ToolRegistry.ToolResult(text.toString(), GsonHolder.GSON.toJson(structured));
+        var text = asked.answer() == ScrapeJobService.Answer.NOT_ENDED
+                ? pointedTo(asked, conversationId)
+                : queued(asked, request, conversationId);
+        return new ToolRegistry.ToolResult(text, GsonHolder.GSON.toJson(structured));
+    }
+
+    private static String queued(ScrapeJobService.Asked asked, ScrapeJobRequest request, @Nullable Long conversationId) {
+        var job = asked.job();
+        var plan = request.proxyPlan();
+        var text = new StringBuilder("Started background scrape job %d %sfor %s (up to %d pages, depth %d, %d minutes)%s. "
+                .formatted(job.id, asked.answer() == ScrapeJobService.Answer.RUNS_AGAIN ? "again " : "", request.url(),
+                        request.maxPages(), request.maxDepth(), request.maxMinutes(),
+                        plan == null ? "" : " through the DataImpulse " + DataImpulsePlans.label(plan) + " plan"));
+        if (asked.answer() == ScrapeJobService.Answer.RUNS_AGAIN) {
+            text.append("This agent already had that scrape, so it reads the site afresh as version %d. "
+                    .formatted(job.runNumber));
+            if (asked.latest() != null) {
+                text.append("Until it finishes, version %d in the workspace folder '%s' stays the latest. "
+                        .formatted(asked.latest().number, asked.latest().folder));
+            }
+        }
+        text.append("It keeps running after this turn. Each page is written to the workspace folder '%s' as it is read, "
+                .formatted(job.folder()));
+        text.append("and every page is combined in '%s' when the job ends. "
+                .formatted(ScrapeJobFiles.combinedFile(job.folder(), request.output().format())));
+        return text.append(whoIsTold(true, conversationId)).toString();
+    }
+
+    private static String pointedTo(ScrapeJobService.Asked asked, @Nullable Long conversationId) {
+        var job = asked.job();
+        return ("Nothing was started: this agent already has background scrape job %d for %s, which %s, with %d pages "
+                + "read so far. Its pages are in the workspace folder '%s'. ")
+                        .formatted(job.id, job.url, standing(job.state), job.pagesRead, job.folder())
+                + whoIsTold(asked.conversation() != null && asked.conversation().equals(conversationId), conversationId);
+    }
+
+    private static String standing(ScrapeJob.State state) {
+        return switch (state) {
+            case PENDING -> "is waiting to start";
+            case RUNNING -> "is running";
+            case PAUSED -> "is paused and goes on once it is resumed";
+            case INTERRUPTED -> "was interrupted and goes on once it is resumed";
+            case SUCCEEDED, FAILED, CANCELLED -> "has just ended";
+        };
+    }
+
+    private static String whoIsTold(boolean thisConversation, @Nullable Long conversationId) {
+        if (conversationId == null) return "No conversation will be told when it finishes; read the folder later.";
+        return thisConversation
+                ? "A message in this conversation will say when it finishes, so do not start it again or check on it."
+                : "This conversation will not be told when it finishes; read the folder later.";
     }
 
     /**
@@ -381,11 +432,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
         if (!ownerInitiated && !DangerousActionGate.operatorTurn(conversationId)) {
             return "only the operator or the binding's owner can choose a proxy plan; leave proxy out";
         }
-        if (DataImpulsePlans.hasCredentials(plan)) return null;
-        var usable = DataImpulsePlans.withCredentials();
-        return "the DataImpulse " + DataImpulsePlans.label(plan) + " plan has no saved login and password; "
-                + (usable.isEmpty() ? "no DataImpulse plan has credentials saved"
-                        : "plans with credentials: " + String.join(", ", usable));
+        return DataImpulsePlans.unusable(plan);
     }
 
     /**

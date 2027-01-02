@@ -480,13 +480,19 @@ export type JclawEditRecordMetadata = {
 export interface ScrapeJobRef {
   id: number
   url: string
+  /** Workspace folder of the run the call started, or pointed to. */
   folder: string
+  /** That run's number; absent from a result saved before a scrape had versions. */
+  version?: number
 }
 
-/** JCLAW-1272: a background scrape job's state. The last three are final; PAUSED and INTERRUPTED resume. */
+/** JCLAW-1272: the state of a scrape's run. After one of the last three it can run again; PAUSED and INTERRUPTED resume. */
 export type ScrapeJobState = 'PENDING' | 'RUNNING' | 'PAUSED' | 'INTERRUPTED' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED'
 
-/** One background scrape job, as {@code GET /api/scrape-jobs} returns it (JCLAW-1272). */
+/**
+ * One background scrape, as {@code GET /api/scrape-jobs} returns it (JCLAW-1272): the run going on, or the last one,
+ * beside the latest version, whose pages and file open unless a request names another (JF-1829).
+ */
 export interface ScrapeJob {
   id: number
   agentId: number
@@ -503,19 +509,62 @@ export interface ScrapeJob {
   errorMessage: string | null
   summary: string | null
   folder: string
-  /** Workspace path of the file combining every page, once it exists. */
+  /** Workspace path of the file combining every page of the run, once it exists. */
   combinedFile: string | null
-  /** The {@code web_scrape} arguments the job runs with. */
+  /** The {@code web_scrape} arguments the run goes by. */
   options: ScrapeJobOptions
-  /** Time spent running, across every run; what its time limit counts. */
+  /** Time the run has spent running, its pauses left out; what its time limit counts. */
   runtimeSeconds: number
-  /** Times a stopped app left it running since it was last resumed. */
+  /** Times a stopped app left the run going since it was last resumed. */
   interruptions: number
-  /** Where each run went out, a proxy's address or "direct"; null for a job from before that was recorded. */
+  /** Where the run went out, a proxy's address or "direct"; null for one from before that was recorded. */
   egress: string[] | null
+  /** When the scrape was first asked for. */
   createdAt: string
+  /** When this run was asked for. */
+  askedAt: string
   startedAt: string | null
   completedAt: string | null
+  /** The number this run's version has or will have; not the count of versions. */
+  runNumber: number
+  versionCount: number
+  /** Null while no run has left a version: a first run that has not ended, or runs that read no page. */
+  latest: ScrapeVersion | null
+}
+
+/** What one ended run of a scrape read, as {@code GET /api/scrape-jobs/{id}/versions} lists them, the latest first. */
+export interface ScrapeVersion {
+  /** Stays the same wherever the version is moved. */
+  number: number
+  latest: boolean
+  state: Extract<ScrapeJobState, 'SUCCEEDED' | 'FAILED' | 'CANCELLED'>
+  pagesRead: number
+  pagesFetched: number
+  pagesDiscovered: number
+  stopReason: string | null
+  errorMessage: string | null
+  summary: string | null
+  folder: string
+  /** Workspace path of the file combining its pages; null when it is gone. */
+  combinedFile: string | null
+  /** Its files were deleted from the workspace; the list of its pages is still there. */
+  filesMissing: boolean
+  options: ScrapeJobOptions
+  runtimeSeconds: number
+  egress: string[] | null
+  askedAt: string
+  startedAt: string | null
+  completedAt: string | null
+  /** The id it had as a scrape of its own, before an upgrade made one scrape of each address. */
+  formerId: number | null
+}
+
+/** The body of {@code POST /api/scrape-jobs/{id}/versions/{number}/move}. */
+export interface ScrapeVersionMove {
+  /** 0 makes it the latest. */
+  to: number
+  /** The versions' numbers in the order the page shows them. */
+  order: number[]
 }
 
 export interface ScrapeJobOptions {

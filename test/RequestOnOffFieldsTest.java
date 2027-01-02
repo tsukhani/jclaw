@@ -11,6 +11,7 @@ import models.Agent;
 import models.AgentBoundBinding;
 import models.ChannelConfig;
 import models.Conversation;
+import models.ScrapeJob;
 import models.SlackBinding;
 import models.Task;
 import models.TelegramBinding;
@@ -161,6 +162,9 @@ class RequestOnOffFieldsTest extends FunctionalTest {
         out.addAll(Stream.of("sameHostOnly", "respectRobots", "seedFromSitemap", "metadata")
                 .map(key -> field("POST /api/scrape-jobs", key,
                         "{\"agentId\":#bound,\"url\":\"https://site.example.test/\",\"proxy\":{},@}")).toList());
+        out.addAll(Stream.of("sameHostOnly", "respectRobots", "seedFromSitemap", "metadata")
+                .map(key -> field("POST /api/scrape-jobs/#scrape/run", key,
+                        "{\"url\":\"https://site.example.test/\",\"proxy\":{},@}")).toList());
         out.add(field("POST /api/agents", "serviceAgent", newAgent()));
         return Stream.of(out.stream(),
                 MEDIA_SWITCHES.stream().map(key -> field("POST /api/agents", key, newAgent())),
@@ -347,6 +351,14 @@ class RequestOnOffFieldsTest extends FunctionalTest {
             task.autoDeleteOnComplete = true;
             task.save();
             keep("task", task.id);
+
+            var scrape = new ScrapeJob();
+            scrape.agent = bound;
+            scrape.url = "https://site.example.test/";
+            scrape.options = "{\"url\":\"https://site.example.test/\"}";
+            scrape.state = ScrapeJob.State.SUCCEEDED;
+            scrape.save();
+            keep("scrape", scrape.id);
             keep("bound", bound.id);
             keep("free", agent("onoff-free", "onoff-no-provider").id);
         });

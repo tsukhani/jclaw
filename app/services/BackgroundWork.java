@@ -312,7 +312,7 @@ public final class BackgroundWork {
     @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
     private static List<ScrapeJob> scrapeJobs(Long conversationId, @Nullable Long owner, boolean ended, Instant since) {
         var which = ended ? "j.state NOT IN :unfinished AND j.completedAt >= :since ORDER BY j.completedAt DESC, j.id DESC"
-                : "j.state IN :unfinished ORDER BY j.createdAt ASC, j.id ASC";
+                : "j.state IN :unfinished ORDER BY COALESCE(j.askedAt, j.createdAt) ASC, j.id ASC";
         var query = JPA.em().createQuery("SELECT j FROM ScrapeJob j JOIN FETCH j.agent "
                         + "WHERE j.conversation.id = :conversation AND " + ownedBy("j.agent", owner) + which, ScrapeJob.class)
                 .setParameter("conversation", conversationId)
@@ -393,8 +393,8 @@ public final class BackgroundWork {
             case PAUSED, PENDING, RUNNING -> null;
         };
         var item = new Item(Kind.SCRAPE, job.id, job.url, job.agent.name, status, job.state.name(),
-                job.createdAt.toString(), iso(ended), elapsed, outcome, ScrapeJobService.stopping(job.id), null, null, null);
-        return new Entry(item, job.createdAt, ended);
+                job.askedAt().toString(), iso(ended), elapsed, outcome, ScrapeJobService.stopping(job.id), null, null, null);
+        return new Entry(item, job.askedAt(), ended);
     }
 
     private static Entry entry(TaskRun run, Instant now) {

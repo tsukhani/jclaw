@@ -6,17 +6,19 @@ import models.Agent;
 import models.Config;
 import models.ScrapeJob;
 import models.ScrapeJobPage;
+import models.ScrapeJobVersion;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.Tx;
 import services.scrape.ScrapeJobFiles;
 import services.scrape.ScrapeRung;
+import tools.scrape.DataImpulsePlans;
 import tools.scrape.ScrapeJobRequest;
-import tools.scrape.ScrapeOutput;
 import tools.scrape.WebScrapeSettings;
 import utils.AppClock;
 import utils.GsonHolder;
@@ -31,6 +33,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
@@ -110,6 +114,50 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
     }
 
     @Test
+    void anAddressTheAgentHasAddsNoRow() {
+        login();
+
+        for (var state : ScrapeJob.State.values()) {
+            inState(ownJobId, state);
+            var response = POST("/api/scrape-jobs", "application/json",
+                    "{\"agentId\": %d, \"url\": \"http://www.SITE.test\"}".formatted(callerId));
+
+            assertEquals(1L, (long) Tx.run(() -> ScrapeJob.count("agent.id = ?1", callerId)), getContent(response));
+            assertStatus(409, response);
+            var body = json(response);
+            assertEquals("scrape_exists", body.get("code").getAsString());
+            assertEquals("This agent already has a scrape of that address: scrape job %d.".formatted(ownJobId),
+                    body.get("message").getAsString());
+            assertEquals(ownJobId, body.getAsJsonObject("scrape").get("id").getAsLong());
+            assertEquals(state.name(), body.getAsJsonObject("scrape").get("state").getAsString(), "it is left as it is");
+        }
+    }
+
+    @Test
+    void aStartThatMeetsAnotherOfTheSameAddressAnswersWithThatOne() throws Exception {
+        login();
+        var body = "{\"agentId\": %d, \"url\": \"https://race.site.test/\"}".formatted(callerId);
+        record Race(Long first, CompletableFuture<Http.Response> second) {}
+
+        var race = SeparateTx.run(() -> {
+            var first = new ScrapeJob();
+            first.agent = Agent.findById(callerId);
+            first.url = "http://race.site.test";
+            first.options = "{\"url\":\"http://race.site.test\"}";
+            first.state = ScrapeJob.State.PAUSED;
+            first.save();
+            var second = RaceFixture.fork(() -> POST("/api/scrape-jobs", "application/json", body));
+            RaceFixture.awaitInsertRunningInto("scrape_job");
+            return new Race(first.id, second);
+        });
+        var response = race.second().get(20, TimeUnit.SECONDS);
+
+        assertStatus(409, response);
+        assertEquals(race.first(), json(response).getAsJsonObject("scrape").get("id").getAsLong());
+        assertEquals(2L, (long) Tx.run(() -> ScrapeJob.count("agent.id = ?1", callerId)));
+    }
+
+    @Test
     void theFormRouteRefusesAnAgent() {
         var response = asAgent(() -> POST(agentRequest(callerId), "/api/scrape-jobs", "application/json",
                 "{\"agentId\": %d, \"url\": \"https://site.test/\"}".formatted(callerId)));
@@ -138,6 +186,308 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
 
         assertEquals(1L, (long) Tx.run(() -> ScrapeJob.count("agent.id = ?1", callerId)),
                 "only the seeded job exists");
+    }
+
+    // --- run again --------------------------------------------------------------------------
+
+    @Test
+    void runAgainRepeatsTheOptionsOfTheLatestVersionAndTheLatestStillOpens() {
+        login();
+        var id = unreachableJob("{\"url\":\"https://scrape-api-test.invalid/\",\"maxPages\":7,\"maxDepth\":0,"
+                + "\"format\":\"text\"}");
+        Tx.run(() -> {
+            ScrapeJob job = ScrapeJob.findById(id);
+            job.options = "{\"url\":\"https://scrape-api-test.invalid/\",\"maxPages\":9}";
+            job.save();
+        });
+
+        var response = POST("/api/scrape-jobs/" + id + "/run", "application/json", "");
+
+        assertIsOk(response);
+        var job = json(response);
+        assertEquals("PENDING", job.get("state").getAsString());
+        assertEquals(2, job.get("runNumber").getAsInt());
+        assertEquals("scrapes/%d/v2".formatted(id), job.get("folder").getAsString());
+        assertTrue(job.get("combinedFile").isJsonNull());
+        assertEquals(7, job.getAsJsonObject("options").get("maxPages").getAsInt(), "the latest version's, not the last run's");
+        assertEquals("text", job.getAsJsonObject("options").get("format").getAsString());
+        assertEquals(1, job.get("versionCount").getAsInt());
+        assertEquals(1, job.getAsJsonObject("latest").get("number").getAsInt());
+        assertEquals("scrapes/%d/v1/combined.txt".formatted(id),
+                job.getAsJsonObject("latest").get("combinedFile").getAsString());
+
+        awaitFailed(id);
+        assertEquals(List.of(1), numbers(GET("/api/scrape-jobs/" + id + "/versions")), "it read nothing");
+        assertEquals(List.of("https://site.test/1"), pageUrls(id, ""));
+        assertIsOk(GET("/api/scrape-jobs/" + id + "/download"));
+    }
+
+    @Test
+    void runAgainTakesOtherOptionsAndTheAddressInAnyFormThatCountsAsTheSame() {
+        login();
+        var id = unreachableJob("{\"url\":\"https://scrape-api-test.invalid/\"}");
+        int pages = Tx.run(WebScrapeSettings::jobMaxPages) + 50;
+
+        var response = POST("/api/scrape-jobs/" + id + "/run", "application/json",
+                "{\"url\": \"http://www.scrape-api-test.invalid\", \"maxPages\": %d}".formatted(pages));
+
+        assertIsOk(response);
+        assertEquals(pages, json(response).getAsJsonObject("options").get("maxPages").getAsInt());
+        assertEquals("http://www.scrape-api-test.invalid", json(response).get("url").getAsString());
+        awaitFailed(id);
+    }
+
+    @Test
+    void runAgainRefusesAnotherAddressABadOptionAScrapeNotEndedAndAnAgent() {
+        login();
+        var path = "/api/scrape-jobs/" + ownJobId + "/run";
+
+        var other = POST(path, "application/json", "{\"url\": \"https://site.test/other\"}");
+        assertStatus(400, other);
+        assertEquals("url must be the scrape's own address.", json(other).get("message").getAsString());
+        assertEquals("url", json(other).get("field").getAsString());
+        var noUrl = POST(path, "application/json", "{}");
+        assertStatus(400, noUrl);
+        assertEquals("url", json(noUrl).get("field").getAsString());
+        var badLimit = POST(path, "application/json", "{\"url\": \"https://site.test/\", \"maxPages\": 0}");
+        assertStatus(400, badLimit);
+        assertEquals("maxPages", json(badLimit).get("field").getAsString());
+        for (var notAnObject : List.of("[]", "{", "1")) {
+            assertStatus(400, POST(path, "application/json", notAnObject));
+        }
+        assertStatus(404, POST("/api/scrape-jobs/" + Long.MAX_VALUE + "/run", "application/json", ""));
+        for (var state : List.of(ScrapeJob.State.PENDING, ScrapeJob.State.RUNNING, ScrapeJob.State.PAUSED,
+                ScrapeJob.State.INTERRUPTED)) {
+            inState(ownJobId, state);
+            var refused = POST(path, "application/json", "");
+            assertStatus(409, refused);
+            assertEquals("Scrape job %d has not ended (%s).".formatted(ownJobId, state),
+                    json(refused).get("message").getAsString());
+        }
+        inState(ownJobId, ScrapeJob.State.SUCCEEDED);
+
+        var agent = asAgent(() -> POST(agentRequest(callerId), path, "application/json", ""));
+        assertStatus(403, agent);
+        assertTrue(getContent(agent).contains("operator_only"), getContent(agent));
+        assertEquals(1, (int) Tx.run(() -> ScrapeJob.<ScrapeJob>findById(ownJobId).runNumber));
+    }
+
+    @Test
+    void runAgainThroughAPlanWhoseCredentialsAreGoneIsRefused() {
+        login();
+        var id = unreachableJob("{\"url\":\"https://scrape-api-test.invalid/\","
+                + "\"proxy\":{\"provider\":\"dataimpulse\",\"plan\":\"mobile\"}}");
+        var config = new ScrapeConfigGuard();
+        try {
+            DataImpulsePlans.PLANS.keySet().forEach(plan -> config.delete(DataImpulsePlans.loginKey(plan)));
+
+            var response = POST("/api/scrape-jobs/" + id + "/run", "application/json", "");
+
+            assertStatus(409, response);
+            assertEquals("The scrape cannot run again: the DataImpulse Mobile plan has no saved login and password; "
+                    + "no DataImpulse plan has credentials saved.", json(response).get("message").getAsString());
+            assertEquals(1, (int) Tx.run(() -> ScrapeJob.<ScrapeJob>findById(id).runNumber));
+        } finally {
+            config.restore();
+        }
+    }
+
+    // --- versions ---------------------------------------------------------------------------
+
+    @Test
+    void theVersionAtTheTopIsWhatThePagesTheDownloadAndAnAgentGet() throws IOException {
+        login();
+        runAgain(ownJobId, 2);
+        assertEquals(List.of(2, 1), numbers(GET("/api/scrape-jobs/" + ownJobId + "/versions")));
+        assertEquals(2, pageUrls(ownJobId, "").size());
+        assertEquals(3, pageUrls(ownJobId, "&version=1").size());
+        assertEquals("# Page 1 of run 2", firstPage(ownJobId, ""));
+        assertEquals("# Page 1", firstPage(ownJobId, "&version=1"));
+
+        var moved = move(ownJobId, 1, "{\"to\": 0, \"order\": [2, 1]}");
+
+        assertIsOk(moved);
+        assertEquals(List.of(1, 2), numbers(moved));
+        assertEquals(List.of(1, 2), numbers(GET("/api/scrape-jobs/" + ownJobId + "/versions")));
+        assertEquals("# Page 1", firstPage(ownJobId, ""));
+        var download = GET("/api/scrape-jobs/" + ownJobId + "/download");
+        assertEquals("attachment; filename=\"scrape-%d-v1.md\"".formatted(ownJobId),
+                download.getHeader("Content-Disposition"));
+        assertTrue(Files.readString(((File) download.direct).toPath()).startsWith("Scraped 3 pages"));
+        var earlier = GET("/api/scrape-jobs/" + ownJobId + "/download?version=2");
+        assertEquals("attachment; filename=\"scrape-%d-v2.md\"".formatted(ownJobId),
+                earlier.getHeader("Content-Disposition"));
+
+        var agents = asAgent(() -> GET(agentRequest(callerId), "/api/scrape-jobs/" + ownJobId));
+        assertEquals("scrapes/%d/v1".formatted(ownJobId),
+                json(agents).getAsJsonObject("latest").get("folder").getAsString());
+        assertEquals(3, json(asAgent(() -> GET(agentRequest(callerId), "/api/scrape-jobs/" + ownJobId + "/pages")),
+                JsonArray.class).size());
+    }
+
+    @Test
+    void aVersionSaysWhatItReadAndWithWhat() {
+        login();
+        runAgain(ownJobId, 2);
+
+        var versions = json(GET("/api/scrape-jobs/" + ownJobId + "/versions"), JsonArray.class);
+
+        var first = versions.get(1).getAsJsonObject();
+        assertFalse(first.get("latest").getAsBoolean());
+        assertTrue(versions.get(0).getAsJsonObject().get("latest").getAsBoolean());
+        assertEquals("SUCCEEDED", first.get("state").getAsString());
+        assertEquals(3, first.get("pagesFetched").getAsInt());
+        assertEquals("scrapes/%d/v1".formatted(ownJobId), first.get("folder").getAsString());
+        assertEquals("scrapes/%d/v1/combined.md".formatted(ownJobId), first.get("combinedFile").getAsString());
+        assertFalse(first.get("filesMissing").getAsBoolean());
+        assertEquals("https://site.test/", first.getAsJsonObject("options").get("url").getAsString());
+        assertTrue(first.get("formerId").isJsonNull());
+        assertFalse(first.get("askedAt").isJsonNull());
+    }
+
+    @Test
+    void aVersionWhoseFilesAreGoneSaysSoAndKeepsItsPages() throws IOException {
+        login();
+        var folder = Tx.run(() -> {
+            ScrapeJob job = ScrapeJob.findById(ownJobId);
+            return AgentService.workspacePath(job.agent.name).resolve(job.folder());
+        });
+        deleteTree(folder);
+
+        var version = json(GET("/api/scrape-jobs/" + ownJobId + "/versions"), JsonArray.class).get(0).getAsJsonObject();
+
+        assertTrue(version.get("filesMissing").getAsBoolean());
+        assertTrue(version.get("combinedFile").isJsonNull());
+        assertEquals(3, pageUrls(ownJobId, "").size());
+        var download = GET("/api/scrape-jobs/" + ownJobId + "/download");
+        assertStatus(404, download);
+        assertEquals("The combined file of version 1 of scrape job %d is gone.".formatted(ownJobId),
+                json(download).get("message").getAsString());
+    }
+
+    @Test
+    void aMoveThatDoesNotFitIsRefused() {
+        login();
+        runAgain(ownJobId, 2);
+
+        var stale = move(ownJobId, 1, "{\"to\": 0, \"order\": [1, 2]}");
+        assertStatus(409, stale);
+        assertEquals("scrape_versions_changed", json(stale).get("code").getAsString());
+        var outside = move(ownJobId, 1, "{\"to\": 2, \"order\": [2, 1]}");
+        assertStatus(400, outside);
+        assertEquals("to must be from 0 to 1", json(outside).get("message").getAsString());
+        for (var bad : List.of("", "{}", "{\"to\": 0}", "{\"order\": [2, 1]}")) {
+            var refused = move(ownJobId, 1, bad);
+            assertStatus(400, refused);
+            assertEquals("A move needs to and order.", json(refused).get("message").getAsString());
+        }
+        var words = move(ownJobId, 1, "{\"to\": 0, \"order\": [\"a\"]}");
+        assertStatus(400, words);
+        assertEquals("order lists version numbers.", json(words).get("message").getAsString());
+        var gone = move(ownJobId, 3, "{\"to\": 0, \"order\": [2, 1]}");
+        assertStatus(404, gone);
+        assertEquals("Scrape job %d has no version 3.".formatted(ownJobId), json(gone).get("message").getAsString());
+        assertStatus(404, move(ownJobId, "two", "{\"to\": 0, \"order\": [2, 1]}"));
+        assertEquals(List.of(2, 1), numbers(GET("/api/scrape-jobs/" + ownJobId + "/versions")));
+    }
+
+    @Test
+    void oneVersionCanBeDeletedButNotTheOnlyOne() {
+        login();
+        runAgain(ownJobId, 2);
+
+        var deleted = DELETE("/api/scrape-jobs/" + ownJobId + "/versions/2");
+        assertIsOk(deleted);
+        assertEquals(List.of(1), numbers(deleted));
+        assertTrue(json(deleted, JsonArray.class).get(0).getAsJsonObject().get("latest").getAsBoolean());
+
+        var only = DELETE("/api/scrape-jobs/" + ownJobId + "/versions/1");
+        assertStatus(409, only);
+        assertEquals("Version 1 is the only version of scrape job %d; delete the scrape instead.".formatted(ownJobId),
+                json(only).get("message").getAsString());
+        assertStatus(404, DELETE("/api/scrape-jobs/" + ownJobId + "/versions/2"));
+        assertEquals(3, pageUrls(ownJobId, "").size());
+    }
+
+    @Test
+    void anAgentReadsTheVersionsOfItsOwnScrapesAndChangesNone() {
+        var own = "/api/scrape-jobs/" + ownJobId + "/versions";
+        assertEquals(List.of(1), numbers(asAgent(() -> GET(agentRequest(callerId), own))));
+        var alien = asAgent(() -> GET(agentRequest(callerId), "/api/scrape-jobs/" + alienJobId + "/versions"));
+        assertStatus(403, alien);
+        assertTrue(getContent(alien).contains(AGENT_SCOPE), getContent(alien));
+
+        for (var refused : List.of(
+                asAgent(() -> POST(agentRequest(callerId), own + "/1/move", "application/json",
+                        "{\"to\": 0, \"order\": [1]}")),
+                asAgent(() -> DELETE(agentRequest(callerId), own + "/1")))) {
+            assertStatus(403, refused);
+            assertTrue(getContent(refused).contains("operator_only"), getContent(refused));
+        }
+    }
+
+    @Test
+    void aVersionThatIsNotThereIsNotFoundAndTheRunGoingOnOpensByItsNumber() {
+        login();
+        var unknown = GET("/api/scrape-jobs/" + ownJobId + "/pages?version=2");
+        assertStatus(404, unknown);
+        assertEquals("Scrape job %d has no version 2.".formatted(ownJobId), json(unknown).get("message").getAsString());
+        assertStatus(404, GET("/api/scrape-jobs/" + ownJobId + "/download?version=2"));
+
+        Tx.run(() -> {
+            ScrapeJob job = ScrapeJob.findById(ownJobId);
+            job.runNumber = 2;
+            job.folder = "scrapes/%d/v2".formatted(ownJobId);
+            job.state = ScrapeJob.State.PAUSED;
+            job.save();
+        });
+
+        assertEquals(List.of(), pageUrls(ownJobId, "&version=2"));
+        assertEquals(3, pageUrls(ownJobId, "").size(), "the latest version opens while another run goes on");
+        assertIsOk(GET("/api/scrape-jobs/" + ownJobId + "/download"));
+        var early = GET("/api/scrape-jobs/" + ownJobId + "/download?version=2");
+        assertStatus(404, early);
+        assertEquals("Scrape job %d has no combined file yet; it is written when the run ends.".formatted(ownJobId),
+                json(early).get("message").getAsString());
+    }
+
+    @Test
+    void theIdOfAScrapeAnUpgradeMergedOpensTheOneItIsInAndChangesNothing() {
+        login();
+        var former = Tx.run(() -> {
+            ScrapeJob merged = finishedJob(Agent.findById(callerId), "https://merged.site.test/", 1);
+            merged.delete();
+            ScrapeJobVersion first = ScrapeJobVersion.find("job.id = ?1", ownJobId).first();
+            first.formerJobId = merged.id;
+            first.save();
+            return merged.id;
+        });
+
+        assertEquals(ownJobId, json(GET("/api/scrape-jobs/" + former)).get("id").getAsLong());
+        assertEquals(List.of(1), numbers(GET("/api/scrape-jobs/" + former + "/versions")));
+        assertEquals(3, pageUrls(former, "").size());
+        assertIsOk(GET("/api/scrape-jobs/" + former + "/download"));
+        assertStatus(404, DELETE("/api/scrape-jobs/" + former));
+        assertStatus(404, POST("/api/scrape-jobs/" + former + "/run", "application/json", ""));
+        assertStatus(404, move(former, 1, "{\"to\": 0, \"order\": [1]}"));
+        var alien = asAgent(() -> GET(agentRequest(alienId), "/api/scrape-jobs/" + former));
+        assertStatus(403, alien);
+    }
+
+    @Test
+    void theScrapeLastAskedToRunComesFirst() {
+        login();
+        var later = Tx.run(() -> finishedJob(Agent.findById(callerId), "https://later.site.test/", 1).id);
+        var path = "/api/scrape-jobs?agentId=" + callerId;
+        assertEquals(List.of(later, ownJobId), ids(GET(path)));
+
+        Tx.run(() -> {
+            ScrapeJob job = ScrapeJob.findById(ownJobId);
+            job.askedAt = AppClock.now().plusSeconds(1);
+            job.save();
+        });
+
+        assertEquals(List.of(ownJobId, later), ids(GET(path)));
     }
 
     // --- one agent, its own jobs ------------------------------------------------------------
@@ -210,7 +560,7 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
 
         var download = GET("/api/scrape-jobs/" + ownJobId + "/download");
         assertIsOk(download);
-        assertEquals("attachment; filename=\"scrape-%d.md\"".formatted(ownJobId),
+        assertEquals("attachment; filename=\"scrape-%d-v1.md\"".formatted(ownJobId),
                 download.getHeader("Content-Disposition"));
         // Served from disk, so the body is the file rather than bytes the test harness captured.
         assertTrue(download.direct instanceof File, "the file is served as it is on disk");
@@ -245,11 +595,19 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
 
     /** A job that has already ended, with {@code pages} pages written and its combined file in place. */
     private static ScrapeJob finishedJob(Agent agent, int pages) {
+        return finishedJob(agent, "https://site.test/", pages);
+    }
+
+    private static ScrapeJob finishedJob(Agent agent, String url, int pages) {
+        return finishedJob(agent, url, "{\"url\":\"%s\"}".formatted(url), pages);
+    }
+
+    private static ScrapeJob finishedJob(Agent agent, String url, String options, int pages) {
         var job = new ScrapeJob();
         job.agent = agent;
-        job.url = "https://site.test/";
+        job.url = url;
         job.options = GsonHolder.GSON.toJson(ScrapeJobRequest.forOperator(
-                JsonParser.parseString("{\"url\":\"https://site.test/\"}").getAsJsonObject()).toJson());
+                JsonParser.parseString(options).getAsJsonObject()).toJson());
         job.state = ScrapeJob.State.SUCCEEDED;
         job.pagesRead = pages;
         job.pagesFetched = pages;
@@ -257,12 +615,33 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
         job.startedAt = AppClock.now();
         job.completedAt = AppClock.now();
         job.save();
-        var combined = new StringBuilder("Scraped %d pages\n".formatted(pages));
-        IntStream.rangeClosed(1, pages).forEach(i -> {
-            var file = ScrapeJobFiles.pageFile(job.id, i, ScrapeOutput.Format.MARKDOWN);
-            AgentService.writeWorkspaceFile(agent.name, file, "# Page " + i);
+        ended(job);
+        return job;
+    }
+
+    /** Runs {@code job} once more, as a run that read {@code pages} pages and finished. */
+    private static void ranAgain(ScrapeJob job, int pages) {
+        job.runNumber++;
+        job.pagesRead = pages;
+        job.pagesFetched = pages;
+        JPA.em().createQuery("UPDATE ScrapeJobVersion v SET v.place = v.place + 1 WHERE v.job = :job")
+                .setParameter("job", job).executeUpdate();
+        ended(job);
+    }
+
+    /** The files, page rows and version the last run of {@code job} leaves. */
+    private static void ended(ScrapeJob job) {
+        job.folder = "scrapes/%d/v%d".formatted(job.id, job.runNumber);
+        job.save();
+        var format = ScrapeJobRequest.fromJson(job.options).output().format();
+        var again = job.runNumber == 1 ? "" : " of run " + job.runNumber;
+        var combined = new StringBuilder("Scraped %d pages\n".formatted(job.pagesRead));
+        IntStream.rangeClosed(1, job.pagesRead).forEach(i -> {
+            var file = ScrapeJobFiles.pageFile(job.folder, i, format);
+            AgentService.writeWorkspaceFile(job.agent.name, file, "# Page " + i + again);
             var page = new ScrapeJobPage();
             page.job = job;
+            page.runNumber = job.runNumber;
             page.pageIndex = i;
             page.url = "https://site.test/" + i;
             page.servedBy = ScrapeRung.PLAIN;
@@ -271,11 +650,61 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
             page.file = file;
             page.fetchedAt = AppClock.now();
             page.save();
-            combined.append("\n\n## ").append(page.url).append("\n\n# Page ").append(i);
+            combined.append("\n\n## ").append(page.url).append("\n\n# Page ").append(i).append(again);
         });
-        AgentService.writeWorkspaceFile(agent.name,
-                ScrapeJobFiles.combinedFile(job.id, ScrapeOutput.Format.MARKDOWN), combined.toString());
-        return job;
+        AgentService.writeWorkspaceFile(job.agent.name, ScrapeJobFiles.combinedFile(job.folder, format), combined.toString());
+        ScrapeJobVersion.ofLastRun(job).save();
+    }
+
+    /** A finished job whose next run ends at once: .invalid never resolves, so no site is reached. */
+    private Long unreachableJob(String options) {
+        return Tx.run(() -> finishedJob(Agent.findById(callerId), "https://scrape-api-test.invalid/", options, 1).id);
+    }
+
+    private static void awaitFailed(Long id) {
+        assertEquals(ScrapeJob.State.FAILED, AwaitFixture.await().atMost(Duration.ofSeconds(20))
+                .until(() -> Tx.run(() -> ScrapeJob.<ScrapeJob>findById(id).state), ScrapeJob.State::terminal));
+    }
+
+    private static void inState(Long id, ScrapeJob.State state) {
+        Tx.run(() -> {
+            ScrapeJob job = ScrapeJob.findById(id);
+            job.state = state;
+            job.save();
+        });
+    }
+
+    private static void runAgain(Long id, int pages) {
+        Tx.run(() -> ranAgain(ScrapeJob.findById(id), pages));
+    }
+
+    private static Http.Response move(Long id, Object number, String body) {
+        return POST("/api/scrape-jobs/%d/versions/%s/move".formatted(id, number), "application/json", body);
+    }
+
+    private static List<Integer> numbers(Http.Response response) {
+        assertIsOk(response);
+        return json(response, JsonArray.class).asList().stream()
+                .map(version -> version.getAsJsonObject().get("number").getAsInt()).toList();
+    }
+
+    private static List<Long> ids(Http.Response response) {
+        assertIsOk(response);
+        return json(response, JsonArray.class).asList().stream()
+                .map(job -> job.getAsJsonObject().get("id").getAsLong()).toList();
+    }
+
+    private static List<String> pageUrls(Long id, String query) {
+        var response = GET("/api/scrape-jobs/" + id + "/pages?limit=50" + query);
+        assertIsOk(response);
+        return json(response, JsonArray.class).asList().stream()
+                .map(page -> page.getAsJsonObject().get("url").getAsString()).toList();
+    }
+
+    private static String firstPage(Long id, String query) {
+        var pages = json(GET("/api/scrape-jobs/" + id + "/pages?limit=50" + query), JsonArray.class);
+        var page = pages.get(0).getAsJsonObject().get("id").getAsLong();
+        return json(GET("/api/scrape-jobs/" + id + "/pages/" + page + "/content")).get("content").getAsString();
     }
 
     private static Map<String, String> webScrapeSettings() {

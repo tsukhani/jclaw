@@ -92,7 +92,12 @@ GET     /api/scrape-jobs/{id}/download           ApiScrapeJobsController.downloa
 POST    /api/scrape-jobs/{id}/cancel             ApiScrapeJobsController.cancel
 POST    /api/scrape-jobs/{id}/pause              ApiScrapeJobsController.pause
 POST    /api/scrape-jobs/{id}/resume             ApiScrapeJobsController.resume
+POST    /api/scrape-jobs/{id}/run                ApiScrapeJobsController.run
 DELETE  /api/scrape-jobs/{id}                    ApiScrapeJobsController.delete
+# A scrape's versions, one for each run that read a page; the first is the latest (JF-1829)
+GET     /api/scrape-jobs/{id}/versions           ApiScrapeJobsController.versions
+POST    /api/scrape-jobs/{id}/versions/{number}/move  ApiScrapeJobsController.moveVersion
+DELETE  /api/scrape-jobs/{id}/versions/{number}  ApiScrapeJobsController.deleteVersion
 GET     /api/processes                           ApiProcessesController.list
 POST    /api/processes/{pid}/stop                ApiProcessesController.stop
 

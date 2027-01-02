@@ -1,9 +1,6 @@
 package controllers;
 
 import agents.SideConversations;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -22,7 +19,6 @@ import services.Tx;
 import utils.ApiResponses;
 import utils.JsonArgs;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -181,7 +177,7 @@ public class ApiConversationQueueController extends Controller {
     public static void move(Long id, @Nullable Long itemId) {
         requireWebConversation(id);
         long item = requireItemId(itemId);
-        var move = readMove(JsonBodyReader.readJsonBody(), "request");
+        var move = JsonBodyReader.readMoveOr400("request ids");
         ConversationQueue.ItemChange change;
         try {
             change = ConversationQueue.move(id, item, move.to(), move.order());
@@ -382,7 +378,7 @@ public class ApiConversationQueueController extends Controller {
     public static void moveSide(Long id, @Nullable Long sideId) {
         refuseServiceAgents(id);
         long side = requireSideId(sideId);
-        var move = readMove(JsonBodyReader.readJsonBody(), "side conversation");
+        var move = JsonBodyReader.readMoveOr400("side conversation ids");
         boolean moved;
         try {
             moved = SideConversations.move(id, side, move.to(), move.order());
@@ -415,25 +411,6 @@ public class ApiConversationQueueController extends Controller {
         requireWebConversation(id);
         if (ConversationQueue.setPaused(id, requireItemId(itemId), paused) == ConversationQueue.ItemChange.GONE) gone();
         done();
-    }
-
-    /** @param what the noun the order's ids name, which a refusal says */
-    private static MoveRequest readMove(@Nullable JsonObject body, String what) {
-        var to = body != null ? JsonArgs.optInteger(body, "to") : null;
-        JsonElement order = body != null ? body.get("order") : null;
-        if (to == null || order == null || !order.isJsonArray()) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "A move needs to and order.");
-            throw ApiResponses.unreachable();
-        }
-        var ids = new ArrayList<Long>();
-        for (JsonElement e : (JsonArray) order) {
-            if (!e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) {
-                ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "order lists " + what + " ids.");
-                throw ApiResponses.unreachable();
-            }
-            ids.add(e.getAsLong());
-        }
-        return new MoveRequest(to, ids);
     }
 
     private static void requireWebConversation(Long id) {

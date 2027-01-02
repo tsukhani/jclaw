@@ -2,6 +2,7 @@ import agents.ToolContext;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
 import models.Agent;
+import models.Conversation;
 import models.ScrapeJob;
 import models.ScrapeJobPage;
 import okhttp3.Interceptor;
@@ -23,6 +24,7 @@ import services.scrape.BlockClassifier;
 import services.scrape.ScrapeJobService;
 import services.scrape.ScrapeReason;
 import services.scrape.ScrapeRung;
+import services.scrape.ScrapeVersions;
 import tools.WebScrapeTool;
 import tools.scrape.DataImpulsePlans;
 import tools.scrape.ScrapeJobRequest;
@@ -43,6 +45,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
@@ -507,7 +510,7 @@ class WebScrapeToolTest extends TransactionalUnitTest {
                     .getAsJsonObject("scrapeJob").get("id").getAsLong();
             assertEquals(ScrapeJob.State.SUCCEEDED, awaitTerminal(id));
             assertEquals(2, (int) SeparateTx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).pagesFetched));
-            var folder = AgentService.workspacePath(name).resolve("scrapes/" + id);
+            var folder = AgentService.workspacePath(name).resolve("scrapes/%d/v1".formatted(id));
             assertTrue(Files.readString(folder.resolve("0002.md")).contains("# A"));
             assertTrue(Files.readString(folder.resolve("combined.md")).contains("## https://site.test/a"));
         } finally {
@@ -614,7 +617,8 @@ class WebScrapeToolTest extends TransactionalUnitTest {
             var guestsDm = SeparateTx.run(() -> ConversationService.create(agent, "telegram", "6262").id);
             var json = "{\"url\": \"https://site.test/\", \"maxDepth\": 2, \"background\": true}";
             jobs.add(jobId(call(true, ownersDm, json, agent)));
-            jobs.add(jobId(call(false, guestsDm, json, agent)));
+            // Of an address of its own, which the crawl waits at too: the owner's is not a guest's to run.
+            jobs.add(jobId(call(false, guestsDm, json.replace("https://site.test/", "https://site.test/p3"), agent)));
 
             assertEquals(List.of(true, false), SeparateTx.run(() -> jobs.stream()
                             .map(id -> ((ScrapeJob) ScrapeJob.findById(id)).ownerInitiated).toList()),
@@ -624,6 +628,133 @@ class WebScrapeToolTest extends TransactionalUnitTest {
             for (var id : jobs) SeparateTx.run(() -> ScrapeJobService.pause(id));
             held.release().countDown();
             for (var id : jobs) awaitJob(id, ScrapeJob.State.PAUSED);
+            SeparateTx.run(() -> {
+                AgentService.delete(Agent.findById(agent.id));
+                return null;
+            });
+            deleteTree(AgentService.workspacePath(name));
+        }
+    }
+
+    @Test
+    void askingAgainForAnAddressTheAgentHasAddsNoRow() throws Exception {
+        routes.put("https://site.test/", page("Home"));
+        routes.put("http://www.site.test/", page("Home again"));
+        var name = "scrapebgagain" + (System.nanoTime() % 1_000_000);
+        var agent = SeparateTx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        try {
+            var json = "{\"url\": \"https://site.test/\", \"maxDepth\": 0, \"background\": true}";
+            var first = jobId(call(true, null, json, agent));
+            assertEquals(ScrapeJob.State.SUCCEEDED, awaitTerminal(first));
+            var second = call(true, null, "{\"url\": \"http://WWW.site.test\", \"maxDepth\": 0, \"maxPages\": 3, "
+                    + "\"maxMinutes\": 2, \"background\": true}", agent);
+
+            assertEquals(("Started background scrape job %1$d again for http://WWW.site.test (up to 3 pages, depth 0, "
+                    + "2 minutes). This agent already had that scrape, so it reads the site afresh as version 2. Until it "
+                    + "finishes, version 1 in the workspace folder 'scrapes/%1$d/v1' stays the latest. It keeps running "
+                    + "after this turn. Each page is written to the workspace folder 'scrapes/%1$d/v2' as it is read, and "
+                    + "every page is combined in 'scrapes/%1$d/v2/combined.md' when the job ends. No conversation will be "
+                    + "told when it finishes; read the folder later.").formatted(first), second.text());
+            assertEquals("{\"scrapeJob\":{\"id\":%1$d,\"url\":\"http://WWW.site.test\",\"folder\":\"scrapes/%1$d/v2\","
+                    .formatted(first) + "\"version\":2}}", second.structuredJson());
+            assertEquals(ScrapeJob.State.SUCCEEDED, awaitTerminal(first));
+            assertEquals(1L, (long) SeparateTx.run(() -> ScrapeJob.count("agent.id = ?1", agent.id)));
+            var folder = AgentService.workspacePath(name).resolve("scrapes/" + first);
+            assertTrue(Files.readString(folder.resolve("v1/0001.md")).contains("# Home"));
+            assertTrue(Files.readString(folder.resolve("v2/0001.md")).contains("# Home again"));
+            assertEquals(2, (int) SeparateTx.run(() -> ScrapeVersions.latest(first).number));
+        } finally {
+            SeparateTx.run(() -> {
+                AgentService.delete(Agent.findById(agent.id));
+                return null;
+            });
+            deleteTree(AgentService.workspacePath(name));
+        }
+    }
+
+    @Test
+    void askingForAnAddressWhoseJobHasNotEndedPointsToIt() throws Exception {
+        var held = twoLevelSite();
+        var name = "scrapebglive" + (System.nanoTime() % 1_000_000);
+        var agent = SeparateTx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        var id = new AtomicLong();
+        try {
+            var chat = SeparateTx.run(() -> ConversationService.create(agent, "web", "u-" + name).id);
+            var elsewhere = SeparateTx.run(() -> ConversationService.create(agent, "web", "u2-" + name).id);
+            // Only the page it is held at, so what it has read does not change under the test.
+            var json = "{\"url\": \"https://site.test/p3\", \"background\": true}";
+            id.set(jobId(call(true, chat, json, agent)));
+            assertTrue(held.arrived().await(10, TimeUnit.SECONDS), "the crawl reaches the held page");
+
+            var head = ("Nothing was started: this agent already has background scrape job %1$d for "
+                    + "https://site.test/p3, which is %2$s, with 0 pages read so far. Its pages are in the workspace folder "
+                    + "'scrapes/%1$d/v1'. ");
+            var fromTheSameChat = call(true, chat, json, agent);
+            assertEquals(head.formatted(id.get(), "running") + "A message in this conversation will say when it finishes, "
+                    + "so do not start it again or check on it.", fromTheSameChat.text());
+            assertEquals(id.get(), jobId(fromTheSameChat));
+            assertEquals(head.formatted(id.get(), "running") + "This conversation will not be told when it finishes; read "
+                    + "the folder later.", call(true, elsewhere, json, agent).text());
+
+            SeparateTx.run(() -> ScrapeJobService.pause(id.get()));
+            held.release().countDown();
+            awaitJob(id.get(), ScrapeJob.State.PAUSED);
+            assertTrue(call(true, chat, json, agent).text().contains("which is paused and goes on once it is resumed, "));
+            assertEquals(1L, (long) SeparateTx.run(() -> ScrapeJob.count("agent.id = ?1", agent.id)));
+        } finally {
+            // Paused before the held page lets go, so no job ends and wakes a turn in a chat being deleted.
+            SeparateTx.run(() -> ScrapeJobService.pause(id.get()));
+            held.release().countDown();
+            awaitJob(id.get(), ScrapeJob.State.PAUSED);
+            SeparateTx.run(() -> {
+                AgentService.delete(Agent.findById(agent.id));
+                return null;
+            });
+            deleteTree(AgentService.workspacePath(name));
+        }
+    }
+
+    @Test
+    void aGuestRunsAgainOnlyAJobAGuestAskedForInThatChat() throws Exception {
+        var held = twoLevelSite();
+        var name = "scrapebgguest" + (System.nanoTime() % 1_000_000);
+        var agent = SeparateTx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        var guests = new AtomicLong();
+        try {
+            var chat = SeparateTx.run(() -> ConversationService.create(agent, "telegram", "6262").id);
+            var json = "{\"url\": \"https://site.test/\", \"maxDepth\": 0, \"background\": true}";
+            var owners = jobId(call(true, null, json, agent));
+            awaitTerminal(owners);
+
+            var refused = call(false, chat, json, agent);
+
+            assertEquals("web_bad_argument", errorCode(refused));
+            assertTrue(refused.text().contains("this agent already has a background scrape of that address, and only the "
+                    + "operator or the binding's owner can run it again; leave background out to read the address in this "
+                    + "turn"), refused.text());
+            assertFalse(refused.text().contains("scrapes/"), "where the owner's pages are is not a guest's to know");
+            assertEquals(1, (int) SeparateTx.run(() -> ScrapeJob.<ScrapeJob>findById(owners).runNumber));
+
+            guests.set(SeparateTx.run(() -> {
+                var job = new ScrapeJob();
+                job.agent = Agent.findById(agent.id);
+                job.conversation = Conversation.findById(chat);
+                job.url = "https://site.test/p3";
+                job.options = "{\"url\":\"https://site.test/p3\"}";
+                job.state = ScrapeJob.State.FAILED;
+                return job.<ScrapeJob>save().id;
+            }));
+            var again = call(false, chat, json.replace("https://site.test/", "https://site.test/p3"), agent);
+            assertEquals(guests.get(), jobId(again));
+            assertEquals(List.of(2, false), SeparateTx.run(() -> {
+                ScrapeJob job = ScrapeJob.findById(guests.get());
+                return List.of(job.runNumber, job.ownerInitiated);
+            }));
+        } finally {
+            // Paused before the held page lets go, so the job does not end and wake a turn in a chat being deleted.
+            SeparateTx.run(() -> ScrapeJobService.pause(guests.get()));
+            held.release().countDown();
+            awaitJob(guests.get(), ScrapeJob.State.PAUSED);
             SeparateTx.run(() -> {
                 AgentService.delete(Agent.findById(agent.id));
                 return null;

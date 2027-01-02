@@ -15,48 +15,36 @@ import models.Message;
 import models.MessageRole;
 import models.ScrapeJob;
 import models.ScrapeJobPage;
+import models.ScrapeJobVersion;
 import models.TelegramBinding;
-import org.awaitility.core.ThrowingRunnable;
 import org.hibernate.Session;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationQueue;
-import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
 import services.scrape.ScrapeJobService;
-import services.scrape.ScrapeReason;
-import services.scrape.ScrapeRung;
 import tools.WebScrapeTool;
 import tools.scrape.CrawlListener;
-import tools.scrape.PageHarvest;
 import tools.scrape.ScrapeJobRequest;
 import tools.scrape.WebScrapeSettings;
 import utils.CircuitBreakers;
 
-import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 
 /**
@@ -67,30 +55,10 @@ import java.util.stream.IntStream;
  * so no earlier class's rows reach an assertion. Setup and reads commit in a transaction of their own,
  * because a job runs on its own thread and sees only what has been committed.
  */
-class ScrapeJobServiceTest extends UnitTest {
+class ScrapeJobServiceTest extends ScrapeJobUnitTest {
 
-    private static final Duration WAIT = Duration.ofSeconds(20);
     private static final String MODEL = "scrape-reply-model";
-    private static final ScrapeJobService.CompletionTurn NO_TURN = (_, _, _, _) -> {};
     private static final String JOB_FINISHED = "Background scrape job 1 finished.";
-
-    private final List<Agent> agents = new ArrayList<>();
-    private final List<CountDownLatch> releases = new ArrayList<>();
-
-    @AfterEach
-    void cleanUp() throws Exception {
-        releases.forEach(CountDownLatch::countDown);
-        for (var agent : agents) {
-            await(() -> Tx.run(() -> ScrapeJob.count("agent.id = ?1 AND state IN (?2, ?3)", agent.id,
-                    ScrapeJob.State.PENDING, ScrapeJob.State.RUNNING)) == 0, "the agent's jobs end");
-            Tx.run(() -> {
-                Agent row = Agent.findById(agent.id);
-                if (row != null) AgentService.delete(row);
-                return null;
-            });
-            deleteTree(AgentService.workspacePath(agent.name));
-        }
-    }
 
     // ==================== pages and outcome ====================
 
@@ -115,10 +83,10 @@ class ScrapeJobServiceTest extends UnitTest {
                 rows.stream().map(PageRow::outcome).toList());
         assertEquals("TURNSTILE", rows.get(1).reason());
         assertNull(rows.get(1).file(), "a page that was not retrieved has no file");
-        assertEquals("scrapes/%d/0001.md".formatted(id), rows.getFirst().file());
+        assertEquals("scrapes/%d/v1/0001.md".formatted(id), rows.getFirst().file());
         assertEquals("# Alpha", read(agent, rows.getFirst().file()));
 
-        var combined = read(agent, "scrapes/%d/combined.md".formatted(id));
+        var combined = read(agent, "scrapes/%d/v1/combined.md".formatted(id));
         assertTrue(combined.startsWith("Scraped 3 pages"), combined);
         assertTrue(combined.contains("## https://jobs.test/a\n\n# Alpha"), combined);
         assertTrue(combined.contains("[Not retrieved — TURNSTILE]"), combined);
@@ -135,8 +103,8 @@ class ScrapeJobServiceTest extends UnitTest {
                         blocked("https://jobs.test/b")), NO_TURN).id);
 
         assertEquals(ScrapeJob.State.SUCCEEDED, awaitEnd(id).state());
-        assertEquals("scrapes/%d/0001.json".formatted(id), pages(id).getFirst().file());
-        var lines = read(agent, "scrapes/%d/combined.jsonl".formatted(id)).lines().toList();
+        assertEquals("scrapes/%d/v1/0001.json".formatted(id), pages(id).getFirst().file());
+        var lines = read(agent, "scrapes/%d/v1/combined.jsonl".formatted(id)).lines().toList();
         assertEquals(2, lines.size(), lines.toString());
         assertEquals("https://jobs.test/b", JsonParser.parseString(lines.get(1)).getAsJsonObject().get("url").getAsString());
         assertEquals("TURNSTILE", JsonParser.parseString(lines.get(1)).getAsJsonObject().get("error").getAsString());
@@ -195,7 +163,7 @@ class ScrapeJobServiceTest extends UnitTest {
         assertEquals(ScrapeJob.State.PENDING, state(ids.get(limit + 1)).state(), "the newer one still waits");
 
         blockers.forEach(b -> b.release.countDown());
-        ids.forEach(ScrapeJobServiceTest::awaitEnd);
+        ids.forEach(ScrapeJobUnitTest::awaitEnd);
         assertEquals(0, blockers.getLast().started.getCount(), "the newest job ran once a slot freed");
     }
 
@@ -220,7 +188,7 @@ class ScrapeJobServiceTest extends UnitTest {
         assertTrue(blocker.stoppedByFlag, "the crawl was stopped by the flag it reads");
         assertFalse(blocker.sawInterrupt, "the job's thread is never interrupted");
         assertEquals(1, pages(id).size());
-        assertTrue(read(agent, "scrapes/%d/combined.md".formatted(id)).contains("# One"));
+        assertTrue(read(agent, "scrapes/%d/v1/combined.md".formatted(id)).contains("# One"));
     }
 
     @Test
@@ -246,7 +214,7 @@ class ScrapeJobServiceTest extends UnitTest {
 
         assertEquals(ScrapeJobService.CancelResult.CANCELLED, Tx.run(() -> ScrapeJobService.cancel(waiting)));
         blockers.forEach(b -> b.release.countDown());
-        blockerIds.forEach(ScrapeJobServiceTest::awaitEnd);
+        blockerIds.forEach(ScrapeJobUnitTest::awaitEnd);
         Tx.run(() -> {
             ScrapeJobService.dispatch();
             return null;
@@ -273,7 +241,7 @@ class ScrapeJobServiceTest extends UnitTest {
         var paused = awaitState(id, ScrapeJob.State.PAUSED);
         assertEquals(1, paused.pagesRead());
         assertEquals("paused", paused.stopReason());
-        assertTrue(read(agent, "scrapes/%d/combined.md".formatted(id)).contains("# One"),
+        assertTrue(read(agent, "scrapes/%d/v1/combined.md".formatted(id)).contains("# One"),
                 "a paused job's pages so far are combined too");
         assertNotNull(Tx.run(() -> ((ScrapeJobPage) ScrapeJobPage.find("job.id = ?1", id).first()).harvest),
                 "what a resume replays is kept while the job can resume");
@@ -316,7 +284,7 @@ class ScrapeJobServiceTest extends UnitTest {
 
         assertEquals(ScrapeJobService.PauseResult.PAUSED, Tx.run(() -> ScrapeJobService.pause(waiting)));
         blockers.forEach(b -> b.release.countDown());
-        blockerIds.forEach(ScrapeJobServiceTest::awaitEnd);
+        blockerIds.forEach(ScrapeJobUnitTest::awaitEnd);
         Tx.run(() -> {
             ScrapeJobService.dispatch();
             return null;
@@ -396,7 +364,7 @@ class ScrapeJobServiceTest extends UnitTest {
         var interrupted = state(id);
         assertEquals(ScrapeJob.State.INTERRUPTED, interrupted.state());
         assertTrue(interrupted.stopReason().startsWith("interrupted 3 times"), interrupted.stopReason());
-        assertTrue(read(agent, "scrapes/%d/combined.md".formatted(id)).contains("# One"));
+        assertTrue(read(agent, "scrapes/%d/v1/combined.md".formatted(id)).contains("# One"));
         holdsFor(Duration.ofMillis(200), () -> assertEquals(1, runs.size(), "it is not started on its own"));
 
         assertEquals(ScrapeJobService.ResumeResult.RESUMED, Tx.run(() -> ScrapeJobService.resume(id)));
@@ -516,6 +484,7 @@ class ScrapeJobServiceTest extends UnitTest {
             return null;
         });
         assertNull(state(id));
+        assertEquals(0L, (long) Tx.run(() -> ScrapeJobVersion.count("job.id = ?1", id)));
         assertEquals(0L, (long) Tx.run(() -> ScrapeJobPage.count("job.id = ?1", id)));
     }
 
@@ -677,115 +646,6 @@ class ScrapeJobServiceTest extends UnitTest {
         }));
     }
 
-    /** Reads one page, then holds its job RUNNING until the job is stopped or the test releases it. */
-    private final class Blocker implements ScrapeJobService.Crawler {
-        final CountDownLatch started = new CountDownLatch(1);
-        final CountDownLatch release = new CountDownLatch(1);
-        volatile boolean stoppedByFlag;
-        volatile boolean sawInterrupt;
-
-        Blocker() {
-            releases.add(release);
-        }
-
-        @Override
-        public WebScrapeTool.JobCrawl crawl(ScrapeJobRequest request, CrawlListener listener,
-                                            CrawlListener.Resume resume) {
-            listener.discovered(2);
-            if (!resume.recorded().containsKey(request.url() + "one")) {
-                listener.page(fetched(request.url() + "one", "# One"));
-            }
-            started.countDown();
-            try {
-                while (!listener.stopRequested() && !release.await(20, TimeUnit.MILLISECONDS)) {
-                    // held until stopped or released
-                }
-            } catch (InterruptedException _) {
-                sawInterrupt = true;
-                Thread.currentThread().interrupt();
-            }
-            stoppedByFlag = listener.stopRequested();
-            if (Thread.currentThread().isInterrupted()) sawInterrupt = true;
-            return new WebScrapeTool.JobCrawl("Scraped 1 page\n", null, null);
-        }
-    }
-
-    /**
-     * Reads {@code one}, then holds until it is stopped; handed {@code one} back on a resume, reads
-     * {@code two} and finishes. Records what each run was handed.
-     */
-    private static ScrapeJobService.Crawler resumable(List<CrawlListener.Resume> runs) {
-        return (_, listener, resume) -> {
-            runs.add(resume);
-            listener.discovered(2);
-            if (!resume.recorded().containsKey("https://jobs.test/one")) {
-                listener.page(fetched("https://jobs.test/one", "# One"));
-                AwaitFixture.await().atMost(WAIT).until(listener::stopRequested);
-                return new WebScrapeTool.JobCrawl("Scraped 1 page\n", "stopped on request", null);
-            }
-            listener.page(fetched("https://jobs.test/two", "# Two"));
-            return new WebScrapeTool.JobCrawl("Scraped 2 pages\n", null, null);
-        };
-    }
-
-    /** Put a job's row back to RUNNING, as a stopped app leaves it, having been left so {@code before} times already. */
-    private static void leftRunning(Long id, int before) {
-        Tx.run(() -> {
-            ScrapeJob job = ScrapeJob.findById(id);
-            job.state = ScrapeJob.State.RUNNING;
-            job.interruptions = before;
-            job.save();
-            return null;
-        });
-    }
-
-    private static long pagesOf(Long id) {
-        return Tx.run(() -> ScrapeJobPage.count("job.id = ?1", id));
-    }
-
-    private static JobState awaitState(Long id, ScrapeJob.State wanted) {
-        var now = new AtomicReference<JobState>();
-        await(() -> {
-            now.set(state(id));
-            return now.get() != null && now.get().state() == wanted;
-        }, "job " + id + " is " + wanted);
-        return now.get();
-    }
-
-    private static ScrapeJobService.Crawler crawler(String stoppedBecause, CrawlListener.Page... pages) {
-        return (request, listener, _) -> {
-            listener.discovered(pages.length);
-            for (var page : pages) listener.page(page);
-            return new WebScrapeTool.JobCrawl("Scraped %d pages from %s\n".formatted(pages.length, request.url()),
-                    stoppedBecause, null);
-        };
-    }
-
-    private static CrawlListener.Page fetched(String url, String content) {
-        return new CrawlListener.Page(url, url, 0, ScrapeRung.PLAIN, ScrapeReason.OK, content,
-                new PageHarvest(url, List.of(URI.create(url + "next")), Map.of(), false));
-    }
-
-    private static CrawlListener.Page blocked(String url) {
-        return new CrawlListener.Page(url, url, 1, ScrapeRung.PLAIN, ScrapeReason.TURNSTILE, null, null);
-    }
-
-    private static ScrapeJobRequest request(String url) {
-        return ScrapeJobRequest.forOperator(JsonParser.parseString(
-                "{\"url\":\"%s\",\"maxPages\":10,\"maxDepth\":1}".formatted(url)).getAsJsonObject());
-    }
-
-    private Agent agent(String prefix) {
-        return agent(prefix, "openrouter", "gpt-4.1");
-    }
-
-    private Agent agent(String prefix, String provider, String model) {
-        var name = prefix + "-" + (System.nanoTime() % 1_000_000_000L);
-        var agent = Tx.run(() -> AgentService.create(name, provider, model));
-        agents.add(agent);
-        return agent;
-    }
-
     /** A stub provider answering at {@code baseUrl}, registered before this returns. */
     private static void registerModel(String provider, String baseUrl) {
         Tx.run(() -> {
@@ -861,69 +721,4 @@ class ScrapeJobServiceTest extends UnitTest {
         if (error.get() != null) throw new AssertionError(error.get());
     }
 
-    private static Long conversation(Agent agent, String channel, String peer) {
-        return Tx.run(() -> ConversationService.create(Agent.findById(agent.id), channel, peer).id);
-    }
-
-    private static Long submit(Agent agent, Long conversationId, ScrapeJobService.Crawler crawler,
-                               ScrapeJobService.CompletionTurn turn) {
-        return submit(agent, conversationId, "https://jobs.test/", crawler, turn);
-    }
-
-    private static Long submit(Agent agent, Long conversationId, String url, ScrapeJobService.Crawler crawler,
-                               ScrapeJobService.CompletionTurn turn) {
-        return Tx.run(() -> ScrapeJobService.submitForTest(agent, conversationId, request(url), false, crawler, turn).id);
-    }
-
-    private record JobState(ScrapeJob.State state, int pagesRead, int pagesFetched, int pagesDiscovered,
-                            String stopReason, String errorMessage, Long conversationId) {}
-
-    private record PageRow(int index, ScrapeJobPage.Outcome outcome, String reason, String file) {}
-
-    private static JobState state(Long id) {
-        return Tx.run(() -> {
-            ScrapeJob job = ScrapeJob.findById(id);
-            return job == null ? null : new JobState(job.state, job.pagesRead, job.pagesFetched, job.pagesDiscovered,
-                    job.stopReason, job.errorMessage, job.conversation == null ? null : job.conversation.id);
-        });
-    }
-
-    private static List<PageRow> pages(Long id) {
-        return Tx.run(() -> {
-            List<ScrapeJobPage> rows = ScrapeJobPage.find("job.id = ?1 ORDER BY pageIndex", id).fetch();
-            return rows.stream().map(p -> new PageRow(p.pageIndex, p.outcome, p.reason, p.file)).toList();
-        });
-    }
-
-    private static JobState awaitEnd(Long id) {
-        var end = new AtomicReference<JobState>();
-        await(() -> {
-            var now = state(id);
-            end.set(now);
-            return now != null && now.state().terminal();
-        }, "job " + id + " ends");
-        return end.get();
-    }
-
-    private static void await(BooleanSupplier condition, String what) {
-        AwaitFixture.await().atMost(WAIT).untilAsserted(() -> assertTrue(condition.getAsBoolean(), what));
-    }
-
-    /** Fails as soon as {@code check} does within {@code window}: what must not happen in it never does. */
-    private static void holdsFor(Duration window, ThrowingRunnable check) {
-        AwaitFixture.await().during(window).atMost(window.plusSeconds(5))
-                .failFast("broken within " + window.toMillis() + " ms", check)
-                .untilAsserted(check);
-    }
-
-    private static String read(Agent agent, String path) throws IOException {
-        return Files.readString(AgentService.workspacePath(agent.name).resolve(path));
-    }
-
-    private static void deleteTree(Path dir) throws IOException {
-        if (!Files.exists(dir)) return;
-        try (var walk = Files.walk(dir)) {
-            for (var path : walk.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
-        }
-    }
 }

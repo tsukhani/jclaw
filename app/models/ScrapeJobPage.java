@@ -9,6 +9,7 @@ import jakarta.persistence.Index;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.ColumnDefault;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
 import play.db.jpa.Model;
@@ -17,7 +18,7 @@ import services.scrape.ScrapeRung;
 
 import java.time.Instant;
 
-/** One page a {@link ScrapeJob} attempted, in the order it was read (JCLAW-1272). */
+/** One page a run of a {@link ScrapeJob} attempted, in the order it was read (JCLAW-1272). */
 @Entity
 @Table(name = "scrape_job_page", indexes = @Index(name = "idx_sjp_job_index", columnList = "job_id, page_index"))
 public class ScrapeJobPage extends Model {
@@ -44,7 +45,12 @@ public class ScrapeJobPage extends Model {
     @OnDelete(action = OnDeleteAction.CASCADE)
     public ScrapeJob job;
 
-    /** 1-based position in the order the crawl read the pages; the polling cursor. */
+    /** {@link ScrapeJob#runNumber} of the run that read it, and so the number of the version it belongs to (JF-1829). */
+    @Column(name = "run_number", nullable = false)
+    @ColumnDefault("1")
+    public int runNumber = 1;
+
+    /** 1-based position in the order the run read the pages; the polling cursor. */
     @Column(name = "page_index", nullable = false)
     public int pageIndex;
 
@@ -56,7 +62,7 @@ public class ScrapeJobPage extends Model {
     @Column(name = "requested_url", length = 2048)
     public String requestedUrl;
 
-    /** The page's {@code PageHarvest} as JSON, kept while the job can still resume and cleared when it ends. */
+    /** The page's {@code PageHarvest} as JSON, kept while the run can still resume and cleared when it ends. */
     @Column(columnDefinition = "TEXT")
     public String harvest;
 

@@ -910,6 +910,32 @@ class BackgroundWorkTest extends UnitTest {
                 "an ended job's time is the one its row recorded");
     }
 
+    @Test
+    void aScrapeRunAgainCountsFromWhenThatRunWasAskedFor() throws Exception {
+        var agent = agent("bw-scrape-again");
+        var chat = chat(agent, "web", null);
+        var longAgo = AppClock.now().minus(Duration.ofDays(3));
+        var id = Tx.run(() -> {
+            var job = new ScrapeJob();
+            job.agent = Agent.findById(agent.id);
+            job.url = "https://again.test/";
+            job.options = "{\"url\":\"https://again.test/\"}";
+            job.state = ScrapeJob.State.SUCCEEDED;
+            job.createdAt = longAgo;
+            return job.<ScrapeJob>save().id;
+        });
+        liveJobs.add(id);
+        var second = new HeldCrawl();
+        assertEquals(ScrapeJobService.AgainResult.QUEUED, Tx.run(() -> ScrapeJobService.runAgainForTest(id, chat,
+                request("https://again.test/"), false, second, (_, _, _, _) -> {})));
+        assertTrue(second.started.await(WAIT.toSeconds(), TimeUnit.SECONDS));
+
+        var asked = Tx.run(() -> ScrapeJob.<ScrapeJob>findById(id).askedAt);
+        assertTrue(asked.isAfter(longAgo.plus(Duration.ofDays(2))), "the run was asked for now: " + asked);
+        var running = Tx.run(() -> BackgroundWork.of(Conversation.findById(chat), AppClock.now(), EVERYONE)).running();
+        assertEquals(List.of(id + " " + asked), running.stream().map(i -> i.id() + " " + i.startedAt()).toList());
+    }
+
     // ==================== fixtures ====================
 
     private Agent agent(String prefix) {
