@@ -8,6 +8,7 @@ import models.PendingInbound;
 import models.VideoGenerationJob;
 import org.jspecify.annotations.Nullable;
 import services.AttachmentService;
+import services.ConversationDeletedException;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
@@ -20,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 /**
  * {@link AgentExecutionSink} backed by a {@link Conversation}. All
@@ -237,15 +239,10 @@ public class ConversationSink implements AgentExecutionSink {
         if (fenced) {
             Tx.afterCompletion(committed -> ConversationQueue.endRequestWrite(conversation.id, generation, committed));
         }
-        var managed = ConversationService.findById(conversation.id);
-        if (managed == null) {
-            requestSkipped = true;
-            warnSkipped("user");
-            return;
-        }
-        savedRequestId = ConversationService.appendUserMessage(managed, content, attachments,
-                PendingInbound.earliestArrival(pendingIds), kind).id;
-        PendingInbound.deleteByIds(pendingIds);
+        savedRequestId = saved("user", c -> ConversationService.appendUserMessage(c, content, attachments,
+                PendingInbound.earliestArrival(pendingIds), kind).id);
+        if (savedRequestId == null) requestSkipped = true;
+        else PendingInbound.deleteByIds(pendingIds);
     }
 
     @Override
@@ -267,13 +264,8 @@ public class ConversationSink implements AgentExecutionSink {
     @Override
     public void appendSteeredMessage(ConversationQueue.Steered steered) {
         if (dropping()) return;
-        var managed = ConversationService.findById(conversation.id);
-        if (managed == null) {
-            warnSkipped("user");
-            return;
-        }
-        ConversationService.appendSteeredMessage(managed, steered);
-        if (steered.pendingId() != null) PendingInbound.deleteByIds(List.of(steered.pendingId()));
+        var row = saved("user", c -> ConversationService.appendSteeredMessage(c, steered));
+        if (row != null && steered.pendingId() != null) PendingInbound.deleteByIds(List.of(steered.pendingId()));
     }
 
     @Override
@@ -281,13 +273,8 @@ public class ConversationSink implements AgentExecutionSink {
                                        @Nullable String usageJson, @Nullable String reasoning,
                                        boolean truncated) {
         if (dropping()) return;
-        var managed = ConversationService.findById(conversation.id);
-        if (managed == null) {
-            warnSkipped(ASSISTANT);
-            return;
-        }
-        ConversationService.appendAssistantMessage(managed, content, toolCalls,
-                usageJson, reasoning, truncated);
+        saved(ASSISTANT, c -> ConversationService.appendAssistantMessage(c, content, toolCalls,
+                usageJson, reasoning, truncated));
     }
 
     @Override
@@ -295,19 +282,15 @@ public class ConversationSink implements AgentExecutionSink {
             @Nullable String content, @Nullable String toolCalls,
             List<GeneratedAttachment> attachments, @Nullable String roundText) {
         if (dropping()) return List.of();
-        var managed = ConversationService.findById(conversation.id);
-        if (managed == null) {
-            warnSkipped(ASSISTANT);
-            return List.of();
-        }
-        var msg = ConversationService.appendToolCallRow(managed, content, toolCalls, roundText);
+        var msg = saved(ASSISTANT, c -> ConversationService.appendToolCallRow(c, content, toolCalls, roundText));
+        if (msg == null) return List.of();
         // JCLAW-228/562: inline every tool-produced attachment on the ONE assistant turn that
         // carried the call, and return the rows so the runner can push them onto the live SSE
         // tool_call frame.
         var persisted = new ArrayList<MessageAttachment>(attachments.size());
         for (var a : attachments) {
             persisted.add(AttachmentService.persistGeneratedAttachment(
-                    managed.agent, msg, a.bytes(), a.mimeType(), a.metadata(), a.filename()));
+                    msg.conversation.agent, msg, a.bytes(), a.mimeType(), a.metadata(), a.filename()));
         }
         return persisted;
     }
@@ -316,39 +299,43 @@ public class ConversationSink implements AgentExecutionSink {
     public @Nullable MessageAttachment appendVideoPlaceholder(@Nullable String content,
             @Nullable String toolCalls, ToolRegistry.VideoJobRef videoJob, @Nullable String roundText) {
         if (dropping()) return null;
-        var managed = ConversationService.findById(conversation.id);
-        if (managed == null) {
-            warnSkipped(ASSISTANT);
-            return null;
-        }
-        var msg = ConversationService.appendToolCallRow(managed, content, toolCalls, roundText);
-        if (videoJob == null || videoJob.jobId() == null) {
+        var msg = saved(ASSISTANT, c -> ConversationService.appendToolCallRow(c, content, toolCalls, roundText));
+        if (msg == null || videoJob == null || videoJob.jobId() == null) {
             return null;
         }
         // JCLAW-236: backfill the job's conversation (the tool submits without one) so the Settings jobs
         // panel can link each job back into its chat.
         VideoGenerationJob job = VideoGenerationJob.findById(videoJob.jobId());
         if (job != null && job.conversation == null) {
-            job.conversation = managed;
+            job.conversation = msg.conversation;
             job.save();
         }
         // JCLAW-234/235: a zero-byte placeholder linked to the job; the runner fills it on completion
         // and the chat swaps the generating card for the inline player. Returned so the runner ships it
         // on the live SSE tool_call frame (which starts the frontend's progress poll).
         return AttachmentService.createGeneratedVideoPlaceholder(
-                managed.agent, msg, videoJob.jobId(), videoJob.generationMetadata());
+                msg.conversation.agent, msg, videoJob.jobId(), videoJob.generationMetadata());
     }
 
     @Override
     public void appendToolResult(@Nullable String toolCallId, String result,
                                  @Nullable String structuredJson) {
         if (dropping()) return;
+        saved("tool-result", c -> ConversationService.appendToolResult(c, toolCallId, result, structuredJson));
+    }
+
+    /** What {@code append} returns for the stored conversation; null, with a line in the log, when it was deleted. */
+    private <T> @Nullable T saved(String kind, Function<Conversation, T> append) {
         var managed = ConversationService.findById(conversation.id);
-        if (managed == null) {
-            warnSkipped("tool-result");
-            return;
+        if (managed != null) {
+            try {
+                return append.apply(managed);
+            } catch (ConversationDeletedException _) {
+                // Its delete committed as the append waited for it, and the append saved nothing.
+            }
         }
-        ConversationService.appendToolResult(managed, toolCallId, result, structuredJson);
+        warnSkipped(kind);
+        return null;
     }
 
     /**

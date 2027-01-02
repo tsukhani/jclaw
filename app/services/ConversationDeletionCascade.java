@@ -6,6 +6,7 @@ import models.Agent;
 import models.MessageAttachment;
 import play.db.jpa.JPA;
 import services.search.LuceneIndexer;
+import utils.InListChunks;
 
 import java.util.List;
 import java.util.stream.Gatherers;
@@ -154,6 +155,7 @@ public final class ConversationDeletionCascade {
                 .setParameter("ids", ids).executeUpdate();
         evictAttachmentsAfterCommit(em.getEntityManagerFactory().getCache(), attachmentIds);
         evictAndCommit(LuceneIndexer.Scope.CONVERSATION_MESSAGE, messageIds);
+        deleteLateMessagesAfterCommit(conversationIds);
         // JCLAW-673: evict the SUBAGENT_RUN docs for the rows swept in step 2.
         evictAndCommit(LuceneIndexer.Scope.SUBAGENT_RUN, subagentRunIds);
         // Delete through AgentService so each agent's own cascade still runs — its
@@ -164,6 +166,32 @@ public final class ConversationDeletionCascade {
             if (childAgent != null) AgentService.delete(childAgent);
         }
         return deleted;
+    }
+
+    /**
+     * Deletes, once the caller's delete of {@code conversationIds} has committed, the messages saved in them meanwhile
+     * by a writer that waits for no lock on them ({@link ConversationService#countLater}): H2 takes such a row and keeps
+     * it with no conversation (JF-1831).
+     */
+    static void deleteLateMessagesAfterCommit(List<Long> conversationIds) {
+        Tx.afterCommit(() -> {
+            try {
+                Tx.inOwnTransaction(() -> deleteMessagesOf(conversationIds));
+            } catch (RuntimeException e) {
+                EventLogger.warn("system", "Messages saved as their conversations were deleted may be left: "
+                        + EventLogger.rootCause(e));
+            }
+        });
+    }
+
+    private static void deleteMessagesOf(List<Long> conversationIds) {
+        var em = JPA.em();
+        var late = InListChunks.lookup(conversationIds, ids -> em.createQuery(
+                "SELECT m.id FROM Message m WHERE m.conversation.id IN :ids", Long.class)
+                .setParameter("ids", ids).getResultList());
+        if (late.isEmpty()) return;
+        em.createQuery("DELETE FROM Message m WHERE m.id IN :ids").setParameter("ids", late).executeUpdate();
+        LuceneIndexer.removeAll(LuceneIndexer.Scope.CONVERSATION_MESSAGE, late);
     }
 
     /**

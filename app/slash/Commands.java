@@ -26,6 +26,7 @@ import models.Prompt;
 import models.SubagentRun;
 import org.jspecify.annotations.Nullable;
 import services.CompactionProgress;
+import services.ConversationDeletedException;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
@@ -1386,8 +1387,12 @@ public final class Commands {
         if (current == null) return false;
         var conv = (Conversation) Conversation.findById(current.id);
         if (conv == null) return false;
-        ConversationService.appendAssistantMessage(conv, responseText, null);
-        return true;
+        try {
+            ConversationService.appendAssistantMessage(conv, responseText, null);
+            return true;
+        } catch (ConversationDeletedException _) {
+            return false;
+        }
     }
 
     /**

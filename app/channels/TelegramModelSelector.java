@@ -9,6 +9,7 @@ import models.Conversation;
 import models.TelegramBinding;
 import org.jspecify.annotations.Nullable;
 import services.ConfigService;
+import services.ConversationDeletedException;
 import services.ConversationService;
 import services.EventLogger;
 import services.ModelOverrideResolver;
@@ -148,8 +149,11 @@ public final class TelegramModelSelector {
     private static void persistSummaryAck(long conversationId, String summaryText) {
         Tx.run(() -> {
             var conv = (Conversation) Conversation.findById(conversationId);
-            if (conv != null) {
+            if (conv == null) return;
+            try {
                 ConversationService.appendAssistantMessage(conv, summaryText, null);
+            } catch (ConversationDeletedException _) {
+                // As for one already gone: nobody is left to read it.
             }
         });
     }

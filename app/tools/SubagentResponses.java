@@ -339,9 +339,10 @@ final class SubagentResponses {
         // JCLAW-291: also stamp the column on the announce row itself so
         // queries that count truncated messages see it without parsing JSON.
         msg.truncated = body.modelTruncated();
-        msg.save();
 
+        // First: it finds a conversation deleted meanwhile gone, before the row is saved.
         ConversationService.countRows(parentConv, 1);
+        msg.save();
         ConversationService.touch(parentConv);
         // No wake follows, so no turn's frames tell an open chat of this row.
         ConversationTurnStream.rowsSaved(parentConv.id);

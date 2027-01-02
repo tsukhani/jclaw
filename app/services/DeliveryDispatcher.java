@@ -476,8 +476,12 @@ public final class DeliveryDispatcher {
         metadata.put("source", outsideText ? "message_tool" : OWN_TEXT_SOURCE);
         metadata.put("agentId", agent.id);
         metadata.put("agentName", agent.name);
-        ConversationService.appendUserMessage(conv, text, null, null,
-                new Message.Kind("subagent_send", GsonHolder.GSON.toJson(metadata, Map.class)));
+        try {
+            ConversationService.appendUserMessage(conv, text, null, null,
+                    new Message.Kind("subagent_send", GsonHolder.GSON.toJson(metadata, Map.class)));
+        } catch (ConversationDeletedException _) {
+            return DispatchResult.failedDelivery(WebDeliveryScope.notFound(conv.id));
+        }
         if (outsideText) ConversationService.markReadOutsideContent(conv.id);
         ConversationTurnStream.rowsSaved(conv.id);
         return DispatchResult.delivered();

@@ -494,9 +494,22 @@ public final class ConversationService {
         return msg;
     }
 
-    /** Save {@code msg}, filled in but for its conversation, as {@code conversation}'s newest row. */
+    /**
+     * Save {@code msg}, filled in but for its conversation, as {@code conversation}'s newest row.
+     *
+     * @throws ConversationDeletedException when the conversation is gone; nothing was saved then
+     */
     private static Message append(Conversation conversation, Message msg) {
         return append(conversation, msg, null);
+    }
+
+    /** {@link #append(Conversation, Message)}'s row id; null when the conversation is gone. */
+    private static @Nullable Long appendUnlessDeleted(Conversation conversation, Message msg) {
+        try {
+            return append(conversation, msg).id;
+        } catch (ConversationDeletedException _) {
+            return null;
+        }
     }
 
     /** {@link #append(Conversation, Message)}, a first preview taken from {@code previewWords} when non-null. */
@@ -508,8 +521,9 @@ public final class ConversationService {
         // (cleared) for every other call path — top-level turns and
         // session-mode children alike.
         msg.subagentRunId = INLINE_SUBAGENT_RUN_ID.get();
-        msg.save();
 
+        // Counted before it is saved: the count waits for a delete of the conversation and finds it gone, while H2 takes
+        // a row under a conversation whose delete is not committed yet, and would keep it with none (JF-1831).
         var role = MessageRole.fromValue(msg.role);
         var content = role == MessageRole.USER ? operatorWords(msg) : msg.content;
         // Only user and final-assistant rows move the last activity: a tool round's rows leave updatedAt alone.
@@ -521,6 +535,7 @@ public final class ConversationService {
         } else {
             countRows(conversation, 1);
         }
+        msg.save();
         return msg;
     }
 
@@ -536,7 +551,7 @@ public final class ConversationService {
                         + " WHERE c.id = :id")
                 .setParameter("by", by).setParameter("now", now).setParameter("id", conversation.id);
         if (preview != null) update.setParameter("preview", preview);
-        update.executeUpdate();
+        if (update.executeUpdate() == 0) throw new ConversationDeletedException(conversation.id);
 
         conversation.messageCount += by;
         conversation.updatedAt = now;
@@ -585,12 +600,16 @@ public final class ConversationService {
      * conversation, however old, writes another count over it. It takes the conversation's row lock.
      *
      * @return how far it moved the count: {@code rows} plus the rows {@link #countLater} left
+     * @throws ConversationDeletedException when {@code rows} were added to a conversation that is gone: save them after
+     *     this call, or let it roll them back
      */
     public static int countRows(long conversationId, int rows) {
         int by = withUncounted(conversationId, rows);
         if (by != 0) {
-            JPA.em().createQuery("UPDATE Conversation c SET c.messageCount = c.messageCount + :by WHERE c.id = :id")
+            int counted = JPA.em()
+                    .createQuery("UPDATE Conversation c SET c.messageCount = c.messageCount + :by WHERE c.id = :id")
                     .setParameter("by", by).setParameter("id", conversationId).executeUpdate();
+            if (counted == 0 && rows > 0) throw new ConversationDeletedException(conversationId);
         }
         return by;
     }
@@ -1201,7 +1220,7 @@ public final class ConversationService {
                     kept.reasoning().isBlank() ? null : kept.reasoning());
             msg.messageKind = MESSAGE_KIND_STOP_MARKER;
             if (warned != null) msg.metadata = CutOffSteps.toMetadata(shown.openCalls());
-            return append(conversation, msg).id;
+            return appendUnlessDeleted(conversation, msg);
         });
     }
 
@@ -1216,7 +1235,7 @@ public final class ConversationService {
             var msg = unsaved(MessageRole.ASSISTANT, INTERRUPT_MARKER_CONTENT, null, null, null, null);
             msg.messageKind = MESSAGE_KIND_STOP_MARKER;
             msg.metadata = CutOffSteps.toMetadata(shown.openCalls());
-            return append(conversation, msg).id;
+            return appendUnlessDeleted(conversation, msg);
         });
     }
 
@@ -1241,7 +1260,7 @@ public final class ConversationService {
             if (conversation == null || !isUnanswered(conversation)) return;
             var msg = unsaved(MessageRole.ASSISTANT, content, null, null, null, null);
             msg.messageKind = MESSAGE_KIND_STOP_MARKER;
-            append(conversation, msg);
+            appendUnlessDeleted(conversation, msg);
         });
     }
 

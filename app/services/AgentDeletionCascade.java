@@ -194,6 +194,7 @@ public final class AgentDeletionCascade {
         if (ownsWorkspace) workspaces.forEach(BackgroundProcesses::stopAll);
         // A hand-off child's agent survives the delete, so a rollback must leave its commands running.
         Tx.afterCommit(() -> BackgroundProcesses.stopForConversations(handOffWorkspaces, handOffIds));
+        ConversationDeletionCascade.deleteLateMessagesAfterCommit(deletedConversationIds);
         Tx.afterCommit(() -> deletedConversationIds.forEach(ConversationTurnStream::forget));
         Tx.afterCommit(() -> SideThreads.forget(deletedConversationIds));
         Tx.afterCommit(() -> SideConversations.forget(deletedConversationIds));

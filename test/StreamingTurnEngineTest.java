@@ -393,6 +393,45 @@ class StreamingTurnEngineTest extends UnitTest {
         assertFalse(ConversationQueue.isBusy(convo.id), "the turn's end hands the queue on, here to nobody");
     }
 
+    /** The delete has the conversation's row as the turn saves its request, and commits as the turn waits (JF-1831). */
+    @Test
+    void aTurnWhoseConversationIsBeingDeletedAsItsRequestIsSavedEndsNotFoundWithoutCallingTheModel() throws Exception {
+        script.add(json(reply("Not this.")));
+        var convo = seedConversation("web");
+        var tab = new Tab();
+        var deleting = new AtomicReference<CompletableFuture<Integer>>();
+        var remove = AgentRunner.observeRequestSavesForTest(id -> {
+            if (id.equals(convo.id)) deleting.set(deletedOnceAnotherSessionWaits(id));
+        });
+
+        TurnOutcome outcome;
+        try {
+            outcome = runOnCallerThread(convo, "Hi", acquire(), tab, false);
+        } finally {
+            remove.run();
+        }
+
+        assertEquals(1, deleting.get().get(10, TimeUnit.SECONDS));
+        assertFailed(outcome, convo.id, "", RuntimeException.class, "Conversation not found");
+        assertSame(outcome.failure(), tab.error.get());
+        assertEquals(0, bodies.size());
+        assertFalse(ConversationQueue.isBusy(convo.id), "the turn's end hands the queue on, here to nobody");
+        assertEquals(0L, (long) Tx.run(() -> Message.count("conversation.id = ?1", convo.id)));
+    }
+
+    /** Returns once the delete has written its rows, which it commits only when another session waits for one. */
+    private static CompletableFuture<Integer> deletedOnceAnotherSessionWaits(Long conversationId) {
+        var written = new CountDownLatch(1);
+        var delete = RaceFixture.fork(() -> Tx.run(() -> {
+            int deleted = ConversationService.deleteByIds(List.of(conversationId));
+            written.countDown();
+            RaceFixture.awaitASessionWaitingOnThisTransaction();
+            return deleted;
+        }));
+        RaceFixture.awaitLatch(written);
+        return delete;
+    }
+
     @Test
     void anOwnedTurnWhoseConversationIsDeletedBeforeItsRequestIsSavedEndsNotFoundAndHandsTheQueueOn() {
         script.add(json(reply("Not this.")));
