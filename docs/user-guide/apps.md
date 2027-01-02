@@ -42,7 +42,7 @@ An app can call its agent 30 times a minute. You can raise this to 120 in the ap
 
 ## The files of an app {#manifest}
 
-Each app is a folder in `public/apps/`. It holds the web page, `index.html`, and a file that describes the app, `app.json`. If `app.json` is missing or broken, the app does not appear on the Apps page.
+Each app is a folder in `public/apps/`. It holds the web page, `index.html`, and a file that describes the app, `app.json`. If `app.json` is missing or broken, the app does not appear on the Apps page. Hidden files and log files are left out when your agent installs an app, and JClaw deletes the log files that the coding run left beside it.
 
 | Field | What it means |
 |---|---|

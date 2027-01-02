@@ -67,7 +67,7 @@ A name that does not exist makes a new folder. It must be one name, not a path.
 
 To keep runs somewhere else, set **acp.workdir** to a full path or one that starts with `~/`. Your agent can open the files later only if they are inside its workspace.
 
-JClaw never deletes a folder that a run worked in, even when you delete the run, the chat or the task. Remove old folders yourself.
+When a run ends, JClaw deletes the packages it downloaded. Everything else stays, even when you delete the run, so remove old folders yourself.
 
 :::tip If you run JClaw from a Git clone
 Set **acp.workdir** to a folder outside the clone, such as `~/coding-runs`. Otherwise the coding agent may take JClaw's own repository for your project.

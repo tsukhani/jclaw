@@ -7,12 +7,14 @@ import play.db.jpa.JPA;
 import play.db.jpa.NoTransaction;
 import play.jobs.Job;
 import play.jobs.OnApplicationStart;
+import services.CodingRunFolders;
 import services.EventLogger;
 import services.NotificationBus;
 import services.SubagentRegistry;
 import services.Tx;
 import utils.AppClock;
 
+import java.nio.file.Path;
 import java.util.List;
 
 /**
@@ -91,6 +93,7 @@ public class SubagentOrphanRecoveryJob extends Job<Void> {
         for (var orphan : orphans) {
             var failed = markFailed(orphan.id);
             if (failed == null) continue;
+            if (failed.workdir != null) CodingRunFolders.removeRunCaches(Path.of(failed.workdir), failed.id);
             // A throw would fail this synchronous start job, and with it the boot.
             try {
                 SubagentRegistry.publishRunEvent(NotificationBus.BUS_SUBAGENT_RUN_ENDED, failed);

@@ -3,12 +3,15 @@ package services;
 import com.google.errorprone.annotations.MustBeClosed;
 import org.jspecify.annotations.Nullable;
 import tools.HarnessSandbox;
+import tools.ShellExecTool;
 import tools.SubagentSpawnTool;
+import utils.RetryScheduler;
 import utils.SandboxHiddenRoots;
 import utils.WorkspacePathGuard;
 
 import java.io.IOException;
 import java.nio.file.AccessDeniedException;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemException;
@@ -23,6 +26,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.locks.Lock;
@@ -41,6 +45,11 @@ public final class CodingRunFolders {
     private static final int MAX_NAME = 100;
     private static final String DRAFT_PREFIX = ".jclaw-new-";
     private static final int STRAY_LOOKS = 1000;
+    /** Deeper than npm nests packages; each level holds a folder open. */
+    private static final int CACHE_DEPTH = 64;
+    /** A tool server can outlive its harness by a moment and write in its cache again. */
+    private static final int CACHE_TRIES = 4;
+    private static final long CACHE_RETRY_MS = 3_000;
     /** Held from the look for a name to the rename that takes it, which would replace another run's empty folder. */
     private static final Lock TAKING_A_NAME = new ReentrantLock();
 
@@ -92,6 +101,88 @@ public final class CodingRunFolders {
                 return false;
             }
         }
+    }
+
+    /**
+     * Where run {@code runId}'s package runners keep their caches in its folder {@code dir}, about 200 MB for four npm tool
+     * servers. Named for the run, so {@link #removeRunCaches} never takes a project's own cache or one another run in that
+     * folder is using (JF-1854).
+     */
+    public static Path runCaches(Path dir, Long runId) {
+        return dir.resolve(".cache").resolve("jclaw-run-" + runId);
+    }
+
+    /** Removes {@link #runCaches} once the run has ended, without holding up the caller. */
+    public static void removeRunCaches(Path dir, Long runId) {
+        removeSoon(dir, List.of(runCaches(dir, runId)), CACHE_TRIES);
+    }
+
+    /**
+     * Removes what earlier runs left in {@code dir} beside the app they built: the caches runs kept there before each had
+     * {@link #runCaches}, and the logs their tool servers wrote where they were started. Anything else stays.
+     */
+    public static void removeLeftovers(Path dir) {
+        var caches = new ArrayList<Path>();
+        ShellExecTool.fencedRunnerFiles(dir).forEach((setting, folder) -> {
+            // The folder that holds the others, where a project may keep caches of its own.
+            if (!setting.equals("XDG_CACHE_HOME")) caches.add(Path.of(folder));
+        });
+        removeSoon(dir, caches, CACHE_TRIES);
+        try (var held = held(dir)) {
+            if (held == null) return;
+            for (var found : held) {
+                var name = found.getFileName();
+                var entry = entry(held, name);
+                if (entry != null && entry.isRegularFile() && isLog(name)) held.deleteFile(name);
+            }
+        } catch (IOException | DirectoryIteratorException _) {
+            // A log left behind costs nothing, and the next install tries again.
+        }
+    }
+
+    public static boolean isLog(Path file) {
+        return file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".log");
+    }
+
+    private static void removeSoon(Path dir, List<Path> folders, int tries) {
+        var there = folders.stream().filter(f -> Files.isDirectory(f, LinkOption.NOFOLLOW_LINKS)).toList();
+        if (there.isEmpty()) return;
+        Thread.ofVirtual().name("coding-run-caches").start(() -> there.forEach(folder -> removeOrRetry(dir, folder, tries)));
+    }
+
+    private static void removeOrRetry(Path dir, Path folder, int tries) {
+        try {
+            if (removeCache(dir, folder)) return;
+            if (tries == 1) throw new IOException("something in " + folder + " stays or is still written");
+            RetryScheduler.schedule(() -> {
+                removeSoon(dir, List.of(folder), tries - 1);
+                return null;
+            }, CACHE_RETRY_MS);
+        } catch (IOException e) {
+            EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL,
+                    "The download cache of a coding run in %s was not deleted: %s".formatted(dir, e.getMessage()));
+        }
+    }
+
+    /**
+     * Removes {@code folder}, and then each folder between it and {@code dir} that is left empty. False when some of it is
+     * left.
+     *
+     * @throws IOException when a link is on the way to it, which no later try would follow either
+     */
+    private static boolean removeCache(Path dir, Path folder) throws IOException {
+        try (var above = held(folder.getParent())) {
+            if (above == null || !HarnessSandbox.removeFolder(above, folder.getFileName(), CACHE_DEPTH)) return false;
+        }
+        for (var p = folder.getParent(); p != null && !p.equals(dir); p = p.getParent()) {
+            try (var above = held(p.getParent())) {
+                if (above != null) above.deleteDirectory(p.getFileName());
+            } catch (IOException _) {
+                // It holds something else, or another run that ended just now removed it.
+                break;
+            }
+        }
+        return true;
     }
 
     /** Why {@code value} cannot be the parent directory, or {@code null} when it can; blank means the default. */

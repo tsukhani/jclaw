@@ -11,11 +11,14 @@ import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.AgentService;
+import services.CodingRunFolders;
 import services.ConversationService;
 import services.EventLogger;
 import services.NotificationBus;
 import services.Tx;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -47,6 +50,30 @@ class SubagentOrphanRecoveryJobTest extends UnitTest {
         assertNotNull(fresh.endedAt);
         assertTrue(fresh.outcome.contains("did not survive"),
                 "outcome must annotate the recovery reason: " + fresh.outcome);
+    }
+
+    @Test
+    void theCachesOfARunARestartCutOffGoAndItsOtherFilesStay() throws IOException {
+        Long orphanId = seedAgedRunningRun("orphan-caches");
+        var dir = Files.createTempDirectory("jclaw-orphan-caches-").toRealPath();
+        try {
+            var npm = Files.createDirectories(CodingRunFolders.runCaches(dir, orphanId).resolve(".cache/npm"));
+            Files.writeString(npm.resolve("a"), "x");
+            var written = Files.writeString(dir.resolve("index.html"), "x");
+            Tx.run(() -> {
+                SubagentRun run = SubagentRun.findById(orphanId);
+                run.workdir = dir.toString();
+                run.save();
+            });
+
+            new SubagentOrphanRecoveryJob().doJob();
+
+            AwaitFixture.await().untilAsserted(() -> assertFalse(Files.exists(dir.resolve(".cache"))));
+            assertTrue(Files.exists(written));
+        } finally {
+            Files.deleteIfExists(dir.resolve("index.html"));
+            Files.deleteIfExists(dir);
+        }
     }
 
     @Test

@@ -303,6 +303,85 @@ class AppInstallToolTest extends UnitTest {
 
     // ============ JCLAW-773: install routes through DangerousActionGate ============
 
+    private Path leave(String path) throws IOException {
+        var file = workspace.resolve(path);
+        Files.createDirectories(file.getParent());
+        return Files.writeString(file, "x");
+    }
+
+    private static List<String> filesIn(Path folder) throws IOException {
+        try (Stream<Path> walk = Files.walk(folder)) {
+            return walk.filter(p -> !Files.isDirectory(p)).map(p -> folder.relativize(p).toString()).sorted().toList();
+        }
+    }
+
+    @Test
+    void installClearsWhatCodingRunsLeftBesideTheAppAndNothingElse() throws IOException {
+        var slug = slug();
+        buildInWorkspace("coding/build/" + slug, manifest("Demo", "1.0.0"));
+        for (var left : List.of(".cache/npm/_npx/a", ".cache/uv/b", ".cache/pip/c", ".local/share/uv/tools/d",
+                ".local/share/uv/python/e", "bitbucket.log", "SERVER.LOG")) {
+            leave("coding/build/" + left);
+        }
+        for (var kept : List.of("coding/build/notes.txt", "coding/build/.cache/own/f", "coding/build/src/build.log",
+                "coding/another/.cache/npm/g", "coding/another/tool.log")) {
+            leave(kept);
+        }
+
+        var res = JsonParser.parseString(run("{\"action\":\"install\",\"slug\":\"" + slug + "\"}")).getAsJsonObject();
+
+        assertEquals("coding/build/" + slug, res.get("source").getAsString(), res.toString());
+        AwaitFixture.await().untilAsserted(() -> assertEquals(
+                List.of(".cache/own/f", slug + "/app.json", slug + "/index.html", "notes.txt", "src/build.log"),
+                filesIn(workspace.resolve("coding/build"))));
+        AwaitFixture.await().untilAsserted(() -> assertFalse(Files.exists(workspace.resolve("coding/build/.local")),
+                "the folders that held only those go too"));
+        assertEquals(List.of(".cache/npm/g", "tool.log"), filesIn(workspace.resolve("coding/another")));
+    }
+
+    @Test
+    void installOfAnAppBuiltAtTheWorkspaceRootLeavesTheAgentsOwnCachesAndLogs() throws IOException {
+        var slug = slug();
+        buildInWorkspace(slug, manifest("Demo", "1.0.0"));
+        leave(".cache/npm/a");
+        leave("agent.log");
+
+        var res = JsonParser.parseString(run("{\"action\":\"install\",\"slug\":\"" + slug + "\"}")).getAsJsonObject();
+
+        assertTrue(res.get("installed").getAsBoolean(), res.toString());
+        assertEquals(List.of(".cache/npm/a", "agent.log", slug + "/app.json", slug + "/index.html"), filesIn(workspace));
+    }
+
+    @Test
+    void hiddenFilesAndLogsAreNotPublishedAndTheAnswerNamesThem() throws IOException {
+        var slug = slug();
+        buildInWorkspace(slug, manifest("Demo", "1.0.0"));
+        for (var file : List.of(".DS_Store", ".cache/a", "assets/.tmp", "build.log", "assets/data.json", "notes.txt", "blog")) {
+            leave(slug + "/" + file);
+        }
+        var install = "{\"action\":\"install\",\"slug\":\"" + slug + "\"}";
+
+        var res = JsonParser.parseString(run(install)).getAsJsonObject();
+
+        var published = List.of("app.json", "assets/data.json", "blog", "index.html", "notes.txt");
+        assertEquals(published, filesIn(Play.getFile("public/apps/" + slug).toPath()));
+        assertEquals(published.size(), res.get("files").getAsInt(), res.toString());
+        assertEquals("[\".DS_Store\",\".cache/a\",\"assets/.tmp\",\"build.log\"]", res.get("left_out").toString());
+        var again = run(install);
+        assertTrue(again.startsWith("Error:") && again.contains("there is nothing to install"),
+                "what is left out makes no new version: " + again);
+    }
+
+    @Test
+    void anAppWithNothingToLeaveOutSaysNothingOfIt() throws IOException {
+        var slug = slug();
+        buildInWorkspace(slug, manifest("Demo", "1.0.0"));
+
+        var res = JsonParser.parseString(run("{\"action\":\"install\",\"slug\":\"" + slug + "\"}")).getAsJsonObject();
+
+        assertFalse(res.has("left_out"), res.toString());
+    }
+
     @Test
     void installIsDangerousAndStageValidateAreNot() {
         assertTrue(tool.dangerous("{\"action\":\"install\",\"slug\":\"demo\"}"),

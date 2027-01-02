@@ -8,6 +8,7 @@ import mcp.LoosenedServerPrograms;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
 import play.Play;
+import services.CodingRunFolders;
 import services.WorkspaceFiles;
 import utils.GsonHolder;
 import utils.JsonArgs;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -108,8 +110,10 @@ public class AppInstallTool implements ToolRegistry.Tool {
                 existing app at that slug. The source is auto-located — whichever was written last of the \
                 workspace-root `<slug>/` (direct build) and each `coding/<session>/<slug>/` (a runtime=acp harness \
                 build lands there) — so just pass the slug; set `source` only to override. Refused when those files \
-                are the installed app's own, unchanged. Returns the /apps/<slug>/ url, the `local_url` the browser \
-                tool opens it at, the `version` installed and the one it `replaced`.""";
+                are the installed app's own, unchanged. Hidden files and logs are not published, and `left_out` names \
+                them. What coding runs left beside the app, their download caches and logs, is deleted. Returns \
+                the /apps/<slug>/ url, the `local_url` the browser tool opens it at, the `version` installed and the \
+                one it `replaced`.""";
     }
 
     @Override public Map<String, Object> parameters() {
@@ -212,7 +216,8 @@ public class AppInstallTool implements ToolRegistry.Tool {
             // Creates public/apps/<slug> AND its parent public/apps/ when absent —
             // public/apps/ is gitignored runtime data that need not exist on a fresh checkout.
             Files.createDirectories(target);
-            int files = copyTree(src, target);
+            int files = copyTree(src, target, AppInstallTool::published);
+            removeLeftoversBeside(src, agent);
             var payload = new LinkedHashMap<String, Object>();
             payload.put("installed", true);
             payload.put("slug", slug);
@@ -224,6 +229,8 @@ public class AppInstallTool implements ToolRegistry.Tool {
             var version = versionOf(src);
             payload.put("version", version);
             if (replaced != null) payload.put("replaced", replaced);
+            var leftOut = filesUnder(src, file -> !published(file)).stream().sorted().toList();
+            if (!leftOut.isEmpty()) payload.put("left_out", leftOut);
             if (Objects.equals(version, replaced)) {
                 payload.put("note", "These files differ from the ones they replaced but carry the same version:"
                         + " bump app.json's version and install again.");
@@ -257,7 +264,7 @@ public class AppInstallTool implements ToolRegistry.Tool {
             }
             if (present) deleteTree(dest);
             Files.createDirectories(dest);
-            copyTree(appDir, dest);
+            copyTree(appDir, dest, _ -> true);
             return jsonStaged(slug, stageDest(args, slug), false);
         } catch (IOException e) {
             return err("stage failed: " + e.getMessage());
@@ -361,20 +368,35 @@ public class AppInstallTool implements ToolRegistry.Tool {
         }
     }
 
-    /** Whether {@code a} and {@code b} hold the same files with the same contents; false where either is missing. */
+    /** Whether an app's {@code file} is one a page can need: not a hidden one, as tools and systems leave, and not a log. */
+    private static boolean published(Path file) {
+        for (var part : file) {
+            if (part.toString().startsWith(".")) return false;
+        }
+        return !CodingRunFolders.isLog(file);
+    }
+
+    /** Where {@code src} is a {@code coding/<folder>/<slug>/}, clears that folder of what its runs left beside the app. */
+    private static void removeLeftoversBeside(Path src, Agent agent) {
+        var run = src.getParent();
+        var coding = resolveWorkspaceDir("coding", agent);
+        if (run != null && coding != null && coding.equals(run.getParent())) CodingRunFolders.removeLeftovers(run);
+    }
+
+    /** Whether {@code a} and {@code b} publish the same files with the same contents; false where either is missing. */
     private static boolean sameFiles(Path a, Path b) throws IOException {
         if (!Files.isDirectory(a) || !Files.isDirectory(b)) return false;
-        var files = filesUnder(a);
-        if (!files.equals(filesUnder(b))) return false;
+        var files = filesUnder(a, AppInstallTool::published);
+        if (!files.equals(filesUnder(b, AppInstallTool::published))) return false;
         for (var file : files) {
             if (Files.mismatch(a.resolve(file), b.resolve(file)) >= 0) return false;
         }
         return true;
     }
 
-    private static Set<String> filesUnder(Path dir) throws IOException {
+    private static Set<String> filesUnder(Path dir, Predicate<Path> taken) throws IOException {
         try (Stream<Path> walk = Files.walk(dir)) {
-            return walk.filter(Files::isRegularFile).map(p -> dir.relativize(p).toString())
+            return walk.filter(Files::isRegularFile).map(dir::relativize).filter(taken).map(Path::toString)
                     .collect(Collectors.toUnmodifiableSet());
         }
     }
@@ -473,22 +495,15 @@ public class AppInstallTool implements ToolRegistry.Tool {
         return null;
     }
 
-    /** Recursively copy the {@code src} tree into {@code dst}; returns the file count. */
-    static int copyTree(Path src, Path dst) throws IOException {
-        int files = 0;
-        try (Stream<Path> walk = Files.walk(src)) {
-            for (Path p : walk.toList()) {
-                Path target = dst.resolve(src.relativize(p).toString());
-                if (Files.isDirectory(p)) {
-                    Files.createDirectories(target);
-                } else {
-                    Files.createDirectories(target.getParent());
-                    Files.copy(p, target, StandardCopyOption.REPLACE_EXISTING);
-                    files++;
-                }
-            }
+    /** Copies the files of the {@code src} tree that {@code taken} lets through into {@code dst}; returns their count. */
+    private static int copyTree(Path src, Path dst, Predicate<Path> taken) throws IOException {
+        var files = filesUnder(src, taken);
+        for (var file : files) {
+            var target = dst.resolve(file);
+            Files.createDirectories(target.getParent());
+            Files.copy(src.resolve(file), target, StandardCopyOption.REPLACE_EXISTING);
         }
-        return files;
+        return files.size();
     }
 
     static void deleteTree(Path dir) throws IOException {

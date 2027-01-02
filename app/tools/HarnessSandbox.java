@@ -2309,7 +2309,8 @@ public final class HarnessSandbox {
         return emptied;
     }
 
-    private static boolean removeFolder(SecureDirectoryStream<Path> parent, Path name, int depth) {
+    /** Removes the folder {@code name} in {@code parent}, as {@link #emptyFolder} empties it; false where any of it is left. */
+    public static boolean removeFolder(SecureDirectoryStream<Path> parent, Path name, int depth) {
         try (var folder = parent.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS)) {
             if (!emptyFolder(folder, depth - 1)) return false;
             parent.deleteDirectory(name);

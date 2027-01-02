@@ -115,8 +115,9 @@ final class SubagentAcpRunner {
      * around its own folder; and for any other, {@link HarnessSandbox#wrapCodingRunFence}, never unconfined (JF-1241).
      *
      * @param folder      the folder, by its path before any link in it was followed too ({@link CodingRunFolders#asNamed})
-     * @param runnerFiles where the run's runners keep their caches while a loosened MCP server's are locked: its own
-     *                    folder, or for a developer's run in the checkout, its agent's workspace, so none lands there.
+     * @param runnerFiles where the run's runners keep their caches while a loosened MCP server's are locked: a folder in
+     *                    its own that goes when it ends ({@link CodingRunFolders#runCaches}), or for a developer's run in
+     *                    the checkout, its agent's workspace, so none lands there.
      *                    Asked only then, since it throws where JClaw refuses that workspace
      * @param opened      the run's own folder, or null for an approved edit, which works in the checkout
      */
@@ -141,6 +142,11 @@ final class SubagentAcpRunner {
                 if (opened != null && opened.removeMade()) recordWorkdir(runId, null);
                 throw e;
             }
+        }
+
+        /** Once the run has ended, however it did: its caches are no use to a later one, which gets its own (JF-1854). */
+        void removeCaches(Long runId) {
+            if (opened != null) CodingRunFolders.removeRunCaches(opened.dir(), runId);
         }
 
         private Launch confined(List<String> argv, HarnessAdapter adapter, Long runId,
@@ -298,8 +304,6 @@ final class SubagentAcpRunner {
     }
 
     private static AgentRunner.RunResult runHarness(Long runId, Agent childAgent, String task, AcpLaunch launch) {
-        var acpCommand = launch.command();
-        var model = launch.model();
         var harnessId = resolveHarnessId();
         // JCLAW-669: gate an unsafe-origin run before the process launches (see
         // enforceChannelApproval for the per-channel policy).
@@ -320,8 +324,18 @@ final class SubagentAcpRunner {
         var place = approved != null ? jclawEditPlace(runId, approved, childAgent)
                 : resolveAcpWorkdir(runId, childAgent, task, launch.folder(),
                         stateOpenedAtStart(() -> acpLaunch != null));
-        var workdir = place.dir();
-        recordWorkdir(runId, workdir);
+        recordWorkdir(runId, place.dir());
+        try {
+            return runIn(place, runId, childAgent, task, launch, harnessId, acpLaunch);
+        } finally {
+            place.removeCaches(runId);
+        }
+    }
+
+    private static AgentRunner.RunResult runIn(Workplace place, Long runId, Agent childAgent, String task,
+                                               AcpLaunch launch, String harnessId, @Nullable String acpLaunch) {
+        var acpCommand = launch.command();
+        var model = launch.model();
         // The override is bound differently per launch path (see HarnessModelBinding);
         // one transcript step records which model the run actually asked for. Seq -1
         // keeps it ahead of the seq-0 channel-approval step in the monitor's order.
@@ -397,7 +411,8 @@ final class SubagentAcpRunner {
                 dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP,
                         (run.existing() ? "continuing in " : "new folder ") + run.dir(), null), -2);
             }
-            return new Workplace(runFolder(agentName, name, run.dir()), null, run::dir, run);
+            return new Workplace(runFolder(agentName, name, run.dir()), null,
+                    () -> CodingRunFolders.runCaches(run.dir(), runId), run);
         } catch (IOException e) {
             throw new IllegalStateException(name != null
                     ? "coding folder '%s' could not be opened: %s".formatted(name, e.getMessage())
