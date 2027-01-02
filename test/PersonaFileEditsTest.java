@@ -27,11 +27,13 @@ import services.PersonaFileApprovals;
 import services.Tx;
 import services.WorkspaceFiles;
 import tools.DateTimeTool;
+import tools.DocumentsTool;
 import tools.FileSystemTools;
 import tools.MemoryTool;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -156,6 +158,22 @@ class PersonaFileEditsTest extends TransactionalUnitTest {
                 action("appendFile", "content", "Likes tea.\n"), agent).text());
 
         assertEquals(WAITING, noteOf(result));
+        assertEquals(approved, PersonaFileApprovals.approved(agent, "USER.md").content());
+    }
+
+    @Test
+    void anAppendByTheDocumentsToolWaitsEvenInATrustedTurn() throws Exception {
+        var agent = newAgent("edits-documents");
+        var conversation = conversation(agent, "web", null);
+        var approved = PersonaFileApprovals.approved(agent, "USER.md").content();
+
+        var result = ToolContext.withConversation(conversation, () -> new DocumentsTool().executeRich(
+                action("appendDocument", "content", "Likes tea.\n"), agent).text());
+
+        assertEquals("Appended 11 chars to USER.md (total %d bytes). Call renderDocument when all chunks are added."
+                .formatted((approved + "Likes tea.\n").getBytes(StandardCharsets.UTF_8).length), result);
+        assertEquals(approved + "Likes tea.\n",
+                Files.readString(AgentService.workspacePath(agent.name).resolve("USER.md")));
         assertEquals(approved, PersonaFileApprovals.approved(agent, "USER.md").content());
     }
 

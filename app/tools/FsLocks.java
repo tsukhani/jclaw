@@ -9,7 +9,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 /**
- * JVM-global per-file locking for {@link FileSystemTools}. Single-target mutations go
+ * JVM-global per-file locking for {@link FileSystemTools} and {@link DocumentsTool}'s append. Single-target mutations go
  * through {@link #withLock}; multi-file patches acquire an ordered lock set through
  * {@link #runUnderFileLocks} so concurrent applies on overlapping file sets can't deadlock.
  */

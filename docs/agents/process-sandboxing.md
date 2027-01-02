@@ -337,11 +337,11 @@ prompt asks twice, once for the persona files and once for the skills: about 0.1
 50 agents, on a busy Mac).
 
 A path in a workspace that was judged comes from `WorkspaceFiles.acquireInWorkspace`, which refuses one that no longer lies
-in the folder judged. The `filesystem` tool, `skill_read` and `WorkspaceFiles`' reads and writes of a text (the prompt's, the
-agent's page's, a saved page's) then open it through `HeldFiles`: every folder on the way, from the first one JClaw's user
-could change, is opened by its name in the one above and held, and a link there fails the call. On a Mac, 15
-folders below the home folder, a read of a file costs about 1.2 ms that way in place of 0.02 ms and a write 0.7 ms in place
-of 0.06 ms; on Linux 0.08 and 0.04 ms.
+in the folder judged. The `filesystem` tool, the `documents` tool's append, `skill_read` and `WorkspaceFiles`' reads and
+writes of a text (the prompt's, the agent's page's, a saved page's) then open it through `HeldFiles`: every folder on the
+way, from the first one JClaw's user could change, is opened by its name in the one above and held, and a link there fails
+the call. On a Mac, 15 folders below the home folder, a read of a file costs about 1.2 ms that way in place of 0.02 ms and
+a write 0.7 ms in place of 0.06 ms; on Linux 0.08 and 0.04 ms.
 `LinkedWorkspaceFilesTest`, `LinkedWorkspaceSwapTest`, `LinkedWorkspaceTurnTest`, `LinkedWorkspaceToolsTest`,
 `ApiLinkedWorkspaceTest` and `HeldFilesTest` hold these, with one test each in `ApiProcessesControllerTest`,
 `LoosenedServerProgramLockTest` and `JclawEditSpawnTest`.

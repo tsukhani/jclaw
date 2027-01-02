@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /**
  * JF-731: an agent tool's write changes only the file at the name it was given. One another name shares, a hard link
  * such as a command could make to a program a loosened MCP server starts, is refused, as the workspace path guard
- * refuses one; so is a symbolic link at the name. A file with one name is written, appended to and streamed to.
+ * refuses one; so is a symbolic link at the name. A file with one name is written and streamed to.
  */
 class NoFollowWriteTest extends UnitTest {
 
@@ -45,8 +45,7 @@ class NoFollowWriteTest extends UnitTest {
         var link = Files.createLink(root.resolve("notes.txt"), program);
 
         for (var write : List.<Write>of(f -> NoFollowWrite.write(f, bytes("planted()\n")),
-                f -> NoFollowWrite.writeString(f, "planted()\n"), f -> NoFollowWrite.append(f, "planted()\n"),
-                f -> NoFollowWrite.newOutputStream(f).close())) {
+                f -> NoFollowWrite.writeString(f, "planted()\n"), f -> NoFollowWrite.newOutputStream(f).close())) {
             var refused = assertThrows(FileSystemException.class, () -> write.to(link));
             assertEquals(link.toString(), refused.getFile());
             assertEquals(SHARED, refused.getReason());
@@ -61,7 +60,6 @@ class NoFollowWriteTest extends UnitTest {
         var link = Files.createSymbolicLink(root.resolve("link"), program);
 
         assertThrows(IOException.class, () -> NoFollowWrite.writeString(link, "planted()\n"));
-        assertThrows(IOException.class, () -> NoFollowWrite.append(link, "planted()\n"));
         assertThrows(IOException.class, () -> NoFollowWrite.newOutputStream(link), "opened a stream through the link");
 
         assertEquals("serve()\n", Files.readString(program));
@@ -69,17 +67,16 @@ class NoFollowWriteTest extends UnitTest {
     }
 
     @Test
-    void aFileWithOneNameIsWrittenAppendedAndStreamed() throws IOException {
+    void aFileWithOneNameIsWrittenAndStreamed() throws IOException {
         NoFollowWrite.writeString(program, "one\n");
-        NoFollowWrite.append(program, "two\n");
-        assertEquals("one\ntwo\n", Files.readString(program));
+        assertEquals("one\n", Files.readString(program));
 
         try (var out = NoFollowWrite.newOutputStream(program)) {
             out.write(bytes("three\n"));
         }
         assertEquals("three\n", Files.readString(program));
 
-        NoFollowWrite.append(root.resolve("new.log"), "made");
+        NoFollowWrite.writeString(root.resolve("new.log"), "made");
         assertEquals("made", Files.readString(root.resolve("new.log")));
     }
 

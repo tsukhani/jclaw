@@ -1,3 +1,5 @@
+import agents.ToolRegistry;
+import com.google.gson.JsonObject;
 import models.Agent;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -17,7 +19,10 @@ import services.ConfigService;
 import services.OcrHealthProbe;
 import services.OcrInstallHint;
 import tools.DocumentsTool;
+import tools.FileSystemTools;
+import utils.BuiltInSkills;
 import utils.TikaHolder;
+import utils.ToolErrorTemplates;
 import utils.WebExtraction;
 
 import javax.imageio.ImageIO;
@@ -441,49 +446,163 @@ class DocumentsToolTest extends TransactionalUnitTest {
 
     // ----- appendDocument branches -------------------------------------------
 
+    /** The action's name, and the filesystem tool's, which models send to this tool too. */
+    private static final List<String> APPEND_ACTIONS = List.of("appendDocument", "appendFile");
+
+    private static String append(String action, String path, String content) {
+        var args = new JsonObject();
+        args.addProperty("action", action);
+        args.addProperty("path", path);
+        args.addProperty("content", content);
+        return args.toString();
+    }
+
     @Test
     void execute_appendDocumentRequiresContent() {
-        var tool = new DocumentsTool();
         var agent = freshAgent("docs-append-no-content");
-        var result = tool.execute(
-                "{\"action\":\"appendDocument\",\"path\":\"draft.md\",\"content\":\"\"}", agent);
-        assertTrue(result.startsWith("Error"));
-        assertTrue(result.contains("requires 'content'"), "got: " + result);
+        for (var action : APPEND_ACTIONS) {
+            assertEquals("Error: appendDocument requires 'content' (markdown to append).",
+                    new DocumentsTool().execute(append(action, "draft.md", ""), agent), action);
+        }
+        assertFalse(Files.exists(AgentService.workspacePath(agent.name).resolve("draft.md")));
     }
 
     @Test
     void execute_appendDocumentRejectsBinaryExtension() {
         // Cannot append text to .docx/.pdf — the LLM gets a redirect to .md.
-        var tool = new DocumentsTool();
         var agent = freshAgent("docs-append-binary");
-        var result = tool.execute(
-                "{\"action\":\"appendDocument\",\"path\":\"final.docx\",\"content\":\"hi\"}", agent);
-        assertTrue(result.startsWith("Error"));
-        assertTrue(result.contains("binary format"), "got: " + result);
-        assertTrue(result.contains(".md draft"), "must redirect to .md: " + result);
+        for (var action : APPEND_ACTIONS) {
+            assertEquals("Error: Cannot append text to a binary format (.docx). Use a .md draft file instead: "
+                            + "appendDocument(path=\"final.md\", content=...), then renderDocument(sourcePath=\"final.md\", "
+                            + "path=\"final.docx\") to produce the final .docx.",
+                    new DocumentsTool().execute(append(action, "final.docx", "hi"), agent), action);
+        }
+        assertFalse(Files.exists(AgentService.workspacePath(agent.name).resolve("final.docx")));
     }
 
     @Test
-    void execute_appendDocumentCreatesDraftWhenMissing() {
-        var tool = new DocumentsTool();
+    void execute_appendDocumentCreatesDraftWhenMissing() throws Exception {
         var agent = freshAgent("docs-append-create");
-        var result = tool.execute(
-                "{\"action\":\"appendDocument\",\"path\":\"new-draft.md\",\"content\":\"first chunk\"}",
-                agent);
-        assertTrue(result.contains("Draft created"), "got: " + result);
+        assertEquals("Draft created: drafts/new-draft.md (11 chars). Use appendDocument for more chunks, then renderDocument"
+                        + " to produce the final document.",
+                new DocumentsTool().execute(append("appendDocument", "drafts/new-draft.md", "first chunk"), agent));
+        assertEquals("first chunk",
+                Files.readString(AgentService.workspacePath(agent.name).resolve("drafts/new-draft.md")));
     }
 
     @Test
-    void execute_appendDocumentAppendsToExisting() {
-        var tool = new DocumentsTool();
+    void execute_appendDocumentAppendsToExisting() throws Exception {
         var agent = freshAgent("docs-append-extend");
-        tool.execute(
-                "{\"action\":\"appendDocument\",\"path\":\"chunked.md\",\"content\":\"# header\\n\"}",
-                agent);
-        var result = tool.execute(
-                "{\"action\":\"appendDocument\",\"path\":\"chunked.md\",\"content\":\"second chunk\"}",
-                agent);
-        assertTrue(result.contains("Appended"), "got: " + result);
+        var draft = AgentService.workspacePath(agent.name).resolve("drafts/chunked.md");
+        Files.createDirectories(draft.getParent());
+        Files.writeString(draft, "# hé\n");
+        assertEquals("Appended 5 chars to drafts/chunked.md (total 11 bytes). Call renderDocument when all chunks are added.",
+                new DocumentsTool().execute(append("appendDocument", "drafts/chunked.md", "chunk"), agent));
+        assertEquals("# hé\nchunk", Files.readString(draft));
+    }
+
+    /** A SKILL.md changes only through a write that bumps its version, which copies installed elsewhere wait for (JF-64). */
+    @Test
+    void appendingToASkillDefinitionIsRefused() throws Exception {
+        var agent = freshAgent("docs-append-skill");
+        var skills = AgentService.workspacePath(agent.name).resolve("skills");
+        var definition = Files.createDirectories(skills.resolve("x")).resolve("SKILL.md");
+        Files.writeString(definition, "---\nname: x\nversion: 1.0.0\n---\nDo it.\n");
+        var before = Files.readAllBytes(definition);
+
+        var refusal = ToolErrorTemplates.fsAppendUnsupported();
+        for (var action : APPEND_ACTIONS) {
+            for (var path : List.of("skills/x/SKILL.md", "skills/not-there/SKILL.md")) {
+                var result = new DocumentsTool().executeRich(append(action, path, "More.\n"), agent);
+                assertEquals(ToolErrorTemplates.render(refusal), result.text(), action + " " + path);
+                assertEquals(ToolRegistry.ToolResult.error(refusal), result, action + " " + path);
+            }
+        }
+        assertArrayEquals(before, Files.readAllBytes(definition));
+        assertFalse(Files.exists(skills.resolve("not-there")));
+    }
+
+    @Test
+    void anAgentAppendsToTheOtherFilesOfItsOwnSkill() throws Exception {
+        var agent = freshAgent("docs-append-skill-notes");
+        assertEquals("Draft created: skills/x/references/notes.md (5 chars). Use appendDocument for more chunks, then"
+                        + " renderDocument to produce the final document.",
+                new DocumentsTool().execute(append("appendDocument", "skills/x/references/notes.md", "notes"), agent));
+        assertEquals("notes",
+                Files.readString(AgentService.workspacePath(agent.name).resolve("skills/x/references/notes.md")));
+    }
+
+    @Test
+    void appendDocumentCannotWriteIntoSkillCreatorForANonMainAgent() throws Exception {
+        var agent = freshAgent("docs-append-built-in");
+        var skills = AgentService.workspacePath(agent.name).resolve("skills");
+        for (var skill : BuiltInSkills.NAMES) {
+            var notes = Files.createDirectories(skills.resolve(skill)).resolve("notes.md");
+            Files.writeString(notes, "shipped " + skill);
+            for (var file : List.of("notes.md", "SKILL.md", "new.md")) {
+                var path = "skills/" + skill + "/" + file;
+                var refusal = new FileSystemTools().execute(append("appendFile", path, "x"), agent);
+                assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.fsReadOnly(agent.name)), refusal, path);
+                for (var action : APPEND_ACTIONS) {
+                    assertEquals(refusal, new DocumentsTool().execute(append(action, path, "x"), agent), action + " " + path);
+                }
+            }
+            assertEquals("shipped " + skill, Files.readString(notes));
+            assertFalse(Files.exists(skills.resolve(skill).resolve("new.md")), skill);
+        }
+    }
+
+    @Test
+    void theMainAgentAppendsInsideABuiltInSkill() throws Exception {
+        Fixtures.deleteDatabase();
+        var main = AgentService.create(Agent.MAIN_AGENT_NAME, "openrouter", "gpt-4.1");
+        var skill = AgentService.workspacePath(Agent.MAIN_AGENT_NAME).resolve("skills/skill-creator");
+        // A skill folder without its SKILL.md makes main's next seed of that skill fail (JF-915).
+        var made = !Files.exists(skill);
+        var probe = skill.resolve("jf64-probe.md");
+        try {
+            assertEquals("Draft created: skills/skill-creator/jf64-probe.md (4 chars). Use appendDocument for more chunks, then"
+                            + " renderDocument to produce the final document.",
+                    new DocumentsTool().execute(append("appendDocument", "skills/skill-creator/jf64-probe.md", "main"), main));
+            assertEquals("main", Files.readString(probe));
+        } finally {
+            Files.deleteIfExists(probe);
+            if (made) Files.deleteIfExists(skill);
+        }
+    }
+
+    /** As the filesystem tool refuses it (JF-361): what a tool showed in a credential's place is not the credential. */
+    @Test
+    void anAppendThatCarriesACredentialsMaskIsRefusedAndOneToAFileHoldingMasksIsNot() throws Exception {
+        var agent = freshAgent("docs-append-mask");
+        var draft = AgentService.workspacePath(agent.name).resolve("masking.md");
+        Files.writeString(draft, "A key shows as [redacted].\n");
+
+        for (var mask : List.of("KEY=[redacted]", "KEY=[masked: DEMO_API_KEY]")) {
+            var refusal = new FileSystemTools().execute(append("appendFile", "masking.md", mask), agent);
+            assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.fsMaskInWrite("'masking.md'")), refusal, mask);
+            for (var action : APPEND_ACTIONS) {
+                assertEquals(refusal, new DocumentsTool().execute(append(action, "masking.md", mask), agent), action + mask);
+            }
+        }
+        assertEquals("A key shows as [redacted].\n", Files.readString(draft));
+
+        assertEquals("Appended 5 chars to masking.md (total 32 bytes). Call renderDocument when all chunks are added.",
+                new DocumentsTool().execute(append("appendDocument", "masking.md", "More."), agent));
+    }
+
+    @Test
+    void anAppendBelowARegularFileFailsAsTheFilesystemToolsDoes() throws Exception {
+        var agent = freshAgent("docs-append-blocked");
+        var blocker = AgentService.workspacePath(agent.name).resolve("blocker.txt");
+        Files.writeString(blocker, "i am a file");
+
+        var failure = new FileSystemTools().execute(append("appendFile", "blocker.txt/child.md", "x"), agent);
+        assertTrue(failure.startsWith("Error: Appending to the file failed: "), failure);
+        for (var action : APPEND_ACTIONS) {
+            assertEquals(failure, new DocumentsTool().execute(append(action, "blocker.txt/child.md", "x"), agent), action);
+        }
+        assertEquals("i am a file", Files.readString(blocker));
     }
 
     @Test

@@ -13,6 +13,7 @@ import services.HeldFiles;
 import services.PersonaFileApprovals;
 import services.WorkspaceFiles;
 import tools.FsSupport.FsOutcome;
+import utils.ErrorTemplate;
 import utils.ToolErrorTemplates;
 
 import java.io.IOException;
@@ -202,16 +203,10 @@ public class FileSystemTools implements ToolRegistry.Tool {
                 resolved.resolvedTarget(), args.get("path").getAsString());
         if (credentialsError != null) return FsOutcome.fail(credentialsError);
 
-        if (FsPaths.isMutatingAction(action)) {
-            var guardError = FsPaths.checkBuiltInSkillReadOnly(agent, resolved.resolvedWorkspace(), resolved.resolvedTarget());
-            if (guardError != null) return FsOutcome.fail(guardError);
-        }
-
         var target = resolved.resolvedTarget();
-        // JF-361: only a write whose arguments carry a mask reads the file it would replace.
-        if (FsPaths.isMutatingAction(action) && CredentialMask.mayHoldMask(argsJson)
-                && addsMasks(action, args, target)) {
-            return FsOutcome.fail(ToolErrorTemplates.fsMaskInWrite("'" + args.get("path").getAsString() + "'"));
+        if (FsPaths.isMutatingAction(action)) {
+            var refusal = changeRefusal(action, args, argsJson, agent, resolved.resolvedWorkspace(), target);
+            if (refusal != null) return FsOutcome.fail(refusal);
         }
         var persona = FsPaths.isMutatingAction(action)
                 ? PersonaFileEdits.personaFile(resolved.resolvedWorkspace(), target) : null;
@@ -226,6 +221,19 @@ public class FileSystemTools implements ToolRegistry.Tool {
                     expectedText(action, args, before));
             return FsOutcome.ok(outcome.text() + "\n\n" + note);
         });
+    }
+
+    /**
+     * Why {@code action} may not change {@code target}, or null when it may. The {@code documents} tool's append asks this
+     * too, so a rule added here holds for both (JF-64).
+     */
+    static @Nullable ErrorTemplate changeRefusal(String action, JsonObject args, String argsJson, Agent agent,
+                                                 Path workspace, Path target) {
+        var builtIn = FsPaths.checkBuiltInSkillReadOnly(agent, workspace, target);
+        if (builtIn != null) return builtIn;
+        // JF-361: only a write whose arguments carry a mask reads the file it would replace.
+        return CredentialMask.mayHoldMask(argsJson) && addsMasks(action, args, target)
+                ? ToolErrorTemplates.fsMaskInWrite("'" + args.get("path").getAsString() + "'") : null;
     }
 
     /**

@@ -3,6 +3,7 @@ package tools;
 import agents.GeneratedAttachment;
 import agents.ToolAction;
 import agents.ToolRegistry;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import mcp.LoosenedServerPrograms;
 import models.Agent;
@@ -23,7 +24,6 @@ import services.OcrInstallHint;
 import services.WorkspaceFiles;
 import utils.DocumentText;
 import utils.JsonArgs;
-import utils.NoFollowWrite;
 import utils.TikaHolder;
 import utils.ToolErrorTemplates;
 import utils.WorkspacePathGuard;
@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 /**
  * Tool for reading and writing rich document formats. Reading uses Apache
@@ -167,16 +168,15 @@ public class DocumentsTool implements ToolRegistry.Tool {
             return ToolRegistry.ToolResult.error(ToolErrorTemplates.fsCredentials(relativePath));
         }
         // A write or a render writes the name its format settles on, which writeDocument checks.
-        if ((ACTION_APPEND.equals(action) || "appendFile".equals(action)) && LoosenedServerPrograms.refusesWrite(target)) {
+        if ((ACTION_APPEND.equals(action) || FileSystemTools.ACTION_APPEND_FILE.equals(action))
+                && LoosenedServerPrograms.refusesWrite(target)) {
             return ToolRegistry.ToolResult.error(ToolErrorTemplates.fsServerProgram(relativePath));
         }
 
         return switch (action) {
             case ACTION_READ -> ToolRegistry.ToolResult.text(readDocument(target));
-            case ACTION_APPEND, "appendFile" -> {
-                var content = JsonArgs.optString(args, ARG_CONTENT, "");
-                yield ToolRegistry.ToolResult.text(appendDocument(target, relativePath, content));
-            }
+            // Models send this tool the filesystem tool's name for the action too.
+            case ACTION_APPEND, FileSystemTools.ACTION_APPEND_FILE -> appendDocument(args, argsJson, agent, workspace, target);
             case ACTION_WRITE -> {
                 var content = JsonArgs.optString(args, ARG_CONTENT, "");
                 var format = JsonArgs.optString(args, ARG_FORMAT);
@@ -321,9 +321,12 @@ public class DocumentsTool implements ToolRegistry.Tool {
 
     private static final List<String> BINARY_EXTENSIONS = List.of("docx", "pdf", "xlsx", "pptx");
 
-    private static String appendDocument(Path target, String relativePath, @Nullable String content) {
-        if (content == null || content.isEmpty()) {
-            return "Error: appendDocument requires 'content' (markdown to append).";
+    private static ToolRegistry.ToolResult appendDocument(JsonObject args, String argsJson, Agent agent, Path workspace,
+                                                          Path target) {
+        var relativePath = args.get("path").getAsString();
+        var content = JsonArgs.optString(args, ARG_CONTENT, "");
+        if (content.isEmpty()) {
+            return ToolRegistry.ToolResult.text("Error: appendDocument requires 'content' (markdown to append).");
         }
         // Reject binary-format targets. The LLM sometimes tries to append text
         // directly to a .docx/.pdf path — that produces a corrupt binary. Point
@@ -333,26 +336,22 @@ public class DocumentsTool implements ToolRegistry.Tool {
             var ext = relativePath.substring(dot + 1).toLowerCase(Locale.ROOT);
             if (BINARY_EXTENSIONS.contains(ext)) {
                 var stem = relativePath.substring(0, dot);
-                return ("Error: Cannot append text to a binary format (.%s). "
+                return ToolRegistry.ToolResult.text(("Error: Cannot append text to a binary format (.%s). "
                         + "Use a .md draft file instead: appendDocument(path=\"%s.md\", content=...), "
                         + "then renderDocument(sourcePath=\"%s.md\", path=\"%s\") to produce the final .%s.")
-                        .formatted(ext, stem, stem, relativePath, ext);
+                        .formatted(ext, stem, stem, relativePath, ext));
             }
         }
-        try {
-            Files.createDirectories(target.getParent());
-            if (Files.exists(target)) {
-                NoFollowWrite.append(target, content);
-                long size = Files.size(target);
-                return "Appended %d chars to %s (total %d bytes). Call renderDocument when all chunks are added."
-                        .formatted(content.length(), relativePath, size);
-            }
-            NoFollowWrite.writeString(target, content);
-            return "Draft created: %s (%d chars). Use appendDocument for more chunks, then renderDocument to produce the final document."
-                    .formatted(relativePath, content.length());
-        } catch (IOException e) {
-            return "Error appending to draft: %s".formatted(e.getMessage());
-        }
+        var refusal = FileSystemTools.changeRefusal(FileSystemTools.ACTION_APPEND_FILE, args, argsJson, agent, workspace, target);
+        if (refusal != null) return ToolRegistry.ToolResult.error(refusal);
+        Function<FsWriter.Appended, String> words = appended -> appended.created()
+                ? "Draft created: %s (%d chars). Use appendDocument for more chunks, then renderDocument to produce the final document."
+                        .formatted(relativePath, content.length())
+                : "Appended %d chars to %s (total %d bytes). Call renderDocument when all chunks are added."
+                        .formatted(content.length(), relativePath, appended.size());
+        var outcome = FsLocks.withLock(target, () -> FsWriter.appendFile(target, content, words));
+        return outcome.failed() ? ToolRegistry.ToolResult.error(outcome.resolvedError())
+                : ToolRegistry.ToolResult.text(outcome.text());
     }
 
     /**

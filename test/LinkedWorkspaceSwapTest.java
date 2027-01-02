@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * A call that finds the agent's workspace in order works in that folder alone (JF-1568): a link that takes the place of the
@@ -143,6 +144,19 @@ class LinkedWorkspaceSwapTest extends TransactionalUnitTest {
 
             assertTrue(text.startsWith("Error: ") && text.contains(reason), call + ": " + text);
             assertNothingChangedBehindTheLink(before, call);
+        }));
+    }
+
+    @Test
+    void anAppendOfTheDocumentsToolGoesNowhereBehindTheLink() {
+        assertAll(Stream.of("key.txt", "new.txt", "new/deep/new.txt").map(path -> () -> {
+            var before = LinkedWorkspaceFixture.filesIn(vault);
+
+            var text = whileSwapped(own, Moment.RESOLVED, 1, () -> ToolRegistry.executeRich("documents", """
+                    {"action":"appendDocument","path":"%s","content":"mine"}""".formatted(path), agent, null).text());
+
+            assertTrue(text.startsWith("Error: Appending to the file failed: a link was put on the way to " + own), path + ": " + text);
+            assertNothingChangedBehindTheLink(before, path);
         }));
     }
 

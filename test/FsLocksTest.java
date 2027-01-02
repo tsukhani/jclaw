@@ -1,6 +1,10 @@
+import models.Agent;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.AgentService;
+import tools.DocumentsTool;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -8,7 +12,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
-/** The order {@code tools.FsLocks} takes several files' locks in, which keeps two patches of the same files from a deadlock. */
+/**
+ * The order {@code tools.FsLocks} takes several files' locks in, which keeps two patches of the same files from a deadlock, and
+ * that each tool changing a file takes its lock.
+ */
 class FsLocksTest extends UnitTest {
 
     private static final Path A = Path.of("tmp/fs-locks/a");
@@ -37,6 +44,40 @@ class FsLocksTest extends UnitTest {
             assertEquals("a", holder.get(5, TimeUnit.SECONDS));
         } finally {
             release.countDown();
+        }
+    }
+
+    /** The draft is one file to both tools, so an append through {@code documents} waits for a change of it under way (JF-64). */
+    @Test
+    void theDocumentsToolsAppendWaitsForTheFilesLock() throws Exception {
+        var agent = new Agent();
+        agent.name = "jf64-locks";
+        var draft = Files.createDirectories(AgentService.workspacePath(agent.name)).toRealPath().resolve("draft.md");
+        Files.writeString(draft, "one\n");
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var holder = inThread(() -> locked("withLock", Path.class, draft, () -> {
+            held.countDown();
+            await(release);
+            return "held";
+        }));
+        try {
+            await(held);
+            var answer = new CompletableFuture<Object>();
+            var appending = Thread.ofPlatform().start(() -> answer.complete(new DocumentsTool().execute("""
+                    {"action":"appendDocument","path":"draft.md","content":"two\\n"}""", agent)));
+            AwaitFixture.await().until(() -> appending.getState() == Thread.State.WAITING || answer.isDone());
+            assertFalse(answer.isDone(), "the append did not wait");
+            assertEquals("one\n", Files.readString(draft));
+
+            release.countDown();
+            assertEquals("Appended 4 chars to draft.md (total 8 bytes). Call renderDocument when all chunks are added.",
+                    answer.get(5, TimeUnit.SECONDS));
+            assertEquals("one\ntwo\n", Files.readString(draft));
+            assertEquals("held", holder.get(5, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            Files.deleteIfExists(draft);
         }
     }
 

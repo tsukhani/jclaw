@@ -31,12 +31,6 @@ public final class NoFollowWrite {
         write(file, text.getBytes(StandardCharsets.UTF_8));
     }
 
-    public static void append(Path file, String text) throws IOException {
-        refuseSharedFile(file);
-        Files.write(file, text.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND,
-                StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
-    }
-
     public static OutputStream newOutputStream(Path file) throws IOException {
         refuseSharedFile(file);
         return Files.newOutputStream(file, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,

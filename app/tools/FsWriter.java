@@ -10,6 +10,7 @@ import utils.ToolErrorTemplates;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.function.Function;
 
 /**
  * Write/create family for {@link FileSystemTools}: {@code writeFile} (the single sink through
@@ -20,6 +21,9 @@ import java.util.Locale;
 final class FsWriter {
 
     private FsWriter() {}
+
+    /** What an append made: whether the file is new, and its size in bytes now. */
+    record Appended(boolean created, long size) {}
 
     static FsOutcome writeFile(Path path, String content) {
         try {
@@ -85,19 +89,20 @@ final class FsWriter {
      * LLM should use writeFile (or editFile) for skill authoring.
      */
     static FsOutcome appendFile(Path path, String content) {
+        return appendFile(path, content, appended -> appended.created()
+                ? "File created (appendFile on missing file): " + path.getFileName() + " (" + content.length() + " chars)"
+                : "Appended %d chars to %s (total %d bytes)".formatted(content.length(), path.getFileName(), appended.size()));
+    }
+
+    /** {@link #appendFile(Path, String)}, its success told in the caller's {@code words}. */
+    static FsOutcome appendFile(Path path, String content, Function<Appended, String> words) {
         try {
             if (isSkillDefinitionFile(path)) {
                 return FsOutcome.fail(ToolErrorTemplates.fsAppendUnsupported());
             }
             HeldFiles.makeFolderFor(path);
-            if (HeldFiles.attributes(path) != null) {
-                long size = HeldFiles.append(path, content);
-                return FsOutcome.ok("Appended %d chars to %s (total %d bytes)"
-                        .formatted(content.length(), path.getFileName(), size));
-            }
-            HeldFiles.write(path, content);
-            return FsOutcome.ok("File created (appendFile on missing file): " + path.getFileName()
-                    + " (" + content.length() + " chars)");
+            boolean created = HeldFiles.attributes(path) == null;
+            return FsOutcome.ok(words.apply(new Appended(created, HeldFiles.append(path, content))));
         } catch (IOException e) {
             return FsOutcome.fail(ToolErrorTemplates.fsIoFailure(
                     "Appending to the file failed: %s".formatted(e.getMessage())));
