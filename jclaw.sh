@@ -7587,7 +7587,7 @@ do_upgrade() {
     upgrade_status rolling-back 0 "Upgrade failed — rolling back to ${current}…"
     upgrade_rollback "$prev" "$db_backup"
     upgrade_status rolled-back 0 "Upgrade to $installed failed; rolled back to $current."
-    echo "Rolled back to $current. See logs/upgrade.log for what failed." >&2
+    echo "Rolled back to $current. The output above shows what failed." >&2
     exit 1
 }
 
@@ -7608,7 +7608,7 @@ upgrade_abort() {
     echo "Error: $1 — rolling back to $UPGRADE_FROM." >&2
     upgrade_rollback "$UPGRADE_PREV" "$UPGRADE_DB_BACKUP"
     upgrade_status rolled-back 0 "Upgrade to $UPGRADE_TO failed; rolled back to $UPGRADE_FROM."
-    echo "Rolled back to $UPGRADE_FROM. See logs/upgrade.log for what failed." >&2
+    echo "Rolled back to $UPGRADE_FROM. The output above shows what failed." >&2
     exit 1
 }
 
@@ -7626,7 +7626,7 @@ upgrade_cleanup() {
         echo "Error: the upgrade stopped unexpectedly after the tree was replaced." >&2
         upgrade_rollback "$UPGRADE_PREV" "$UPGRADE_DB_BACKUP"
         upgrade_status rolled-back 0 "Upgrade to $UPGRADE_TO failed; rolled back to $UPGRADE_FROM."
-        echo "Rolled back to $UPGRADE_FROM. See logs/upgrade.log for what failed." >&2
+        echo "Rolled back to $UPGRADE_FROM. The output above shows what failed." >&2
         exit 1
     fi
     exit "$rc"

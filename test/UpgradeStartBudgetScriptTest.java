@@ -3,6 +3,8 @@ import com.google.gson.JsonParser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import play.Play;
 import play.test.UnitTest;
 
@@ -112,7 +114,6 @@ class UpgradeStartBudgetScriptTest extends UnitTest {
             BACKEND_PORT=9000
             ASSUME_YES=1
             UPGRADE_VERSION=v1.0.2
-            do_upgrade
             """;
 
     @TempDir Path tmp;
@@ -153,6 +154,21 @@ class UpgradeStartBudgetScriptTest extends UnitTest {
         assertEquals("Upgrade to 1.0.2 failed; rolled back to 1.0.1.", status().get("message").getAsString());
         assertEquals("application.version=1.0.1\n", Files.readString(home.resolve("conf/application.conf")));
         assertEquals(List.of("killed", "old release: start"), calls());
+    }
+
+    /** For each way one rolls back: no answer, a step that fails, a stop nothing foresaw. Only the Upgrade page makes logs/upgrade.log. */
+    @ParameterizedTest
+    @ValueSource(strings = {"",
+            "cp() { [[ \"$1\" != */conf/application.conf ]] && command cp \"$@\"; }\n",
+            "shim_is_free() { exit 1; }\n"})
+    void anUpgradeThatRollsBackNamesTheOutputAboveAndNoLogFile(String failingStep) throws Exception {
+        var run = upgradeToAReleaseAnsweringAfter(240, failingStep);
+
+        assertEquals(1, run.exit(), run.out());
+        assertEquals("Rolled back to 1.0.1. The output above shows what failed.", run.out().lines().toList().getLast(), run.out());
+        assertFalse(run.out().contains("upgrade.log"), run.out());
+        assertEquals("application.version=1.0.1\n", Files.readString(home.resolve("conf/application.conf")));
+        assertEquals("old release: start", calls().getLast());
     }
 
     /** Agents' commands find the install read-only, and may write what is beside it. */
@@ -393,6 +409,10 @@ class UpgradeStartBudgetScriptTest extends UnitTest {
 
     /** One run of this jclaw.sh's upgrade from 1.0.1 to a 1.0.2 whose first start is this jclaw.sh's too. */
     private Run upgradeToAReleaseAnsweringAfter(int answersAt) throws Exception {
+        return upgradeToAReleaseAnsweringAfter(answersAt, "");
+    }
+
+    private Run upgradeToAReleaseAnsweringAfter(int answersAt, String replacedFunctions) throws Exception {
         var zip = tmp.resolve("jclaw-1.0.2.zip");
         try (var out = new ZipOutputStream(Files.newOutputStream(zip))) {
             for (var file : Map.of("jclaw/conf/application.conf", "application.version=1.0.2\n",
@@ -402,7 +422,7 @@ class UpgradeStartBudgetScriptTest extends UnitTest {
                 out.closeEntry();
             }
         }
-        var upgrade = Files.writeString(tmp.resolve("upgrade.sh"), script(UPGRADE_SETTINGS, UPGRADE_FUNCTIONS, UPGRADE));
+        var upgrade = Files.writeString(tmp.resolve("upgrade.sh"), script(UPGRADE_SETTINGS, UPGRADE_FUNCTIONS, UPGRADE + replacedFunctions + "do_upgrade\n"));
         return bash(answersAt, upgrade.toString());
     }
 
