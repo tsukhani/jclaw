@@ -1552,6 +1552,36 @@ class LoosenedServerProgramLockTest extends UnitTest {
     }
 
     /**
+     * Installing an app clears the caches and the logs beside its build, but not one a loosened server starts from
+     * (JF-1854).
+     */
+    @Test
+    void installingAnAppDeletesNoCacheOrLogThatALoosenedServerStartsFrom() throws IOException {
+        var workspace = AgentService.workspacePath(Agent.MAIN_AGENT_NAME);
+        var run = remember(workspace.resolve("coding/jf1854-" + UUID.randomUUID()));
+        var slug = "jf1854-app-" + UUID.randomUUID().toString().substring(0, 8);
+        remember(Play.getFile("public/apps/" + slug).toPath());
+        var build = Files.createDirectories(run.resolve(slug));
+        Files.writeString(build.resolve("index.html"), "<html></html>");
+        Files.writeString(build.resolve("app.json"), "{\"name\":\"Beside\",\"version\":\"1.0.0\"}");
+        var serverJs = executable(run.resolve(".cache/npm/_npx/server.js"));
+        var serverLog = executable(run.resolve("server.log"));
+        var cached = Files.writeString(Files.createDirectories(run.resolve(".cache/pip")).resolve("a"), "x");
+        var log = Files.writeString(run.resolve("tool.log"), "x");
+        seed(Loosening.RUN_UNFENCED, "/bin/sh", List.of(serverJs.toString()), Map.of());
+        seed(Loosening.RUN_UNFENCED, "/bin/sh", List.of(serverLog.toString()), Map.of());
+
+        var installed = JsonParser.parseString(new AppInstallTool().execute("{\"action\":\"install\",\"slug\":\"" + slug
+                + "\"}", main())).getAsJsonObject();
+
+        assertTrue(installed.get("installed").getAsBoolean(), installed.toString());
+        AwaitFixture.await().untilAsserted(() -> assertFalse(Files.exists(cached), "the other cache goes"));
+        assertFalse(Files.exists(log), "the other log goes");
+        assertEquals(ORIGINAL, Files.readString(serverJs));
+        assertEquals(ORIGINAL, Files.readString(serverLog));
+    }
+
+    /**
      * Staging an installed app over a folder replaces all it holds, so a folder holding what a loosened server starts
      * is refused as a destination, and one beside it is not.
      */

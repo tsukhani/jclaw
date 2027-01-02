@@ -1625,10 +1625,11 @@ layout, not run as root). macOS records nothing and asks nothing, as Seatbelt ho
 it, a hard link, a program planted ahead and a write into a missing cache were refused, a file beside written. While
 npm's or uv's files are locked, the process gets package caches of its own in the Main Agent's workspace, and uv's
 tools and Pythons there too (`ShellExecTool.fencedRunnerFiles`), or does not start where JClaw refuses that workspace.
-A coding run that works in a folder of its own gets them there instead, in `.cache/jclaw-run-<run id>`, about 200 MB for
-four npm tool servers, and `CodingRunFolders.removeRunCaches` deletes them once it ends, or at the next start where a
-restart cut it off (JF-1854). Never point a run's runners at a plain `.cache` in its folder again: a project may keep its
-own there, and another run in the same folder may be using it. Every agent tool that writes a path the model picks
+A coding run that works in a folder of its own gets them there instead (`CodingRunFolders.runnerFiles`). Its caches, about
+200 MB for four npm tool servers, are in `.cache/jclaw-run-<run id>`, and `CodingRunFolders.removeRunCaches` deletes them
+once it ends, or at the next start where a restart cut it off (JF-1854). Never point a run's runners at a plain `.cache`
+in its folder again: a project may keep its own there, and another run in the same folder may be using it. uv's tools and
+Pythons stay in the folder, since the environment uv makes for a project is links to its Python. Every agent tool that writes a path the model picks
 refuses a locked path for every agent (`LoosenedServerPrograms.refusesWrite`, `fs_server_program`), letter case ignored
 on macOS, where the volume ignores it: the file tool, the documents tool (an append on its path, a write or render on
 the name its format settles on),

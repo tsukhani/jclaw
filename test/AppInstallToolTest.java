@@ -319,11 +319,11 @@ class AppInstallToolTest extends UnitTest {
     void installClearsWhatCodingRunsLeftBesideTheAppAndNothingElse() throws IOException {
         var slug = slug();
         buildInWorkspace("coding/build/" + slug, manifest("Demo", "1.0.0"));
-        for (var left : List.of(".cache/npm/_npx/a", ".cache/uv/b", ".cache/pip/c", ".local/share/uv/tools/d",
-                ".local/share/uv/python/e", "bitbucket.log", "SERVER.LOG")) {
+        for (var left : List.of(".cache/npm/_npx/a", ".cache/uv/b", ".cache/pip/c", "bitbucket.log", "SERVER.LOG")) {
             leave("coding/build/" + left);
         }
         for (var kept : List.of("coding/build/notes.txt", "coding/build/.cache/own/f", "coding/build/src/build.log",
+                "coding/build/.local/share/uv/tools/d", "coding/build/.local/share/uv/python/e",
                 "coding/another/.cache/npm/g", "coding/another/tool.log")) {
             leave(kept);
         }
@@ -332,10 +332,9 @@ class AppInstallToolTest extends UnitTest {
 
         assertEquals("coding/build/" + slug, res.get("source").getAsString(), res.toString());
         AwaitFixture.await().untilAsserted(() -> assertEquals(
-                List.of(".cache/own/f", slug + "/app.json", slug + "/index.html", "notes.txt", "src/build.log"),
+                List.of(".cache/own/f", ".local/share/uv/python/e", ".local/share/uv/tools/d", slug + "/app.json",
+                        slug + "/index.html", "notes.txt", "src/build.log"),
                 filesIn(workspace.resolve("coding/build"))));
-        AwaitFixture.await().untilAsserted(() -> assertFalse(Files.exists(workspace.resolve("coding/build/.local")),
-                "the folders that held only those go too"));
         assertEquals(List.of(".cache/npm/g", "tool.log"), filesIn(workspace.resolve("coding/another")));
     }
 

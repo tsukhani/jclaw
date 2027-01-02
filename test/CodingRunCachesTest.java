@@ -91,9 +91,14 @@ class CodingRunCachesTest extends UnitTest {
     void aRunsOwnCachesGoHoweverItEnds(String end, SubagentRun.Status status) throws Exception {
         file(".cache/npm/the-projects-own");
         keepsItsOwnCaches("""
-                mkdir -p "$npm_config_cache/_npx/1/node_modules/tool" "$UV_TOOL_DIR/ruff"
+                mkdir -p "$npm_config_cache/_npx/1/node_modules/tool" "$UV_CACHE_DIR" "$PIP_CACHE_DIR" "$UV_TOOL_DIR/ruff" \
+                  "$UV_PYTHON_INSTALL_DIR/cpython/bin" .venv/bin
+                echo wheel > "$UV_CACHE_DIR/a"
+                echo wheel > "$PIP_CACHE_DIR/b"
                 echo tool > "$npm_config_cache/_npx/1/node_modules/tool/index.js"
                 echo ruff > "$UV_TOOL_DIR/ruff/ruff"
+                echo python > "$UV_PYTHON_INSTALL_DIR/cpython/bin/python"
+                ln -s "$UV_PYTHON_INSTALL_DIR/cpython/bin/python" .venv/bin/python
                 printf '%s' "$npm_config_cache" > where.txt
                 echo mine > notes.txt
                 """ + end + "\n");
@@ -112,7 +117,9 @@ class CodingRunCachesTest extends UnitTest {
         assertEquals(dir.resolve(".cache/jclaw-run-" + run.id), caches);
         assertEquals(caches.resolve(".cache/npm").toString(), Files.readString(dir.resolve("where.txt")));
         awaitGone(caches);
-        assertEquals(Set.of("notes.txt", "where.txt", ".cache/npm/the-projects-own"), filesIn(dir));
+        assertEquals(Set.of("notes.txt", "where.txt", ".cache/npm/the-projects-own", ".local/share/uv/tools/ruff/ruff",
+                ".local/share/uv/python/cpython/bin/python", ".venv/bin/python"), filesIn(dir));
+        assertEquals("python\n", Files.readString(dir.resolve(".venv/bin/python")), "what the run made still works");
     }
 
     @Test

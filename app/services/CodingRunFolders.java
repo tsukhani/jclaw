@@ -1,6 +1,7 @@
 package services;
 
 import com.google.errorprone.annotations.MustBeClosed;
+import mcp.LoosenedServerPrograms;
 import org.jspecify.annotations.Nullable;
 import tools.HarnessSandbox;
 import tools.ShellExecTool;
@@ -25,8 +26,10 @@ import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.locks.Lock;
@@ -112,6 +115,17 @@ public final class CodingRunFolders {
         return dir.resolve(".cache").resolve("jclaw-run-" + runId);
     }
 
+    /**
+     * What run {@code runId}'s package runners in {@code dir} write while the operator's own caches are locked: its caches
+     * in {@link #runCaches}, and uv's tools and Pythons in {@code dir} itself, where they stay. The environment uv makes for
+     * a project is links to its Python, so it breaks without that.
+     */
+    public static Map<String, String> runnerFiles(Path dir, Long runId) {
+        var files = new LinkedHashMap<>(ShellExecTool.fencedRunnerFiles(dir));
+        files.putAll(ShellExecTool.confinedCaches(runCaches(dir, runId)));
+        return files;
+    }
+
     /** Removes {@link #runCaches} once the run has ended, without holding up the caller. */
     public static void removeRunCaches(Path dir, Long runId) {
         removeSoon(dir, List.of(runCaches(dir, runId)), CACHE_TRIES);
@@ -123,7 +137,7 @@ public final class CodingRunFolders {
      */
     public static void removeLeftovers(Path dir) {
         var caches = new ArrayList<Path>();
-        ShellExecTool.fencedRunnerFiles(dir).forEach((setting, folder) -> {
+        ShellExecTool.confinedCaches(dir).forEach((setting, folder) -> {
             // The folder that holds the others, where a project may keep caches of its own.
             if (!setting.equals("XDG_CACHE_HOME")) caches.add(Path.of(folder));
         });
@@ -133,7 +147,10 @@ public final class CodingRunFolders {
             for (var found : held) {
                 var name = found.getFileName();
                 var entry = entry(held, name);
-                if (entry != null && entry.isRegularFile() && isLog(name)) held.deleteFile(name);
+                if (entry != null && entry.isRegularFile() && isLog(name)
+                        && !LoosenedServerPrograms.refusesWrite(dir.resolve(name))) {
+                    held.deleteFile(name);
+                }
             }
         } catch (IOException | DirectoryIteratorException _) {
             // A log left behind costs nothing, and the next install tries again.
@@ -151,6 +168,8 @@ public final class CodingRunFolders {
     }
 
     private static void removeOrRetry(Path dir, Path folder, int tries) {
+        // An agent's call leads here, and its own commands may not replace what such a server starts either.
+        if (LoosenedServerPrograms.refusesReplacing(folder)) return;
         try {
             if (removeCache(dir, folder)) return;
             if (tries == 1) throw new IOException("something in " + folder + " stays or is still written");

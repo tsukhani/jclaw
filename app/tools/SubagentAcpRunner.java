@@ -115,14 +115,14 @@ final class SubagentAcpRunner {
      * around its own folder; and for any other, {@link HarnessSandbox#wrapCodingRunFence}, never unconfined (JF-1241).
      *
      * @param folder      the folder, by its path before any link in it was followed too ({@link CodingRunFolders#asNamed})
-     * @param runnerFiles where the run's runners keep their caches while a loosened MCP server's are locked: a folder in
-     *                    its own that goes when it ends ({@link CodingRunFolders#runCaches}), or for a developer's run in
-     *                    the checkout, its agent's workspace, so none lands there.
+     * @param runnerFiles where the run's runners keep their files while a loosened MCP server's are locked: in its own
+     *                    folder ({@link CodingRunFolders#runnerFiles}), or for a developer's run in the checkout, in its
+     *                    agent's workspace, so none lands there.
      *                    Asked only then, since it throws where JClaw refuses that workspace
      * @param opened      the run's own folder, or null for an approved edit, which works in the checkout
      */
     private record Workplace(HarnessSandbox.RunFolder folder, HarnessSandbox.@Nullable JclawEditFence jclawEdit,
-                             Supplier<Path> runnerFiles, CodingRunFolders.@Nullable Folder opened) {
+                             Supplier<Map<String, String>> runnerFiles, CodingRunFolders.@Nullable Folder opened) {
 
         File dir() {
             return folder.dir();
@@ -164,7 +164,7 @@ final class SubagentAcpRunner {
             }
             var programs = LoosenedServerPrograms.current();
             // The fence locks the operator's caches a loosened MCP server starts from, so the run's runners get their own.
-            if (programs.ownCaches()) whole.putAll(ShellExecTool.fencedRunnerFiles(runnerFiles.get()));
+            if (programs.ownCaches()) whole.putAll(runnerFiles.get());
             var fenced = HarnessSandbox.wrapCodingRunFence(argv, WorkspaceFiles.workspaceRoot().toFile(), whole, programs);
             return new Launch(fenced.argv(), fenced.environment());
         }
@@ -412,7 +412,7 @@ final class SubagentAcpRunner {
                         (run.existing() ? "continuing in " : "new folder ") + run.dir(), null), -2);
             }
             return new Workplace(runFolder(agentName, name, run.dir()), null,
-                    () -> CodingRunFolders.runCaches(run.dir(), runId), run);
+                    () -> CodingRunFolders.runnerFiles(run.dir(), runId), run);
         } catch (IOException e) {
             throw new IllegalStateException(name != null
                     ? "coding folder '%s' could not be opened: %s".formatted(name, e.getMessage())
@@ -448,7 +448,7 @@ final class SubagentAcpRunner {
         var agentName = childAgent.name;
         // Behind a link JClaw refuses, another agent's commands could change what the run starts from the caches there.
         return new Workplace(new HarnessSandbox.RunFolder(fence.checkout().toFile(), fence.checkout(), null), fence,
-                () -> WorkspaceFiles.workspacePath(agentName), null);
+                () -> ShellExecTool.fencedRunnerFiles(WorkspaceFiles.workspacePath(agentName)), null);
     }
 
     /** JCLAW-666: persist the resolved session directory on the run row so the
