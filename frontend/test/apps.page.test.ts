@@ -25,6 +25,7 @@ function appsEndpoint(apps: unknown[]) {
 // Agents feed the JCLAW-763 designation picker. A mutable mock read by a single
 // registered handler, so tests set it before mount without re-registering.
 let agentsMock: { id: number, name: string }[] = []
+let configMock: { key: string, value: string }[] = []
 function agentsEndpoint(agents: { id: number, name: string }[]) {
   agentsMock = agents
 }
@@ -34,7 +35,9 @@ describe('Apps page', () => {
     clearNuxtData()
     navigateToMock.mockClear()
     agentsMock = []
+    configMock = []
     registerEndpoint('/api/agents', () => agentsMock)
+    registerEndpoint('/api/config', () => ({ entries: configMock }))
   })
 
   afterEach(() => {
@@ -149,6 +152,46 @@ describe('Apps page', () => {
     expect(arg.query.compose).toContain('public/apps/proposal-generator/')
     expect(arg.query.compose).toContain('Add a dark-mode toggle.')
     expect(arg.query.compose).toContain('Edit the app\'s own files, change nothing else, and bump the version in its app.json')
+  })
+
+  it('both forms name the effort level in Settings, and send only a level picked for this build', async () => {
+    configMock = [{ key: 'subagent.acp.appEffort', value: 'high' }]
+    appsEndpoint([{ id: 'tally', url: '/apps/tally/', name: 'Tally', version: '1.0.0', creator: null, icon: null, price: null, description: null }])
+    const c = await mountSuspended(Apps)
+    await flushPromises()
+    const sent = () => (navigateToMock.mock.calls.at(-1)![0] as { query: { compose: string } }).query.compose
+
+    await c.find('[data-testid="create-app-button"]').trigger('click')
+    await flushPromises()
+    const create = c.find<HTMLSelectElement>('[data-testid="app-effort"]')
+    await vi.waitFor(() => expect(create.findAll('option').map(o => o.text()))
+      .toEqual(['— As in Settings: high —', 'low', 'medium', 'high', 'xhigh', 'max']))
+    await c.find('#new-app-brief').setValue('A tally counter.')
+    await c.find('form').trigger('submit')
+    expect(sent()).not.toContain('effort')
+    await create.setValue('low')
+    await c.find('form').trigger('submit')
+    expect(sent()).toContain('Build effort (pass it to subagent_spawn as "effort"): low')
+
+    await c.find('[data-testid="update-app-tally"]').trigger('click')
+    await flushPromises()
+    const update = c.find<HTMLSelectElement>('[data-testid="app-effort"]')
+    expect(update.element.value).toBe('')
+    await c.find('#update-app-brief').setValue('Add a reset button.')
+    await c.find('form').trigger('submit')
+    expect(sent()).not.toContain('effort')
+    await update.setValue('xhigh')
+    await c.find('form').trigger('submit')
+    expect(sent()).toContain('Build effort (pass it to subagent_spawn as "effort"): xhigh')
+  })
+
+  it('the forms say medium while Settings hold no level', async () => {
+    appsEndpoint([])
+    const c = await mountSuspended(Apps)
+    await flushPromises()
+    await c.find('[data-testid="create-app-button"]').trigger('click')
+    await flushPromises()
+    expect(c.find('[data-testid="app-effort"] option').text()).toBe('— As in Settings: medium —')
   })
 
   it('create form shows an agent selector populated from /api/agents plus a none option', async () => {

@@ -252,6 +252,7 @@ public final class ConfigKeyCatalog {
             skillsPromotion.model
             skillsPromotion.provider
             skillsPromotion.timeoutSeconds
+            subagent.acp.appEffort
             subagent.acp.command
             subagent.acp.customCommands
             subagent.acp.harness

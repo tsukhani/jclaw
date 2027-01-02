@@ -16,6 +16,7 @@ import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
+import tools.HarnessEffort;
 import tools.SubagentSpawnTool;
 
 import java.nio.file.Files;
@@ -54,7 +55,7 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
     void teardown() throws Exception {
         AcpCapabilityCatalog.clearLaunchCommandsForTest();
         for (var key : List.of(SubagentSpawnTool.ACP_COMMAND_KEY, SubagentSpawnTool.ACP_HARNESS_KEY,
-                SubagentSpawnTool.ACP_MODE_KEY)) {
+                SubagentSpawnTool.ACP_MODE_KEY, HarnessEffort.APP_KEY)) {
             ConfigService.delete(key);
         }
         ShellSandboxDefaults.reset();
@@ -206,6 +207,72 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         assertEquals("harness permission mode bypassPermissions (--permission-mode)", stepsOf(streamed).getFirst());
     }
 
+    @Test
+    void anAppBuildRunsAtMediumUnlessTheOperatorSetAnotherLevel() throws Exception {
+        for (var set : List.of("", "high")) {
+            var level = set.isEmpty() ? "medium" : set;
+            ConfigService.set(HarnessEffort.APP_KEY, set);
+            var log = standInAgent("effort");
+            var result = completed(spawnAt("jf1852-app-" + level, "app"));
+
+            assertEquals(List.of("initialize", "session/new showing thinking", "session/set_config_option mode=bypassPermissions",
+                    "session/set_config_option effort=" + level, "session/prompt"), Files.readAllLines(log));
+            assertEquals("harness effort " + level + " (session/set_config_option)", stepsOf(result).get(1));
+            Files.delete(log);
+        }
+    }
+
+    @Test
+    void anAppBuildKeepsTheCodingAgentsOwnLevelWhereTheOperatorChoseThat() throws Exception {
+        ConfigService.set(HarnessEffort.APP_KEY, "harness");
+        var log = standInAgent("effort");
+        completed(spawnAt("jf1852-own", "app"));
+
+        assertEquals(List.of("initialize", "session/new showing thinking", "session/set_config_option mode=bypassPermissions",
+                "session/prompt"), Files.readAllLines(log));
+    }
+
+    @Test
+    void aLevelTheSpawnNamesWinsOverTheOneForAppBuilds() throws Exception {
+        ConfigService.set(HarnessEffort.APP_KEY, "high");
+        var log = standInAgent("effort");
+        completed(spawnAt("jf1852-named", "LOW"));
+
+        assertTrue(Files.readAllLines(log).contains("session/set_config_option effort=low"), Files.readString(log));
+    }
+
+    @Test
+    void aRunWhoseHarnessDoesNotTakeTheLevelDoesItsTaskAndSaysSo() throws Exception {
+        for (var c : List.of(List.of("config-option", "medium", "harness does not offer effort medium; it keeps its own"),
+                List.of("effort", "max", "harness does not offer effort max; it keeps its own"),
+                List.of("effort-refused", "medium", "harness refused effort medium and keeps its own: "))) {
+            var log = standInAgent(c.getFirst());
+            var result = completed(spawnAt("jf1852-" + c.getFirst() + "-" + c.get(1), c.get(1)));
+
+            var step = stepsOf(result).get(1);
+            assertTrue(step.startsWith(c.get(2)), step);
+            assertEquals("session/prompt", Files.readAllLines(log).getLast());
+            Files.delete(log);
+        }
+    }
+
+    @Test
+    void aClaudeCodingRunWithoutAcpStartsClaudeAtTheLevel() throws Exception {
+        AcpCapabilityCatalog.setLaunchCommandForTest("claude", "");
+        var harness = Files.writeString(dir.resolve("claude-stand-in.sh"), """
+                #!/bin/sh
+                cat >/dev/null 2>&1
+                echo "$*"
+                """);
+        assertTrue(harness.toFile().setExecutable(true, false));
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
+        ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, "batch");
+
+        var result = completed(spawnAt("jf1852-batch", "app"));
+        assertEquals("--permission-mode bypassPermissions --effort medium", result.get("reply").getAsString().strip());
+        assertTrue(stepsOf(result).contains("harness effort medium (--effort medium)"), stepsOf(result).toString());
+    }
+
     // ==================== fixtures ====================
 
     private Path standInAgent(String variant) throws Exception {
@@ -242,7 +309,15 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
     }
 
     private JsonObject spawn(String parentName, String modelId) throws Exception {
-        return spawn(parentName, modelId, 0);
+        return spawn(parentName, modelId, 0, null);
+    }
+
+    private JsonObject spawnAt(String parentName, String effort) throws Exception {
+        return spawn(parentName, null, 0, effort);
+    }
+
+    private JsonObject spawn(String parentName, String modelId, int idleSeconds) throws Exception {
+        return spawn(parentName, modelId, idleSeconds, null);
     }
 
     /**
@@ -250,7 +325,7 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
      *
      * @param idleSeconds the run's idle limit; 0 leaves it to the setting
      */
-    private JsonObject spawn(String parentName, String modelId, int idleSeconds) throws Exception {
+    private JsonObject spawn(String parentName, String modelId, int idleSeconds, String effort) throws Exception {
         var parent = AgentService.create(parentName, "test-provider", "test-model");
         parent.enabled = true;
         parent.acpAllowed = true;
@@ -264,6 +339,7 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         args.addProperty("task", "go");
         args.addProperty("runtime", "acp");
         if (modelId != null) args.addProperty("modelId", modelId);
+        if (effort != null) args.addProperty("effort", effort);
         if (idleSeconds > 0) args.addProperty("runTimeoutSeconds", idleSeconds);
         var resultRef = new AtomicReference<String>();
         var errorRef = new AtomicReference<Exception>();

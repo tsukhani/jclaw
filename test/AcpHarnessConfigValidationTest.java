@@ -107,6 +107,18 @@ class AcpHarnessConfigValidationTest extends TransactionalUnitTest {
     }
 
     @Test
+    void rejectsAnEffortThatIsNoLevelOrNotForACodingRun() throws Exception {
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
+        var parent = grantedAgent("p-acp-bad-effort");
+        commitAndReopen();
+
+        assertEquals("Error: 'effort' must be low, medium, high, xhigh, max or app, the level set for app builds.",
+                invokeOnVirtualThread(parent.id, "{\"task\":\"x\",\"runtime\":\"acp\",\"effort\":\"extreme\"}"));
+        assertEquals("Error: 'effort' sets how hard a coding run thinks, so it needs runtime=\"acp\".",
+                invokeOnVirtualThread(parent.id, "{\"task\":\"x\",\"effort\":\"low\"}"));
+    }
+
+    @Test
     void batchModeDefaultUnchanged() throws Exception {
         // No mode configured => default batch: a well-formed acp spawn must
         // COMPLETE via the one-shot capture path, unchanged by the new validation.

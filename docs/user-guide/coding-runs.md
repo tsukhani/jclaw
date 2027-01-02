@@ -22,6 +22,7 @@ These are in Settings › **Coding**. They apply at once.
 | Setting | Default | What it does |
 |---|---|---|
 | **acp.model** | The coding agent's own model and login | Uses a model you choose instead. |
+| **acp.appEffort** | **medium** | How hard it thinks when it [builds an app](/guide#apps). Other runs keep its own level. |
 | **acp.workdir** | The agent's workspace | The folder in which each run gets its own folder. |
 | **acp.sandbox** | **Off** | How strictly runs are fenced in. See [the sandbox](/guide#coding-runs-sandbox). |
 | **acp.mode** | **batch** | How JClaw follows the run. |

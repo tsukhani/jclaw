@@ -77,8 +77,9 @@ An agent can hand work to a coding program on this machine, such as Claude Code 
 | Setting | Default | What it does |
 |---|---|---|
 | **acp.command** | **(disabled)** | The command to run. While it is empty, JClaw refuses every coding run. |
-| **acp.model** | The program's own | The model to use. Not every program can use one: see [Coding runs](/guide#coding-runs-settings). |
-| **acp.workdir** | The agent's workspace | The folder that holds the runs, each in its own folder. Use a full path or one that starts with `~/`. |
+| **acp.model** | The program's own | The model to use. Not every program can: see [Coding runs](/guide#coding-runs-settings). |
+| **acp.appEffort** | **medium** | How hard it thinks when it builds [apps](/guide#apps). |
+| **acp.workdir** | The agent's workspace | The folder for the runs. Use a full path, or start with `~/`. |
 
 :::gotcha Claude Code does not ask first
 JClaw starts Claude Code in a mode that asks nobody before an action. With **acp.sandbox** on **Off**, the default, a run reaches everything your account can, except JClaw's secret folders. With **Every run**, it writes only in its own folder. See [the sandbox](/guide#coding-runs-sandbox).

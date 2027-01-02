@@ -55,6 +55,10 @@ const newAppAgent = ref('') // designated agent id ('' = none), JCLAW-763
 // Assembled pricing label from <AppCostFields> ("Free" | "$9/mo" | "$29"), the
 // app.json "price" metadata. Null while the choice is incomplete.
 const newAppPrice = ref<string | null>(null)
+const newAppEffort = ref('') // '' = the level in Settings
+
+/** The request's line for a level picked for this one build, which the app-creator skill passes on. */
+const effortLine = (effort: string) => `Build effort (pass it to subagent_spawn as "effort"): ${effort}`
 
 function buildApp() {
   const brief = newAppBrief.value.trim()
@@ -71,6 +75,7 @@ function buildApp() {
   if (newAppPrice.value) {
     lines.push(`Pricing label (write it as the app.json "price" field): ${newAppPrice.value}`)
   }
+  if (newAppEffort.value) lines.push(effortLine(newAppEffort.value))
   navigateTo({ path: '/chat', query: { compose: lines.join('\n') } })
 }
 
@@ -81,6 +86,7 @@ function cancelCreate() {
   newAppBrief.value = ''
   newAppAgent.value = ''
   newAppPrice.value = null
+  newAppEffort.value = ''
 }
 
 // Update-app affordance: same app-creator hand-off, but scoped to an existing
@@ -92,6 +98,7 @@ const updateAgent = ref('') // designated agent id ('' = none), JCLAW-763
 // New pricing label from <AppCostFields allow-unchanged> — null means "keep
 // current pricing" (the default), so a price edit isn't forced on every update.
 const updatePrice = ref<string | null>(null)
+const updateEffort = ref('') // '' = the level in Settings
 
 // The picked agent differs from what's on disk — lets an agent-only change submit
 // without also typing a change brief.
@@ -110,6 +117,7 @@ function startUpdate(app: AppEntry) {
   updateBrief.value = ''
   updateAgent.value = app.agent ?? ''
   updatePrice.value = null
+  updateEffort.value = ''
   creating.value = false // one affordance form at a time
 }
 
@@ -135,6 +143,7 @@ function submitUpdate() {
   if (priceChanged) {
     lines.push(`Set the pricing label: write app.json "price" = "${updatePrice.value}".`, '')
   }
+  if (updateEffort.value) lines.push(effortLine(updateEffort.value), '')
   lines.push('Edit the app\'s own files, change nothing else, and bump the version in its app.json '
     + '(patch for small fixes, minor for new features, major for breaking changes).')
   navigateTo({ path: '/chat', query: { compose: lines.join('\n') } })
@@ -145,6 +154,7 @@ function cancelUpdate() {
   updateBrief.value = ''
   updateAgent.value = ''
   updatePrice.value = null
+  updateEffort.value = ''
 }
 
 // Delete a hosted app from its card's trash button, behind a danger confirm. An
@@ -244,6 +254,7 @@ async function deleteApp(app: AppEntry) {
           v-model:price-label="updatePrice"
           allow-unchanged
         />
+        <AppEffortField v-model="updateEffort" />
         <div class="flex items-center gap-2">
           <button
             type="submit"
@@ -346,6 +357,7 @@ async function deleteApp(app: AppEntry) {
           </select>
         </label>
         <AppCostFields v-model:price-label="newAppPrice" />
+        <AppEffortField v-model="newAppEffort" />
         <div class="flex items-center gap-2">
           <button
             type="submit"

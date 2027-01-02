@@ -3,7 +3,7 @@ name: app-creator
 description: >-
   Builds a hosted mini-app (index.html + app.json + a generated SVG icon) in your workspace and installs it to public/apps/{slug}/ via the app_install tool — delegates the build to the ACP coding harness (pi/claude/codex via runtime=acp) by default, falling back to a direct build only when no harness is available. The app then appears on the JClaw Apps page.
 metadata:
-  version: "1.3.3"
+  version: "1.3.4"
   author: Tarun Sukhani
   jclaw-icon: "🧩"
   jclaw-tools: exec subagent_spawn subagent_yield conversation_history filesystem app_install
@@ -54,7 +54,7 @@ For the Nuxt shape, instead instruct: build a Nuxt 4 app with `ssr: false` and `
 
 **Run it in the background, then yield.** A build takes minutes. Without `async: true` your turn stays open for all of them, the operator cannot talk to you, and stopping your turn kills the build. So, every time:
 
-1. Call `subagent_spawn` with `async: true`. It returns a `run_id` with `status: "RUNNING"` at once.
+1. Call `subagent_spawn` with `async: true` and `effort: "app"`, the level the operator set for building apps. If the request names a level (`low`, `medium`, `high`, `xhigh`, `max`), pass that one instead. It returns a `run_id` with `status: "RUNNING"` at once.
 2. Tell the operator in a sentence or two what is being built, its `<slug>`, and that you will install it when the build ends. Then call `subagent_yield` with `runId: "<run_id>"` and `timeoutSeconds: 0`, and nothing else: never `runIds` or `all`, which keep your turn open. Your turn ends there and the chat is free. Do not skip the yield: without it the result is only a card in the chat, and nobody installs the app.
 3. The result arrives as your next message. Go straight on to section 4 and install, without waiting to be asked.
 
@@ -111,7 +111,7 @@ Tell the operator it's installed: it now appears on the **Apps** page and launch
 When the operator asks to **update** an existing app — the Apps page's per-card update affordance sends a request naming the app, its slug, and the current version — edit it **in place** and bump its version; do NOT create a new app:
 
 1. **Stage the live app where the harness will work.** Call `app_install` with `action: "stage"`, `slug: "<slug>"`, `overwrite: true`. It copies `public/apps/<slug>/` to `coding/<slug>/<slug>/` in your workspace, replacing any older copy there. Read `coding/<slug>/<slug>/app.json` for the current `name`, `version` and `agent`.
-2. **Delegate the change to the harness in that folder.** Call `subagent_spawn` with `runtime: "acp"`, `async: true` and **`folder: "<slug>"`**, then `subagent_yield`, as in section 2. Without `folder` the harness starts in an empty folder and can only rebuild the app from your description. Do not paste the app's files into the task: they are there. Tell it:
+2. **Delegate the change to the harness in that folder.** Call `subagent_spawn` with `runtime: "acp"`, `async: true`, `effort` and **`folder: "<slug>"`**, then `subagent_yield`, as in section 2. Without `folder` the harness starts in an empty folder and can only rebuild the app from your description. Do not paste the app's files into the task: they are there. Tell it:
 
 > The folder `<slug>/` in your current working directory holds a working static web app. Read its files, then edit them in place to make this change: `<the operator's request>`. Change only what that needs, and leave every other file, the icon and the rest of `app.json` exactly as they are. Set `version` in `<slug>/app.json` to `<the new version>`.
 

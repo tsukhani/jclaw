@@ -235,7 +235,8 @@ class HarnessPermissionModeTest extends UnitTest {
      * sent, and answers a prompt with the mode it is in. {@code refuse} answers the mode switch with an error, and
      * {@code two-providers} offers one model from two providers. {@code thinks} and {@code silent} take 4 s to answer, and
      * {@code thinks} sends a piece of its thinking every 100 ms of them if the session asked for it. {@code old-claude}
-     * opens no session that asks.
+     * opens no session that asks. {@code effort} also offers the levels of an effort option, and
+     * {@code effort-refused} refuses them.
      */
     static final String STAND_IN = """
             import { appendFileSync } from 'node:fs'
@@ -244,6 +245,7 @@ class HarnessPermissionModeTest extends UnitTest {
             let mode = 'auto'
             let shows = false
             let model = 'openai/gpt-5.2'
+            let effort = 'xhigh'
             const offered = variant === 'no-bypass' ? ['default', 'acceptEdits', 'plan']
               : ['default', 'acceptEdits', 'auto', 'bypassPermissions']
             const models = ['openai/gpt-5.2', ...(variant === 'two-providers' ? ['opencode/claude-haiku-4-5'] : []),
@@ -253,7 +255,9 @@ class HarnessPermissionModeTest extends UnitTest {
               { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode,
                 options: offered.map(v => ({ value: v, name: v })) },
               { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model,
-                options: models.map(v => ({ value: v, name: v })) }]
+                options: models.map(v => ({ value: v, name: v })) },
+              ...(variant.startsWith('effort') ? [{ id: 'effort', name: 'Effort', category: 'thought_level', type: 'select',
+                currentValue: effort, options: ['low', 'medium', 'high', 'xhigh'].map(v => ({ value: v, name: v })) }] : [])]
             const record = s => appendFileSync(log, s + '\\n')
             const think = async () => {
               for (let i = 0; i < 40; i++) {
@@ -282,7 +286,11 @@ class HarnessPermissionModeTest extends UnitTest {
                 case 'session/set_config_option':
                   record(`session/set_config_option ${p.configId}=${p.value}`)
                   if (variant === 'refuse') return send({ id: msg.id, error: { code: -32603, message: 'bypass disabled by policy' } })
+                  if (variant === 'effort-refused' && p.configId === 'effort') {
+                    return send({ id: msg.id, error: { code: -32603, message: 'not for this model' } })
+                  }
                   if (p.configId === 'model') model = p.value
+                  else if (p.configId === 'effort') effort = p.value
                   else mode = p.value
                   return send({ id: msg.id, result: { configOptions: options() } })
                 case 'session/set_mode':

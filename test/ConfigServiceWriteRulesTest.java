@@ -26,6 +26,7 @@ import services.decision.DecisionSettings;
 import services.decision.LayaDecision;
 import services.telemetry.OtelConfig;
 import services.voice.VoiceSettings;
+import tools.HarnessEffort;
 import tools.HarnessSandbox;
 import tools.SubagentSpawnTool;
 import tools.jev.JevSettings;
@@ -721,6 +722,17 @@ class ConfigServiceWriteRulesTest extends TransactionalUnitTest {
         assertAccepted("shell.allowlist", "ls,cat,grep");
         assertRefused("Provider 'jclaw1406-none' is not configured. subagent.acp.modelProvider must name a "
                 + "provider from Settings > LLM Providers.", SubagentSpawnTool.ACP_MODEL_PROVIDER_KEY, "jclaw1406-none");
+    }
+
+    @Test
+    void anAppEffortThatIsNoLevelIsRefused() {
+        for (var value : List.of("low", "medium", "HIGH", " xhigh ", "max", "harness", "")) {
+            assertAccepted(HarnessEffort.APP_KEY, value);
+        }
+        for (var value : List.of("app", "default", "extreme")) {
+            assertRefused("subagent.acp.appEffort must be low, medium, high, xhigh, max, or harness for the coding agent's"
+                    + " own level; blank means medium.", HarnessEffort.APP_KEY, value);
+        }
     }
 
     // --- a refused write stores nothing and applies nothing ---

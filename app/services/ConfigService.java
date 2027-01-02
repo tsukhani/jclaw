@@ -52,6 +52,7 @@ import services.tts.TtsSidecarManager;
 import services.voice.VoiceSettings;
 import tools.AgentFolders;
 import tools.DocumentsTool;
+import tools.HarnessEffort;
 import tools.HarnessSandbox;
 import tools.SubagentSpawnTool;
 import tools.jev.JevSettings;
@@ -552,6 +553,8 @@ public final class ConfigService {
             HarnessSandbox::rejectionFor,
             // An unknown mode silently falls back to batch.
             (key, value) -> key.equals(SubagentSpawnTool.ACP_MODE_KEY) ? SubagentSpawnTool.modeRejectionFor(value) : null,
+            // An unknown level silently falls back to medium.
+            (key, value) -> key.equals(HarnessEffort.APP_KEY) ? HarnessEffort.rejectionFor(value) : null,
             // A relative path would put coding runs under the server's own directory.
             (key, value) -> key.equals(SubagentSpawnTool.ACP_WORKDIR_KEY) ? CodingRunFolders.parentRejection(value) : null,
             // Funnel and WireGuard each give JClaw its public address, so only one may be on (JF-800).

@@ -437,6 +437,23 @@ describe('SettingsCodingPanel — sandbox and mode', () => {
     expect(configPosts).toContainEqual({ key: 'subagent.acp.mode', value: 'rpc' })
   })
 
+  it('shows medium for app builds until a level is saved, and POSTs the one chosen', async () => {
+    const effortSelect = 'select[aria-label="Effort for app builds"]'
+    for (const [saved, shown] of [[undefined, 'medium'], ['bogus', 'medium'], ['XHIGH', 'xhigh'], ['harness', 'harness']] as const) {
+      extraEntries = saved ? [{ key: 'subagent.acp.appEffort', value: saved }] : []
+      const c = await mountSuspended(Harness)
+      await flushPromises()
+      expect(c.find<HTMLSelectElement>(effortSelect).element.value, String(saved)).toBe(shown)
+      c.unmount()
+      clearNuxtData()
+    }
+    const c = await mountSuspended(Harness)
+    await flushPromises()
+    await c.find(effortSelect).setValue('high')
+    await flushPromises()
+    expect(configPosts).toContainEqual({ key: 'subagent.acp.appEffort', value: 'high' })
+  })
+
   it('says when the host has no sandbox mechanism, and only then', async () => {
     let c = await mountSuspended(Harness)
     await flushPromises()

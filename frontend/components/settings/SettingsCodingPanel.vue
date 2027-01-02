@@ -7,6 +7,7 @@ import {
   PencilIcon,
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
+import { APP_EFFORT_KEY, appEffort, EFFORT_LEVELS, OWN_EFFORT } from '~/utils/app-effort'
 
 const providerLabelOf = useProviderChoiceLabels()
 
@@ -54,6 +55,8 @@ const acpModeValue = computed(() => {
   const v = (raw ?? '').trim().toLowerCase()
   return v === 'json' || v === 'rpc' ? v : 'batch'
 })
+
+const appEffortValue = computed(() => appEffort(configData.value?.entries))
 
 // The directory coding-run folders are created in; unset is each agent's own workspace.
 const DEFAULT_WORKDIR_LABEL = 'workspace/<agent>/coding (default)'
@@ -471,6 +474,35 @@ async function saveAcpModel(value: string) {
             class="flex-1 min-w-0 px-2 py-1 bg-muted border border-input text-sm text-fg-strong font-mono focus:outline-hidden"
             @update:model-value="saveAcpModel"
           />
+        </div>
+        <div class="px-4 py-2.5 flex max-sm:flex-wrap items-center gap-3">
+          <span class="text-xs font-mono text-fg-muted w-48 max-sm:w-full shrink-0 flex items-center gap-1.5">
+            acp.appEffort
+            <InfoTip
+              label="About acp.appEffort"
+              content-class="w-72 font-mono"
+            >
+              How hard the coding agent's model thinks when it builds an app. A higher level takes longer and uses more tokens. One build can have its own on the Apps page. Other coding runs keep the coding agent's own level.
+            </InfoTip>
+          </span>
+          <select
+            :value="appEffortValue"
+            name="coding-app-effort"
+            aria-label="Effort for app builds"
+            class="flex-1 min-w-0 px-2 py-1 bg-muted border border-input text-sm text-fg-strong font-mono focus:outline-hidden"
+            @change="saveField(APP_EFFORT_KEY, ($event.target as HTMLSelectElement).value)"
+          >
+            <option
+              v-for="level in EFFORT_LEVELS"
+              :key="level"
+              :value="level"
+            >
+              {{ level }}{{ level === 'medium' ? ' (default)' : '' }}
+            </option>
+            <option :value="OWN_EFFORT">
+              the coding agent's own
+            </option>
+          </select>
         </div>
         <div class="px-4 py-2.5 flex max-sm:flex-wrap items-center gap-3">
           <span class="text-xs font-mono text-fg-muted w-48 max-sm:w-full shrink-0 flex items-center gap-1.5">

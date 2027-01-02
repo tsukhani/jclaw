@@ -93,14 +93,15 @@ final class SubagentAcpRunner {
     static final ConcurrentHashMap<Long, AcpLaunch> ACP_RUNS = new ConcurrentHashMap<>();
 
     /** What a {@code runtime=acp} spawn resolved at validation time: the operator's harness
-     *  command, when one applies the provider/model the harness is pinned to, and, for a run the
-     *  operator approved to edit JClaw's own files (JF-339), the fence the request showed them. */
-    record AcpLaunch(List<String> command, @Nullable HarnessModel model, @Nullable String folder,
+     *  command, when one applies the provider/model the harness is pinned to and the effort level it
+     *  runs at, and, for a run the operator approved to edit JClaw's own files (JF-339), the fence
+     *  the request showed them. */
+    record AcpLaunch(List<String> command, @Nullable HarnessModel model, @Nullable String effort, @Nullable String folder,
                      HarnessSandbox.@Nullable JclawEditFence approvedFence) {
 
         /** This launch once the operator has approved {@code fence} in the web chat; nothing else sets one. */
         AcpLaunch approvedToEditJclaw(HarnessSandbox.JclawEditFence fence) {
-            return new AcpLaunch(command, model, folder, fence);
+            return new AcpLaunch(command, model, effort, folder, fence);
         }
     }
 
@@ -330,11 +331,18 @@ final class SubagentAcpRunner {
         }
         var env = HarnessPermissionMode.env(harnessId,
                 model == null ? Map.of() : HarnessModelBinding.env(harnessId, model), HarnessSandbox.runsAsRoot());
-        if (acpLaunch != null) {
-            return runAcpSdk(runId, acpLaunch, task, childAgent, place, model, env);
+        var effort = launch.effort();
+        var effortArgs = HarnessEffort.launchArgs(harnessId, effort, acpLaunch != null);
+        // Over ACP a harness given no launch argument is asked through its session instead.
+        if (effort != null && (acpLaunch == null || !effortArgs.isEmpty())) {
+            dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP,
+                    HarnessEffort.describeLaunch(harnessId, effort, effortArgs), null), -1);
         }
-        var harnessArgs = HarnessPermissionMode.wrapperArgs(harnessId,
-                model == null ? List.of() : HarnessModelBinding.wrapperArgs(harnessId, model));
+        if (acpLaunch != null) {
+            return runAcpSdk(runId, acpLaunch, effortArgs, task, childAgent, place, launch, env);
+        }
+        var harnessArgs = concat(HarnessPermissionMode.wrapperArgs(harnessId,
+                model == null ? List.of() : HarnessModelBinding.wrapperArgs(harnessId, model)), effortArgs);
         if (HarnessPermissionMode.acpMode(harnessId) != null) {
             dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP, "harness permission mode "
                     + HarnessPermissionMode.CLAUDE_MODE + " (--permission-mode)", null), -1);
@@ -649,9 +657,10 @@ final class SubagentAcpRunner {
      * (registered as a {@link SubagentRegistry#registerCloser closer}), which
      * unblocks the blocking {@code prompt()}.
      */
-    private static AgentRunner.RunResult runAcpSdk(Long runId, String acpCommand, String task,
+    private static AgentRunner.RunResult runAcpSdk(Long runId, String acpCommand, List<String> effortArgs, String task,
                                                    Agent childAgent, Workplace place,
-                                                   @Nullable HarnessModel model, Map<String, String> env) {
+                                                   AcpLaunch asked, Map<String, String> env) {
+        var model = asked.model();
         var conversationId = parentConversationId(runId);
         var acc = new ReplyAccumulator();
         var thoughts = new AcpThoughtCoalescer();
@@ -662,8 +671,8 @@ final class SubagentAcpRunner {
         // No adapter registered for the configured harness: sandbox with the generic
         // (no HOME allowances) profile, as the batch path does.
         var sandboxAdapter = resolveAdapter();
-        var launchArgv = concat(List.of(acpCommand.strip().split("\\s+")),
-                model == null ? List.of() : HarnessModelBinding.acpArgs(harnessId, model));
+        var launchArgv = concat(concat(List.of(acpCommand.strip().split("\\s+")),
+                model == null ? List.of() : HarnessModelBinding.acpArgs(harnessId, model)), effortArgs);
         var launch = place.confine(launchArgv, sandboxAdapter != null ? sandboxAdapter : new GenericAdapter(), runId,
                 env);
         var argv = launch.argv();
@@ -711,6 +720,13 @@ final class SubagentAcpRunner {
             var mode = HarnessPermissionMode.acpMode(harnessId);
             if (mode != null) {
                 var note = HarnessPermissionMode.apply(client, session, mode);
+                synchronized (acc) {
+                    dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP, note, null), seq.getAndIncrement());
+                }
+            }
+            var effort = asked.effort();
+            if (effort != null && effortArgs.isEmpty()) {
+                var note = HarnessEffort.apply(client, session, effort);
                 synchronized (acc) {
                     dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP, note, null), seq.getAndIncrement());
                 }
@@ -1069,12 +1085,7 @@ final class SubagentAcpRunner {
         }
         var editsJclaw = asksToEditJclaw(args);
         if (runtime == null || runtime.isBlank() || "native".equalsIgnoreCase(runtime)) {
-            if (editsJclaw) {
-                return "Error: '" + SubagentSpawnTool.ARG_EDIT_JCLAW
-                        + "' asks for a coding run that edits JClaw's own files, so it needs runtime=\"acp\".";
-            }
-            return SubagentSpawnTool.notBlank(folder)
-                    ? "Error: 'folder' names a coding run's folder, so it needs runtime=\"acp\"." : null;
+            return codingRunOnlyError(args, editsJclaw, folder);
         }
         if (!SubagentSpawnTool.RUNTIME_ACP.equalsIgnoreCase(runtime)) {
             return "Error: 'runtime' must be \"native\" (default) or \"acp\"" + SubagentSpawnTool.GOT_LITERAL + runtime + "').";
@@ -1086,6 +1097,8 @@ final class SubagentAcpRunner {
             var rejection = CodingRunFolders.nameRejection(folder);
             if (rejection != null) return "Error: " + rejection;
         }
+        var effortRejection = HarnessEffort.argRejection(SubagentSpawnArgs.optString(args, SubagentSpawnTool.ARG_EFFORT));
+        if (effortRejection != null) return "Error: " + effortRejection;
         if (spawningAgent != null && !spawningAgent.isMain() && !spawningAgent.acpAllowed) {
             return "Error: runtime=\"acp\" is not permitted for agent '" + spawningAgent.name
                     + "'. The acp runtime launches an external harness outside JClaw's tool and "
@@ -1111,6 +1124,19 @@ final class SubagentAcpRunner {
                     + SubagentSpawnTool.GOT_LITERAL + mode.strip() + "').";
         }
         return harnessModelError(args);
+    }
+
+    /** Refuses a native spawn that names an argument only a coding run has; {@code null} when it names none. */
+    private static @Nullable String codingRunOnlyError(JsonObject args, boolean editsJclaw, @Nullable String folder) {
+        if (editsJclaw) {
+            return "Error: '" + SubagentSpawnTool.ARG_EDIT_JCLAW
+                    + "' asks for a coding run that edits JClaw's own files, so it needs runtime=\"acp\".";
+        }
+        if (SubagentSpawnTool.notBlank(SubagentSpawnArgs.optString(args, SubagentSpawnTool.ARG_EFFORT))) {
+            return "Error: 'effort' sets how hard a coding run thinks, so it needs runtime=\"acp\".";
+        }
+        return SubagentSpawnTool.notBlank(folder)
+                ? "Error: 'folder' names a coding run's folder, so it needs runtime=\"acp\"." : null;
     }
 
     /**
@@ -1182,14 +1208,15 @@ final class SubagentAcpRunner {
     }
 
     /** The launch a validated ({@link #acpRuntimeError} returned null) acp spawn registers:
-     *  the harness command, the model override the same precedence resolved, and the folder
-     *  the spawn named, if any. */
+     *  the harness command, the model override the same precedence resolved, the effort level
+     *  the spawn asked for, and the folder it named, if any. */
     static AcpLaunch resolveAcpLaunch(JsonObject args) {
         var requested = requestedModel(args);
         var modelId = requested.modelId();
         var model = modelId == null || modelId.isBlank() ? null : resolveHarnessModel(requested.provider(), modelId);
-        return new AcpLaunch(resolveAcpCommand(), model, SubagentSpawnArgs.optString(args, SubagentSpawnTool.ARG_FOLDER),
-                null);
+        return new AcpLaunch(resolveAcpCommand(), model,
+                HarnessEffort.resolve(SubagentSpawnArgs.optString(args, SubagentSpawnTool.ARG_EFFORT)),
+                SubagentSpawnArgs.optString(args, SubagentSpawnTool.ARG_FOLDER), null);
     }
 
     /** A model-only override when {@code provider} is blank; otherwise the named JClaw

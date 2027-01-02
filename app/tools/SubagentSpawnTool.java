@@ -155,6 +155,7 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
     /** The {@code runtime} value that hands the child to the external coding harness, and what its run row records. */
     public static final String RUNTIME_ACP = "acp";
     static final String ARG_FOLDER = "folder";
+    static final String ARG_EFFORT = "effort";
     /** JF-339: {@code true} asks for a coding run that edits JClaw's own files, which waits for the operator. */
     public static final String ARG_EDIT_JCLAW = "editJclaw";
     static final String FIELD_RUN_ID = "run_id";
@@ -425,6 +426,10 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
                 "With runtime=\"acp\" only: the name of the folder the coding harness works in. Name an "
                         + "existing folder to continue a project there; a new name creates it. Omit it "
                         + "for a fresh folder named from the task. One folder name, never a path."));
+        props.put(ARG_EFFORT, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
+                SchemaKeys.DESCRIPTION,
+                "With runtime=\"acp\" only: how hard the harness's model thinks: low, medium, high, xhigh or max, or "
+                        + "app for the level the operator set for building apps. Omit it to keep the harness's own."));
         props.put(ARG_EDIT_JCLAW, Map.of(SchemaKeys.TYPE, SchemaKeys.BOOLEAN,
                 SchemaKeys.DESCRIPTION,
                 "With runtime=\"acp\", only when the operator asks you to change JClaw itself: true runs the "

@@ -12,6 +12,8 @@ An app is a small web page that JClaw hosts for you, such as a calculator, a for
 
 **Cost** puts a price label on the card. JClaw never charges anyone.
 
+**Effort** sets how hard the coding agent thinks. A higher level can help with a complex app, but takes longer and uses more tokens. The default is medium. Change it in Settings › **Coding**, under **acp.appEffort**.
+
 ## Use an app
 
 Click a card to open the app in a new tab. The search bar at the bottom filters the cards by name.
