@@ -202,6 +202,23 @@ describe('the search', () => {
     expect(results(view)).toBe('1 page matches “clam”.')
   })
 
+  it('puts the top of the page it opens on screen, with the focus and with the text already there', async () => {
+    const view = await open()
+    const content = view.find('[aria-label="Page content"]').element as HTMLElement
+    const moves: string[] = []
+    const shows = () => (content.textContent?.includes('The text of version 3.') ? 'with the text' : 'without the text')
+    // A plain focus() centers a section taller than the screen, and its title is then out of sight.
+    vi.spyOn(content, 'focus').mockImplementation(options => void moves.push(`focus ${JSON.stringify(options)} ${shows()}`))
+    content.scrollIntoView = options => void moves.push(`scroll ${JSON.stringify(options)} ${shows()}`)
+    await search(view, 'walrus')
+    await until(() => hits(view).length === 2)
+
+    await view.find('[data-testid="scrape-hit-1"]').trigger('click')
+    await until(() => moves.length === 2)
+
+    expect(moves).toEqual(['focus {"preventScroll":true} with the text', 'scroll {"block":"start"} with the text'])
+  })
+
   it('opens a page of the latest version while another one is shown', async () => {
     const view = await open('/scrapes/7?version=1')
     expect(words(view, '#scrape-run-heading')).toBe('Version 1')

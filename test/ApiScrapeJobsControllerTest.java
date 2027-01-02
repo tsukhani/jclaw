@@ -19,6 +19,8 @@ import services.Tx;
 import services.scrape.ScrapeJobFiles;
 import services.scrape.ScrapeRung;
 import services.search.DirectLuceneMessageSearchRepository;
+import services.search.LuceneIndexer;
+import services.search.LuceneIndexer.Scope;
 import services.search.MessageSearchTestHooks;
 import tools.scrape.DataImpulsePlans;
 import tools.scrape.ScrapeJobRequest;
@@ -28,6 +30,7 @@ import utils.GsonHolder;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -628,6 +631,25 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
     }
 
     @Test
+    void deletingAScrapeFromItsPageTakesItsPagesOutOfTheIndex() {
+        login();
+        try (var _ = searchIndex()) {
+            for (var id : List.of(ownJobId, alienJobId)) assertIsOk(POST(path(id, "/index"), "application/json", ""));
+            awaitIndex(ownJobId, "{\"state\":\"INDEXED\",\"version\":1,\"pages\":3,\"leftOut\":0,\"error\":null}");
+            awaitIndex(alienJobId, "{\"state\":\"INDEXED\",\"version\":1,\"pages\":1,\"leftOut\":0,\"error\":null}");
+            assertEquals(4, LuceneIndexer.docCount(Scope.SCRAPE_PAGE));
+
+            assertIsOk(DELETE(path(ownJobId, "")));
+
+            AwaitFixture.await().atMost(Duration.ofSeconds(20)).untilAsserted(() ->
+                    assertEquals(1, LuceneIndexer.docCount(Scope.SCRAPE_PAGE), "the other scrape's page alone"));
+            assertEquals(List.of(), indexNames(ownJobId));
+            assertEquals(1, indexNames(alienJobId).size());
+            assertStatus(404, GET(path(ownJobId, "/search?q=page")));
+        }
+    }
+
+    @Test
     void aSearchReturnsNoMorePagesThanAskedForAndSaysWhetherMoreMatch() {
         login();
         try (var _ = searchIndex()) {
@@ -717,6 +739,15 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
         var response = GET(path(id, "/search?" + query));
         assertIsOk(response);
         return getContent(response);
+    }
+
+    /** The pages the index itself names for a scrape, whatever the database says of them. */
+    private static List<Long> indexNames(Long id) {
+        try {
+            return new DirectLuceneMessageSearchRepository().searchScrapePageIds(List.of(id), "page", 10);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private List<Object> countAndMore(String query) {

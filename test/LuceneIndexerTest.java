@@ -1,9 +1,16 @@
+import org.apache.lucene.store.AlreadyClosedException;
 import org.junit.jupiter.api.Test;
+import play.Play;
 import play.test.UnitTest;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -91,6 +98,49 @@ class LuceneIndexerTest extends UnitTest {
             LuceneIndexer.open();
             assertEquals(1, repo.searchIds(SCOPE, "shutdownsurvivortoken", 10).size(),
                     "close() must commit the in-RAM segment, not abandon it");
+        }
+    }
+
+    @Test
+    void aScopeThatLuceneClosedAfterAFailedWriteIsOpenedAgainWithWhatWasCommitted() throws Exception {
+        try (var _ = LuceneTestIndex.openLease()) {
+            var repo = new DirectLuceneMessageSearchRepository();
+            LuceneIndexer.upsertOrThrow(SCOPE, 1L, "keptwalrus", null);
+            LuceneIndexer.commitOrThrow(SCOPE);
+            var folder = Path.of(Play.configuration.getProperty(LuceneIndexer.INDEX_PATH_PROPERTY), SCOPE.dirName());
+            var away = folder.resolveSibling(SCOPE.dirName() + "-away");
+            Files.move(folder, away);
+            try {
+                assertThrows(NoSuchFileException.class, () -> LuceneIndexer.upsertOrThrow(SCOPE, 2L, "lostwalrus", null));
+            } finally {
+                Files.move(away, folder);
+            }
+            assertThrows(AlreadyClosedException.class, () -> LuceneIndexer.upsertOrThrow(SCOPE, 2L, "walrus", null));
+            assertThrows(AlreadyClosedException.class, () -> LuceneIndexer.removeByOwnerOrThrow(SCOPE, "1"));
+
+            LuceneIndexer.reopenIfFailed(SCOPE);
+
+            assertEquals(List.of(1L), repo.searchIds(SCOPE, "keptwalrus", 10));
+            assertEquals(List.of(), repo.searchIds(SCOPE, "lostwalrus", 10));
+            LuceneIndexer.upsertOrThrow(SCOPE, 2L, "newwalrus", null);
+            assertEquals(List.of(2L), repo.searchIds(SCOPE, "newwalrus", 10));
+        }
+    }
+
+    @Test
+    void anOpenScopeIsNotOpenedAgainAndAClosedIndexStaysClosed() throws Exception {
+        try (var _ = LuceneTestIndex.openLease()) {
+            LuceneIndexer.upsertOrThrow(SCOPE, 1L, "uncommittedwalrus", null);
+            LuceneIndexer.reopenIfFailed(SCOPE);
+            assertEquals(List.of(1L), new DirectLuceneMessageSearchRepository().searchIds(SCOPE, "uncommittedwalrus", 10));
+
+            LuceneIndexer.close();
+            LuceneIndexer.reopenIfFailed(SCOPE);
+            assertFalse(LuceneIndexer.isOpen());
+            assertEquals("the search index is closed",
+                    assertThrows(IOException.class, () -> LuceneIndexer.upsertOrThrow(SCOPE, 1L, "walrus", null)).getMessage());
+            assertEquals("the search index is closed",
+                    assertThrows(IOException.class, () -> LuceneIndexer.removeByOwnerOrThrow(SCOPE, "1")).getMessage());
         }
     }
 

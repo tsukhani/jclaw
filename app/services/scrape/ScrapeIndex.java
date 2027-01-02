@@ -19,6 +19,7 @@ import utils.AppClock;
 import utils.JvmShutdown;
 
 import java.io.IOException;
+import java.nio.file.FileSystemException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -121,8 +122,18 @@ public final class ScrapeIndex {
 
     /** Indexes what a stop, or a failure before it, left to do. One short query when that is nothing. */
     public static void resume() {
-        followAfterCommit(Tx.run(() -> JPA.em().createQuery(
-                "SELECT i.job.id FROM ScrapeJobIndex i WHERE i.version IS NULL ORDER BY i.id", Long.class).getResultList()));
+        followAfterCommit(Tx.run(() -> {
+            var left = JPA.em().createQuery("SELECT i.job.id FROM ScrapeJobIndex i WHERE i.version IS NULL ORDER BY i.id",
+                    Long.class).getResultList();
+            if (!left.isEmpty()) forgetFailures();
+            return left;
+        }));
+    }
+
+    /** So that the page says the scrapes are being indexed, and goes on asking until they are. */
+    private static void forgetFailures() {
+        JPA.em().createQuery("UPDATE ScrapeJobIndex i SET i.error = NULL WHERE i.version IS NULL AND i.error IS NOT NULL")
+                .executeUpdate();
     }
 
     private static void followAfterCommit(List<Long> jobIds) {
@@ -172,8 +183,9 @@ public final class ScrapeIndex {
     /** @return false when the scrape's row asks for something else by now */
     private static boolean carryOut(Long jobId, Due due) throws IOException {
         if (!LuceneIndexer.isOpen()) return leftToTheNextStart(due);
+        LuceneIndexer.reopenIfFailed(Scope.SCRAPE_PAGE);
         var owner = String.valueOf(jobId);
-        LuceneIndexer.removeByOwner(Scope.SCRAPE_PAGE, owner);
+        LuceneIndexer.removeByOwnerOrThrow(Scope.SCRAPE_PAGE, owner);
         var version = due.version();
         if (version == null) return true;
         int leftOut = 0;
@@ -181,9 +193,7 @@ public final class ScrapeIndex {
             var text = ScrapePageText.of(due.agentName(), page.file());
             if (text == null) leftOut++;
             // A document for a page whose file is gone too, which no search finds: a start compares documents with pages.
-            if (!LuceneIndexer.upsert(Scope.SCRAPE_PAGE, page.id(), text, owner, null)) {
-                throw new IOException("the search index refused a page");
-            }
+            LuceneIndexer.upsertOrThrow(Scope.SCRAPE_PAGE, page.id(), text, owner);
         }
         LuceneIndexer.commitOrThrow(Scope.SCRAPE_PAGE);
         int latest = version;
@@ -194,7 +204,7 @@ public final class ScrapeIndex {
     /** A start that has not opened the index yet, and a stop that has closed it, leave the rest to {@link #resume}. */
     private static boolean leftToTheNextStart(Due due) throws IOException {
         if (due.version() != null && SearchIndexRebuild.state().phase() == SearchIndexState.Phase.NOT_OPENED) {
-            throw new IOException("the search index could not be opened when JClaw started");
+            throw new IOException("the search index could not be opened when JClaw started, so JClaw must be restarted");
         }
         return true;
     }
@@ -205,6 +215,8 @@ public final class ScrapeIndex {
         var latest = ScrapeVersions.latest(jobId);
         if (job == null || row == null || latest == null || latest.number != version) return false;
         row.version = version;
+        // An attempt that failed after the operator asked for this one has left its reason here.
+        row.error = null;
         row.indexedAt = AppClock.now();
         row.pages = due.pages().size() - leftOut;
         row.leftOut = leftOut;
@@ -219,9 +231,9 @@ public final class ScrapeIndex {
     private static void couldNotFollow(Long jobId, Exception e) {
         // The next start takes it up.
         if (JvmShutdown.inProgress()) return;
-        var cause = EventLogger.rootCause(e);
-        var reason = Objects.requireNonNullElse(cause.getMessage(), cause.getClass().getSimpleName());
-        EventLogger.warn(ScrapeJobService.EVENT_CATEGORY, "Scrape job %d could not be indexed: %s".formatted(jobId, reason));
+        var reason = reason(EventLogger.rootCause(e));
+        EventLogger.warn(ScrapeJobService.EVENT_CATEGORY,
+                "The search index could not follow scrape job %d: %s".formatted(jobId, reason));
         try {
             Tx.run(() -> {
                 var job = ScrapeVersions.locked(jobId);
@@ -234,6 +246,13 @@ public final class ScrapeIndex {
             EventLogger.warn(ScrapeJobService.EVENT_CATEGORY, "Why scrape job %d could not be indexed was not kept: %s"
                     .formatted(jobId, unsaved.getMessage()));
         }
+    }
+
+    /** A file's failure often says its path alone, so its kind goes before it. */
+    private static String reason(Throwable cause) {
+        var kind = cause.getClass().getSimpleName();
+        if (cause instanceof FileSystemException) return "%s: %s".formatted(kind, cause.getMessage());
+        return Objects.requireNonNullElse(cause.getMessage(), kind);
     }
 
     // ─── What can be searched ───

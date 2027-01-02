@@ -95,6 +95,7 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
     @Override
     public List<Long> searchScrapePageIds(Collection<Long> scrapeIds, String query, int limit) throws IOException {
         if (query == null || query.isBlank() || scrapeIds.isEmpty()) return List.of();
+        LuceneIndexer.reopenIfFailed(LuceneIndexer.Scope.SCRAPE_PAGE);
         var sm = LuceneIndexer.searcherManager(LuceneIndexer.Scope.SCRAPE_PAGE);
         var content = buildContentQuery(query, true);
         if (sm == null || content == null) return List.of();

@@ -174,7 +174,8 @@ class ScrapeSearchToolTest extends ScrapeIndexUnitTest {
         assertFalse(offered(agent));
 
         searchable(scrape);
-        assertTrue(offered(agent));
+        // The worker forgets the agent's tools just after it commits that the scrape is indexed.
+        AwaitFixture.await().atMost(WAIT).untilAsserted(() -> assertTrue(offered(agent)));
         assertTrue(prompt(agent).contains("| `scrape_search` |"));
 
         waiting(scrape, null);

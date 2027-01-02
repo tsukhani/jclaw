@@ -370,6 +370,38 @@ public final class LuceneIndexer {
                         .formatted(scope.name(), indexDir, writer.getDocStats().numDocs));
     }
 
+    /**
+     * Opens {@code scope} again if Lucene closed it, as it does when a write fails on a full disk: every later write and
+     * search of it fails otherwise until a restart. The writes not committed by then are lost.
+     *
+     * @throws IOException when it still does not open
+     */
+    public static void reopenIfFailed(Scope scope) throws IOException {
+        var writer = writers.get(scope);
+        if (writer != null && !writer.isOpen()) reopen(scope, writer);
+    }
+
+    private static synchronized void reopen(Scope scope, IndexWriter failed) throws IOException {
+        // Another thread has opened it since, or a stop has closed the index.
+        if (writers.get(scope) != failed) return;
+        var newWriters = new EnumMap<Scope, IndexWriter>(writers);
+        var newSearchers = new EnumMap<Scope, SearcherManager>(searchers);
+        var failedSearcher = newSearchers.remove(scope);
+        newWriters.remove(scope);
+        try {
+            openScope(scope, newWriters, newSearchers);
+        } catch (IOException | RuntimeException e) {
+            // A writer that opened with no searcher over it would keep the folder's lock.
+            var half = newWriters.get(scope);
+            if (half != null) closeMaps(Map.of(), Map.of(scope, half));
+            throw e;
+        }
+        // The searchers first: whoever sees the new writer then sees its searcher too, and not the failed one's.
+        searchers = Collections.unmodifiableMap(newSearchers);
+        writers = Collections.unmodifiableMap(newWriters);
+        if (failedSearcher != null) closeMaps(Map.of(scope, failedSearcher), Map.of());
+    }
+
     /** Commit pending writes and close every scope. Idempotent. */
     public static synchronized void close() {
         closeQuietly();
@@ -494,6 +526,17 @@ public final class LuceneIndexer {
                             .formatted(scope.name(), id, e.getMessage()));
             return false;
         }
+    }
+
+    /**
+     * {@link #upsert(Scope, long, String, String)} for whoever tells the operator why a write failed.
+     *
+     * @throws IOException when the write fails, or the index is closed
+     */
+    public static void upsertOrThrow(Scope scope, long id, @Nullable String content, @Nullable String ownerKey)
+            throws IOException {
+        var writer = openWriter(scope);
+        writeLive(scope, id, () -> writer.updateDocument(idTerm(id), document(id, content, ownerKey, null)));
     }
 
     private static Term idTerm(long id) {
@@ -671,24 +714,31 @@ public final class LuceneIndexer {
      * (the JCLAW-673 evict pattern applied to a whole owner at once). Used by
      * {@code JpaMemoryStore.deleteAll} whose bulk JPQL DELETE bypasses the
      * {@code @PostRemove} hook, so the agent's {@link Scope#MEMORY} docs would
-     * otherwise orphan, and by {@code services.scrape.ScrapeIndex} for a scrape's
-     * pages. Commits so the eviction is durable and immediately
+     * otherwise orphan. Commits so the eviction is durable and immediately
      * reflected (a rare service-path bulk op, not the per-write hot path).
      * No-op for a null key or a closed scope; failures are logged, never
      * propagated — same no-throw contract as {@link #remove}.
      */
     public static void removeByOwner(Scope scope, String ownerKey) {
-        if (ownerKey == null) return;
-        var writer = writers.get(scope);
-        if (writer == null) return;
+        if (ownerKey == null || !writers.containsKey(scope)) return;
         try {
-            clearLive(scope, ownerKey, () -> writer.deleteDocuments(new Term(OWNER_FIELD, ownerKey)));
-            commit(writer);
+            removeByOwnerOrThrow(scope, ownerKey);
         } catch (IOException | RuntimeException e) {
             EventLogger.warn(CATEGORY, null, null,
                     "Lucene removeByOwner failed: scope=%s owner=%s: %s"
                             .formatted(scope.name(), ownerKey, e.getMessage()));
         }
+    }
+
+    /**
+     * {@link #removeByOwner} for whoever must know that it failed.
+     *
+     * @throws IOException when the delete fails, or the index is closed
+     */
+    public static void removeByOwnerOrThrow(Scope scope, String ownerKey) throws IOException {
+        var writer = openWriter(scope);
+        clearLive(scope, ownerKey, () -> writer.deleteDocuments(new Term(OWNER_FIELD, ownerKey)));
+        commit(writer);
     }
 
     /** {@code delete}, remembered while {@code scope} is being rebuilt, as {@link #writeLive} remembers a write. */

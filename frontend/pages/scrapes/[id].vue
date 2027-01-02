@@ -172,8 +172,11 @@ async function openHit(hit: ScrapeSearchHit, version: number) {
     await nextTick()
   }
   await select({ id: hit.pageId, hasContent: true })
-  // The page's text is further down, out of sight on a small screen.
-  contentSection.value?.focus()
+  await nextTick()
+  // The page's text is further down, out of sight. A focus that scrolls centers a section taller than the screen, with
+  // the start of the text above it.
+  contentSection.value?.focus({ preventScroll: true })
+  contentSection.value?.scrollIntoView({ block: 'start' })
 }
 
 async function reload() {

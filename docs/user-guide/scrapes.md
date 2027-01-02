@@ -103,7 +103,7 @@ The search finds words, not meaning. It also finds other forms of a word, such a
 
 People who can message a custom agent can ask it to search these pages. The Main Agent searches its scrapes only for you.
 
-If a version cannot be indexed, you see the reason. Fix it, then press **Try again**.
+If a version cannot be indexed, you see the reason. Fix it, then press **Try again**. If the reason says that JClaw must be restarted, restart it: it then tries again by itself.
 
 ## Use a proxy
 

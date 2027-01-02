@@ -1,10 +1,13 @@
+import jakarta.persistence.LockModeType;
 import jobs.SearchIndexRebuildJob;
 import models.Agent;
 import models.ScrapeJob;
+import models.ScrapeJobIndex;
 import models.ScrapeJobPage;
 import org.apache.lucene.store.FSDirectory;
 import org.junit.jupiter.api.Test;
 import play.Play;
+import play.db.jpa.JPA;
 import services.AgentService;
 import services.Tx;
 import services.scrape.ScrapeIndex;
@@ -27,6 +30,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 
@@ -247,24 +252,39 @@ class ScrapeIndexTest extends ScrapeIndexUnitTest {
     // ==================== a start ====================
 
     @Test
-    void aStartAfterTheIndexFolderIsWipedBringsTheSameHitsBack() throws Exception {
+    void aStartAfterTheIndexFolderIsWipedBringsTheSameHitsBackAndNoOtherPages() throws Exception {
         var agent = agent("si-wiped");
-        var scrape = searchable(scraped(agent, fetched(SITE + "a", "walrus one"), fetched(SITE + "b", "walrus two"), fetched(SITE + "c", "walrus three")));
-        Files.delete(file(agent, scrape, 3));
+        var scrape = searchable(scraped(agent, fetched(SITE + "old", "walrus of an earlier version")));
+        runAgain(scrape, fetched(SITE + "a", "walrus one"), fetched(SITE + "b", "walrus two"), fetched(SITE + "c", "walrus three"),
+                blocked(SITE + "d"));
+        awaitStatus("v2, 3 pages, 0 left out", scrape);
+        scraped(agent, fetched(SITE + "off", "walrus of a scrape that is not indexed"));
+        Files.delete(AgentService.workspacePath(agent.name).resolve("scrapes/%d/v2/0003.md".formatted(scrape)));
         var before = search("walrus one", 10, scrape);
         assertEquals(1, before.hits().size());
         LuceneIndexer.close();
-        deleteTree(Path.of(Play.configuration.getProperty(LuceneIndexer.INDEX_PATH_PROPERTY), Scope.SCRAPE_PAGE.dirName()));
+        deleteTree(folder());
 
         start();
 
         assertEquals(before, search("walrus one", 10, scrape));
         assertEquals(List.of(SITE + "a", SITE + "b"), found("walrus", scrape).stream().sorted().toList());
-        assertEquals("v1, 3 pages, 0 left out", status(scrape));
-        SearchIndexRebuild.resetForTest();
-        repo.init();
-        assertEquals(SearchIndexState.Phase.IDLE, SearchIndexRebuild.state().phase(),
-                "a start after that finds the index whole, the page whose file is gone included");
+        assertEquals("v2, 3 pages, 0 left out", status(scrape));
+        assertEquals(3, LuceneIndexer.docCount(Scope.SCRAPE_PAGE), "the pages read for the latest version of the indexed scrape alone");
+        assertNothingIsDueAtTheNextStart();
+    }
+
+    @Test
+    void aStartLeavesTheIndexOfAScrapeWithAMissingFileAsItIs() throws Exception {
+        start();
+        var agent = agent("si-wiped-gone");
+        var scrape = scraped(agent, fetched(SITE + "a", "walrus one"), fetched(SITE + "b", "walrus two"));
+        Files.delete(file(agent, scrape, 1));
+        searchable(scrape);
+        assertEquals("v1, 1 pages, 1 left out", status(scrape));
+
+        assertNothingIsDueAtTheNextStart();
+        assertEquals(List.of(SITE + "b"), found("walrus", scrape));
     }
 
     @Test
@@ -279,6 +299,24 @@ class ScrapeIndexTest extends ScrapeIndexUnitTest {
 
         awaitStatus("v1, 1 pages, 0 left out", scrape);
         assertEquals(List.of(SITE + "a"), found("walrus", scrape));
+    }
+
+    @Test
+    void aStartThatTriesAgainSaysItIsIndexingAndForgetsWhyTheLastAttemptFailed() throws Exception {
+        var scrape = scraped(agent("si-retry"), fetched(SITE + "a", "walrus"));
+        LuceneIndexer.close();
+        assertEquals(OnResult.ON, ScrapeIndex.turnOn(scrape));
+        failed(scrape, "No space left on device");
+        assertEquals("failed: No space left on device", status(scrape));
+
+        // The index is closed still, so what this start takes up waits.
+        new SearchIndexRebuildJob().startIn(SERVING);
+        assertEquals("indexing", status(scrape));
+
+        LuceneIndexer.open();
+        new SearchIndexRebuildJob().startIn(SERVING);
+        awaitStatus("v1, 1 pages, 0 left out", scrape);
+        assertNull(errorOf(scrape));
     }
 
     @Test
@@ -303,27 +341,153 @@ class ScrapeIndexTest extends ScrapeIndexUnitTest {
         assertEquals(0, LuceneIndexer.docCount(Scope.SCRAPE_PAGE));
     }
 
+    // ==================== in the background ====================
+
+    @Test
+    void theSwitchAnswersWhileTheScrapeIsStillToBeIndexed() throws Exception {
+        var agent = agent("si-background");
+        var ahead = scraped(agent, fetched(SITE + "a", "walrus"));
+        var scrape = scraped(agent, fetched(SITE + "b", "clam"));
+
+        whileTheWorkerIsHeldBy(ahead, () -> {
+            assertEquals(OnResult.ON, ScrapeIndex.turnOn(scrape));
+            assertEquals("indexing", status(scrape));
+            // As an attempt that fails just after the operator asked for another leaves it.
+            failed(scrape, "No space left on device");
+        });
+
+        awaitStatus("v1, 1 pages, 0 left out", scrape);
+        assertNull(errorOf(scrape), "an indexed scrape keeps no reason from before");
+        assertEquals(List.of(SITE + "b"), found("clam", scrape));
+    }
+
+    /** Runs {@code then} while {@code scrape} is being indexed and cannot be finished: its row is locked elsewhere. */
+    private void whileTheWorkerIsHeldBy(Long scrape, Runnable then) throws InterruptedException {
+        Tx.run(() -> {
+            var row = new ScrapeJobIndex();
+            row.job = ScrapeJob.findById(scrape);
+            row.save();
+        });
+        var locked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        releases.add(release);
+        var holder = Thread.ofPlatform().start(() -> Tx.run(() -> {
+            JPA.em().find(ScrapeJob.class, scrape, LockModeType.PESSIMISTIC_WRITE);
+            locked.countDown();
+            awaitQuietly(release);
+        }));
+        assertTrue(locked.await(WAIT.toSeconds(), TimeUnit.SECONDS));
+        ScrapeIndex.resume();
+        awaitDocuments(1);
+        then.run();
+        release.countDown();
+        holder.join();
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await(WAIT.toSeconds(), TimeUnit.SECONDS);
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     // ==================== indexing that fails ====================
 
     @Test
-    void aScrapeThatCouldNotBeIndexedSaysWhyAndCanBeTriedAgain() throws Exception {
+    void aFailedWriteGivesItsReasonAndTryAgainWorksOnceTheCauseIsGone() throws Exception {
+        var agent = agent("si-unwritable");
+        var earlier = searchable(scraped(agent, fetched(SITE + "a", "walrus")));
+        var scrape = scraped(agent, fetched(SITE + "b", "walrus"));
+
+        failToWrite(scrape);
+        // Which of the index's files the write missed first is Lucene's affair.
+        assertEquals("failed: NoSuchFileException: " + folder().toRealPath(), status(scrape).replaceFirst("/[^/]+$", ""));
+
+        assertEquals(OnResult.ON, ScrapeIndex.turnOn(scrape));
+        awaitStatus("v1, 1 pages, 0 left out", scrape);
+        assertEquals(List.of(SITE + "a", SITE + "b"), found("walrus", earlier, scrape).stream().sorted().toList());
+        assertEquals(2, LuceneIndexer.docCount(Scope.SCRAPE_PAGE));
+    }
+
+    @Test
+    void aScrapeIndexedBeforeAFailedWriteIsStillFoundAfterIt() throws Exception {
+        var agent = agent("si-unwritable-found");
+        var earlier = searchable(scraped(agent, fetched(SITE + "a", "walrus")));
+
+        failToWrite(scraped(agent, fetched(SITE + "b", "walrus")));
+
+        assertEquals(List.of(SITE + "a"), found("walrus", earlier));
+    }
+
+    @Test
+    void aScrapeTurnedOffAfterAFailedWriteLeavesTheIndex() throws Exception {
+        var agent = agent("si-unwritable-off");
+        var scrape = searchable(scraped(agent, fetched(SITE + "a", "walrus")));
+        failToWrite(scraped(agent, fetched(SITE + "b", "walrus")));
+
+        assertTrue(ScrapeIndex.turnOff(scrape));
+
+        AwaitFixture.await().atMost(WAIT).untilAsserted(() -> assertEquals(List.of(), luceneHits("walrus", scrape)));
+        assertEquals(0, LuceneIndexer.docCount(Scope.SCRAPE_PAGE));
+    }
+
+    /** Has the index's folder out of reach while {@code scrape} is indexed, after which Lucene closes its writer for good. */
+    private static void failToWrite(Long scrape) throws IOException {
+        var folder = folder();
+        var away = folder.resolveSibling(Scope.SCRAPE_PAGE.dirName() + "-away");
+        Files.move(folder, away);
+        try {
+            assertEquals(OnResult.ON, ScrapeIndex.turnOn(scrape));
+            await(() -> status(scrape).startsWith("failed: "), "the write fails");
+        } finally {
+            Files.move(away, folder);
+        }
+    }
+
+    @Test
+    void anIndexThatDidNotOpenAtTheStartSaysThatJClawMustBeRestarted() throws Exception {
         var scrape = scraped(agent("si-locked"), fetched(SITE + "a", "walrus"));
         LuceneIndexer.close();
-        var folder = Path.of(Play.configuration.getProperty(LuceneIndexer.INDEX_PATH_PROPERTY), Scope.SCRAPE_PAGE.dirName());
-        try (var directory = FSDirectory.open(folder); var _ = directory.obtainLock("write.lock")) {
+        try (var directory = FSDirectory.open(folder()); var _ = directory.obtainLock("write.lock")) {
             assertThrows(IOException.class, () -> repo.init());
         }
 
         assertEquals(OnResult.ON, ScrapeIndex.turnOn(scrape));
-        awaitStatus("failed: the search index could not be opened when JClaw started", scrape);
+        awaitStatus("failed: the search index could not be opened when JClaw started, so JClaw must be restarted", scrape);
 
         repo.init();
-        assertEquals(OnResult.ON, ScrapeIndex.turnOn(scrape));
+        new SearchIndexRebuildJob().startIn(SERVING);
         awaitStatus("v1, 1 pages, 0 left out", scrape);
         assertEquals(List.of(SITE + "a"), found("walrus", scrape));
     }
 
     // ==================== helpers ====================
+
+    private static Path folder() {
+        return Path.of(Play.configuration.getProperty(LuceneIndexer.INDEX_PATH_PROPERTY), Scope.SCRAPE_PAGE.dirName());
+    }
+
+    /** Leaves a scrape's row as an attempt that failed for {@code reason} does. */
+    private static void failed(Long scrape, String reason) {
+        Tx.run(() -> {
+            var row = ScrapeIndex.of(scrape);
+            row.error = reason;
+            row.save();
+        });
+    }
+
+    private static String errorOf(Long scrape) {
+        return Tx.run(() -> ScrapeIndex.of(scrape).error);
+    }
+
+    private void assertNothingIsDueAtTheNextStart() throws IOException {
+        int documents = LuceneIndexer.docCount(Scope.SCRAPE_PAGE);
+        SearchIndexRebuild.resetForTest();
+        repo.init();
+        assertEquals(SearchIndexState.Phase.IDLE, SearchIndexRebuild.state().phase());
+        assertEquals(documents, LuceneIndexer.docCount(Scope.SCRAPE_PAGE));
+    }
 
     private static void runAgain(Long scrape, CrawlListener.Page... pages) {
         ScrapeJobRequest request = request(urlOf(scrape));
