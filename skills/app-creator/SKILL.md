@@ -3,10 +3,10 @@ name: app-creator
 description: >-
   Builds a hosted mini-app (index.html + app.json + a generated SVG icon) in your workspace and installs it to public/apps/{slug}/ via the app_install tool — delegates the build to the ACP coding harness (pi/claude/codex via runtime=acp) by default, falling back to a direct build only when no harness is available. The app then appears on the JClaw Apps page.
 metadata:
-  version: "1.3.1"
+  version: "1.3.2"
   author: Tarun Sukhani
   jclaw-icon: "🧩"
-  jclaw-tools: exec subagent_spawn filesystem app_install
+  jclaw-tools: exec subagent_spawn subagent_yield conversation_history filesystem app_install
   jclaw-commands: ""
 ---
 # App Creator
@@ -39,7 +39,7 @@ Default to self-contained static unless the requirements clearly demand Nuxt —
 
 ### Default — delegate to the ACP coding harness (runtime=acp)
 
-A coding harness (`pi -p`, `claude -p`, `codex`, …) is a far stronger multi-file coder than inline tool calls. Hand it the whole build with the `subagent_spawn` tool using **`runtime: "acp"`** and a **fully self-contained task** — the harness sees only the task string (not this skill), so spell out the exact files and the exact manifest. For a self-contained static app:
+A coding harness (`pi -p`, `claude -p`, `codex`, …) is a far stronger multi-file coder than inline tool calls. Hand it the whole build with the `subagent_spawn` tool using **`runtime: "acp"`**, **`async: true`** (see **Run it in the background** below) and a **fully self-contained task** — the harness sees only the task string (not this skill), so spell out the exact files and the exact manifest. For a self-contained static app:
 
 > Build a **self-contained static** web app for: `<the operator's requirements>`. A single `index.html` with inline `<style>` and `<script>` — no framework, no build step, no external CDN/font/image requests (embed assets). Persist data client-side (localStorage) — there is no backend.
 > Create a `<slug>/` directory in your current working directory and write **exactly** these three files into it, and nothing else: `<slug>/index.html`, `<slug>/app.json`, and `<slug>/icon.svg`.
@@ -51,6 +51,16 @@ A coding harness (`pi -p`, `claude -p`, `codex`, …) is a far stronger multi-fi
 > Leave `price` as `""` for a free app. Set `agent` to the designated agent id when one is given, otherwise **omit the `agent` key entirely**.
 
 For the Nuxt shape, instead instruct: build a Nuxt 4 app with `ssr: false` and `app: { baseURL: '/apps/<slug>/' }` (trailing slash required — without it the assets break), run `nuxi generate`, and place `.output/public/*` into the `<slug>/` directory.
+
+**Run it in the background, then yield.** A build takes minutes. Without `async: true` your turn stays open for all of them, the operator cannot talk to you, and stopping your turn kills the build. So, every time:
+
+1. Call `subagent_spawn` with `async: true`. It returns a `run_id` with `status: "RUNNING"` at once.
+2. Tell the operator in a sentence or two what is being built, its `<slug>`, and that you will install it when the build ends. Then call `subagent_yield` with `runId: "<run_id>"` and `timeoutSeconds: 0`, and nothing else: never `runIds` or `all`, which keep your turn open. Your turn ends there and the chat is free. Do not skip the yield: without it the result is only a card in the chat, and nobody installs the app.
+3. The result arrives as your next message. Go straight on to section 4 and install, without waiting to be asked.
+
+- **The spawn returned a `reply` instead of `status: "RUNNING"`:** this chat cannot run it in the background, and the build has already ended. Skip the yield and go on to section 4.
+- **The operator writes while the build runs:** answer, and leave the build alone. For its progress, read `conversation_history` with `runId: "<run_id>"`. Never spawn a second build, and do not yield again: you are still woken when it ends.
+- **The run ended `KILLED`:** the operator stopped it. Say so and ask before you start another.
 
 **Where the harness writes — and how to install it.** A `runtime=acp` harness runs in its OWN per-session directory under `coding/<name>/` in your workspace (JCLAW-666), **not** your workspace root — so it writes the app to `coding/<name>/<slug>/`. You don't need to track that: after the harness finishes, just call `app_install` `action: "validate"` then `action: "install"` with `slug: "<slug>"`. It **auto-locates** the built app — the workspace-root `<slug>/` (direct build) or the newest `coding/<session>/<slug>/` (harness build) — and copies it to `public/apps/<slug>/`. (The install result echoes the `source` it used.)
 
@@ -100,7 +110,7 @@ Tell the operator it's installed: it now appears on the **Apps** page and launch
 When the operator asks to **update** an existing app — the Apps page's per-card update affordance sends a request naming the app, its slug, and the current version — edit it **in place** and bump its version; do NOT create a new app:
 
 1. **Stage it into your workspace.** Call `app_install` with `action: "stage"`, `slug: "<slug>"` — it copies `public/apps/<slug>/` into your workspace `<slug>/` (idempotent; pass `overwrite: true` to refresh an existing workspace copy). Now read `<slug>/app.json` (current `name`, `version`, `creator`, `price`, `icon`, `agent`) and `<slug>/index.html` so you change the right app and keep its identity.
-2. **Apply the changes** in your workspace `<slug>/`, keeping the SAME shape it already uses (a self-contained `index.html`, or a Nuxt rebuild with the same `app.baseURL: '/apps/<slug>/'`). Preserve the slug, name, creator, price, and `icon.svg` unless the operator asked to change them. If the request sets, changes, or removes the **designated agent**, write (or delete) the `agent` field in `<slug>/app.json` to match the named id. Delegate the edits to the harness (`runtime=acp`) with the staged files as context — the same harness-first posture as a new build; edit directly only when no harness is available.
+2. **Apply the changes** in your workspace `<slug>/`, keeping the SAME shape it already uses (a self-contained `index.html`, or a Nuxt rebuild with the same `app.baseURL: '/apps/<slug>/'`). Preserve the slug, name, creator, price, and `icon.svg` unless the operator asked to change them. If the request sets, changes, or removes the **designated agent**, write (or delete) the `agent` field in `<slug>/app.json` to match the named id. Delegate the edits to the harness (`runtime=acp`) with the staged files as context — the same harness-first posture as a new build, in the background with `async: true` and a `subagent_yield`, as in section 2; edit directly only when no harness is available.
 3. **Bump the version** in `<slug>/app.json`: **patch** for small fixes, **minor** for new features, **major** for breaking changes or a redesign.
 4. **Install** the updated app: `app_install` with `action: "install"`, `slug: "<slug>"` (validate first if unsure). The bumped version shows on the app's card immediately (the Apps page re-reads `app.json` via `GET /api/apps`).
 
