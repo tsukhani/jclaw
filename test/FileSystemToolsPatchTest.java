@@ -427,6 +427,7 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
     @Test
     void aFileWithNoTrailingNewlineStillHasNoneWhenItsLastLineChanges() throws Exception {
         assertEquals("a\nb\nc", updated("a\nb", " b\n+c\n"), "a line added after the last");
+        assertEquals("a\r\nb\r\nc", updated("a\r\nb", " b\n+c\n"), "a line added after the last of a CRLF file");
         assertEquals("a", updated("a\nb", " a\n-b\n"), "the last line removed, with context");
         assertEquals("a", updated("a\nb", "-b\n"), "the last line removed, alone");
         assertEquals("", updated("a\nb", "-a\n-b\n"), "every line removed");
@@ -465,7 +466,26 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
         assertEquals("a\nB\r\nc\n", updated("a\nb\r\nc\n", " a\n-b\n+B\n c\n"));
         assertEquals("A\r\nb\nc\r\n", updated("a\r\nb\nc\r\n", "-a\n+A\n"));
         assertEquals("a\nb\r\nnew\r\nc\nd", updated("a\nb\r\nc\nd", " b\n+new\n c\n"));
+        assertEquals("a\r\nb\nx\nc\r\n", updated("a\r\nb\nc\r\n", " a\n b\n+x\n c\n"), "an added line ends as the one before it");
         assertEquals("a\rB\rc", updated("a\rb\rc", " a\n-b\n+B\n"));
+    }
+
+    @Test
+    void theFirstLineOfACrlfFileIsUpdatedAfterItsByteOrderMarkWhichStays() throws Exception {
+        assertEquals("\uFEFFx\r\nb\r\n", updated("\uFEFFa\r\nb\r\n", "-a\n+x\n"));
+        assertEquals("\uFEFFx\r\nb\r\n", updated("\uFEFFa\r\nb\r\n", "@@ a @@\n-a\n+x\n"), "anchored at that line");
+        assertEquals("\uFEFFx\r\na\r\n", updated("\uFEFFa\r\n", "+x\n a\n"), "a line added before it");
+        assertEquals("\uFEFFb\r\n", updated("\uFEFFa\r\nb\r\n", "-a\n"), "that line removed");
+        assertEquals("\uFEFFx", updated("\uFEFFa", "-a\n+x\n"), "no newline at all");
+    }
+
+    @Test
+    void aByteOrderMarkCountsOnlyWhereTheChunkWritesItOrPastTheStartOfTheFile() throws Exception {
+        assertEquals("x\r\nb\r\n", updated("\uFEFFa\r\nb\r\n", "-\uFEFFa\n+x\n"), "a chunk that removes the mark");
+        assertEquals(NO_MATCH, refused("a\r\n\uFEFFb\r\n", "-b\n+c\n"));
+        assertEquals("op #1 Update File 'lines.txt' chunk #1 context is not unique. "
+                        + "Add an @@ anchor @@ line or include more context.",
+                refused("\uFEFFv\r\nx\r\nv\r\n", "-v\n+1\n"));
     }
 
     /** The chunk's own text, line endings included, comes before whole lines, which would match elsewhere or not at all. */

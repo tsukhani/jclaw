@@ -31,6 +31,8 @@ import java.util.stream.Collectors;
  */
 final class FsPatchApplier {
 
+    private static final String BYTE_ORDER_MARK = "\uFEFF";
+
     private FsPatchApplier() {}
 
     /**
@@ -357,15 +359,17 @@ final class FsPatchApplier {
      * trailing newline still has none.
      */
     private static EditResult applyToWholeLines(String working, PatchChunk chunk, int searchStart, String chunkName) {
-        var lines = FsSupport.splitLines(working);
+        var oldTexts = chunk.lines().stream().filter(line -> !(line instanceof PatchLine.AddLine)).map(PatchLine::text).toList();
+        // A byte order mark is invisible, so a chunk rarely writes it: then it stays, and is no part of the first line.
+        var mark = working.startsWith(BYTE_ORDER_MARK) && !oldTexts.getFirst().startsWith(BYTE_ORDER_MARK) ? BYTE_ORDER_MARK : "";
+        var lines = FsSupport.splitLines(working.substring(mark.length()));
         var last = lines.removeLast();
         boolean trailingNewline = last.text().isEmpty() && !lines.isEmpty();
         // Until the result is joined, a last line with no ending has the file's.
         if (!trailingNewline) lines.add(new Line(last.text(), FsSupport.detectLineEnding(working)));
 
         var texts = lines.stream().map(Line::text).toList();
-        var oldTexts = chunk.lines().stream().filter(line -> !(line instanceof PatchLine.AddLine)).map(PatchLine::text).toList();
-        int from = firstLineAtOrAfter(searchStart, lines);
+        int from = firstLineAtOrAfter(searchStart - mark.length(), lines);
         int hit = Collections.indexOfSubList(texts.subList(from, texts.size()), oldTexts);
         if (hit < 0) {
             return chunkRejected(chunkName, "context did not match the current file content. "
@@ -381,7 +385,7 @@ final class FsPatchApplier {
         result.addAll(chunkResult(chunk, lines.subList(start, end)));
         result.addAll(lines.subList(end, lines.size()));
         if (!trailingNewline && !result.isEmpty()) result.add(new Line(result.removeLast().text(), ""));
-        return EditResult.ok(result.stream().map(line -> line.text() + line.ending()).collect(Collectors.joining()));
+        return EditResult.ok(result.stream().map(line -> line.text() + line.ending()).collect(Collectors.joining("", mark, "")));
     }
 
     /** The index of the first line that starts at {@code offset} in the file or after it. */
