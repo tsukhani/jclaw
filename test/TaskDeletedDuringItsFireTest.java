@@ -46,8 +46,10 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -427,6 +429,40 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
         assertEquals(List.of("canceled: its task was deleted"), logged);
         assertEquals(List.of(), requests);
         assertEquals(0L, (long) Tx.run(() -> TaskRun.count("task.id = ?1", task)));
+    }
+
+    /** The delete has the run's row when the fire comes to close it, and commits as the fire waits (JF-1828). */
+    @Test
+    void aReminderWhoseTaskIsDeletedAsItsRunIsClosedEndsAndDeliversNothing() throws Exception {
+        var task = task();
+        Tx.run(() -> {
+            Task reminder = Task.findById(task);
+            reminder.payloadType = "reminder";
+            reminder.delivery = "web:1";
+            reminder.save();
+        });
+        var deleting = new AtomicReference<@Nullable CompletableFuture<Boolean>>();
+
+        var logged = EventLogger.captureMatchingForTest(e -> e.category().startsWith("TASK_"),
+                _ -> finish(fire(task, () -> {}, () -> deleting.set(deleteOnceTheFireWaitsForIt(task)))));
+
+        assertTrue(Objects.requireNonNull(deleting.get()).get(WAIT_SECONDS, TimeUnit.SECONDS));
+        assertEquals(List.of("TASK_STARTED"), logged.stream().map(EventLogger.Captured::category).toList());
+        assertEquals(0L, (long) Tx.run(() -> TaskRun.count("task.id = ?1", task)));
+    }
+
+    /** Returns once the delete has written its rows, which it commits only when another session waits for one. */
+    private static CompletableFuture<Boolean> deleteOnceTheFireWaitsForIt(Long taskId) {
+        var written = new CountDownLatch(1);
+        var delete = RaceFixture.fork(() -> Tx.run(() -> {
+            TaskWriteService.deleteWithHistory(Task.findById(taskId));
+            JPA.em().flush();
+            written.countDown();
+            RaceFixture.awaitASessionWaitingOnThisTransaction();
+            return true;
+        }));
+        RaceFixture.awaitLatch(written);
+        return delete;
     }
 
     @Test

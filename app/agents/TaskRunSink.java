@@ -1,16 +1,15 @@
 package agents;
 
-import jakarta.persistence.LockModeType;
 import models.MessageRole;
 import models.TaskRun;
 import models.TaskRunMessage;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
-import play.db.jpa.JPA;
 import services.AttachmentService;
 import services.BackgroundWork;
 import services.EventLogger;
 import services.TaskLifecycleEvents;
+import services.TaskService;
 import services.Tx;
 import utils.AppClock;
 
@@ -111,8 +110,9 @@ public final class TaskRunSink implements AgentExecutionSink {
     private void appendInTx(MessageFields fields) {
         int idx = turnIndex.getAndIncrement();
         Tx.run(() -> {
-            var taskRun = (TaskRun) TaskRun.findById(taskRunId);
-            if (taskRun == null) return null;  // defensive: TaskRun deleted mid-run
+            // Locked: H2 takes a row under a run whose delete is not committed yet, and would keep the message with no run.
+            var taskRun = TaskService.findRunLocked(taskRunId);
+            if (taskRun == null) return null;
             var msg = new TaskRunMessage();
             msg.taskRun = taskRun;
             msg.turnIndex = idx;
@@ -165,7 +165,7 @@ public final class TaskRunSink implements AgentExecutionSink {
      */
     private boolean close(TaskRun.Status status, Consumer<TaskRun> outcome) {
         return Tx.run(() -> {
-            var fresh = JPA.em().find(TaskRun.class, taskRunId, LockModeType.PESSIMISTIC_WRITE);
+            var fresh = TaskService.findRunLocked(taskRunId);
             if (fresh == null || fresh.status != TaskRun.Status.RUNNING) return false;
             fresh.completedAt = AppClock.now();
             fresh.durationMs = Duration.between(fresh.startedAt, fresh.completedAt).toMillis();

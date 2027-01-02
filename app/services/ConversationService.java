@@ -1409,7 +1409,10 @@ public final class ConversationService {
      * loaded in this transaction, it takes the lock and keeps the in-memory copy.
      */
     public static @Nullable Conversation findByIdForUpdate(Long id) {
-        return JPA.em().find(Conversation.class, id, LockModeType.PESSIMISTIC_WRITE);
+        // The id alone is locked first: a find that locks throws for a row deleted while its lock was waited for.
+        var row = JPA.em().createQuery("SELECT c.id FROM Conversation c WHERE c.id = :id", Long.class).setParameter("id", id)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
+        return row.isEmpty() ? null : JPA.em().find(Conversation.class, id);
     }
 
     /**

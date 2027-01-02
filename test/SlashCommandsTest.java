@@ -405,6 +405,18 @@ class SlashCommandsTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aResetOfAConversationBeingDeletedAnswersAsOneOfAConversationAlreadyDeleted() {
+        var convo = ConversationService.findOrCreate(agent, "web", "admin");
+        commitAndReopen();
+
+        var result = RaceFixture.whileSaving(() -> ConversationService.deleteByIds(List.of(convo.id)),
+                () -> Commands.execute(Commands.Command.RESET, agent, "web", "admin", convo));
+
+        assertEquals(Commands.RESET_TEXT, result.responseText());
+        assertEquals(0L, (long) Tx.run(() -> Conversation.count("id = ?1", convo.id)));
+    }
+
+    @Test
     void resetClearsTheChecklist() {
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
         convo.checklist = "[{\"content\":\"A\",\"status\":\"pending\",\"activeForm\":\"Doing A\"}]";

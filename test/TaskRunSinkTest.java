@@ -2,17 +2,22 @@ import agents.TaskRunSink;
 import models.Agent;
 import models.Task;
 import models.TaskRun;
+import models.TaskRunMessage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import play.db.jpa.JPA;
 import play.test.UnitTest;
+import services.TaskWriteService;
 import services.Tx;
 import utils.AppClock;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -130,6 +135,52 @@ class TaskRunSinkTest extends UnitTest {
         atTheEnd(() -> sink.onFailure("The disk is full"));
 
         assertEquals(0L, (long) Tx.run(() -> TaskRun.count("id = ?1", runId)));
+    }
+
+    /** JF-1828: each threw a Hibernate assertion, which failed the fire. */
+    @ParameterizedTest
+    @ValueSource(strings = {"completion", "failure", "cancel"})
+    void closingARunWhoseTaskIsBeingDeletedDoesNothing(String how) {
+        RaceFixture.whileSaving(this::deleteTheTask, () -> {
+            switch (how) {
+                case "completion" -> sink.onComplete("The report.");
+                case "failure" -> sink.onFailure("The disk is full");
+                default -> sink.onCancelled("Canceled by operator", true);
+            }
+            return true;
+        });
+
+        assertNothingIsLeft();
+    }
+
+    /** H2 takes a row under one whose delete is not committed yet, and would keep the message with no run (JF-1828). */
+    @Test
+    void aMessageOfARunWhoseTaskIsBeingDeletedIsNotKept() {
+        RaceFixture.whileSaving(this::deleteTheTask, () -> {
+            sink.appendUserMessage("Report.", null);
+            return true;
+        });
+
+        assertNothingIsLeft();
+    }
+
+    @Test
+    void aMessageBeingSavedAsItsTaskIsDeletedGoesWithIt() {
+        RaceFixture.whileSaving(() -> sink.appendUserMessage("Report.", null), () -> {
+            Tx.run(this::deleteTheTask);
+            return true;
+        });
+
+        assertNothingIsLeft();
+    }
+
+    private void deleteTheTask() {
+        TaskWriteService.deleteWithHistory(Task.findById(taskId));
+    }
+
+    private void assertNothingIsLeft() {
+        assertEquals(List.of(0L, 0L, 0L), Tx.run(() -> List.of(Task.count("id = ?1", taskId), TaskRun.count("id = ?1", runId),
+                TaskRunMessage.count("taskRun.id = ?1", runId))));
     }
 
     /** The cancel has written the row and not yet committed when the sink closes the run, and commits as the sink waits. */
