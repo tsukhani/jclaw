@@ -38,7 +38,7 @@ afterAll(() => {
 const CONVO = 611
 const RESEARCH = { kind: 'SUBAGENT', id: 41, name: 'research', agentName: 'main-sub-41', status: 'RUNNING',
   recordedStatus: 'RUNNING', startedAt: '2026-12-05T07:39:12Z', endedAt: null, elapsedMs: 48_000, outcome: null,
-  stopping: false, chatWaits: false, childConversationId: 603, childAgentId: 91, taskId: null }
+  stopping: false, chatWaits: false, thinking: false, quietMs: null, childConversationId: 603, childAgentId: 91, taskId: null }
 const CRAWL = { ...RESEARCH, kind: 'SCRAPE', id: 7, name: 'https://held.test/', agentName: 'main',
   elapsedMs: 2_000, childConversationId: null, childAgentId: null }
 const DIGEST = { ...RESEARCH, kind: 'TASK', id: 12, name: 'Nightly digest', agentName: 'main',

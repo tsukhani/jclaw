@@ -46,6 +46,8 @@ interface Work {
   outcome: string | null
   stopping: boolean
   chatWaits: boolean
+  thinking: boolean
+  quietMs: number | null
   childConversationId: number | null
   childAgentId: number | null
   taskId: number | null
@@ -53,7 +55,7 @@ interface Work {
 
 const work = (over: Partial<Work> & Pick<Work, 'kind' | 'id' | 'name'>): Work => ({
   agentName: 'main', status: 'RUNNING', recordedStatus: 'RUNNING', startedAt: '2026-12-05T07:39:00Z', endedAt: null,
-  elapsedMs: 60_000, outcome: null, stopping: false, chatWaits: false, childConversationId: null, childAgentId: null, taskId: null, ...over,
+  elapsedMs: 60_000, outcome: null, stopping: false, chatWaits: false, thinking: false, quietMs: null, childConversationId: null, childAgentId: null, taskId: null, ...over,
 })
 
 const RESEARCH = work({ kind: 'SUBAGENT', id: 990501, name: 'e2e-uat research', agentName: 'e2e-uat-child-research',

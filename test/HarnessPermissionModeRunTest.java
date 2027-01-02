@@ -23,6 +23,8 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -69,7 +71,7 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         assertEquals("COMPLETED", result.get("status").getAsString(), result.toString());
         assertEquals("mode=bypassPermissions", result.get("reply").getAsString(), "the agent's mode when the task came");
         assertEquals("harness permission mode bypassPermissions (session/set_config_option)", stepsOf(result).getFirst());
-        assertEquals(List.of("initialize", "session/new", "session/set_config_option mode=bypassPermissions",
+        assertEquals(List.of("initialize", "session/new showing thinking", "session/set_config_option mode=bypassPermissions",
                 "session/prompt"), Files.readAllLines(log));
     }
 
@@ -130,7 +132,7 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
 
         assertEquals("harness did not list model claude-haiku-4-5 (current: openai/gpt-5.2); relying on the launch env and"
                 + " flags", stepsOf(result).get(1));
-        assertEquals(List.of("initialize", "session/new", "session/set_config_option mode=bypassPermissions",
+        assertEquals(List.of("initialize", "session/new showing thinking", "session/set_config_option mode=bypassPermissions",
                 "session/prompt"), Files.readAllLines(log));
     }
 
@@ -149,8 +151,37 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         assertEquals("ACP harness failed: the coding harness does not offer the bypassPermissions permission mode JClaw"
                 + " runs it in (it offers default, acceptEdits, plan); a setting such as"
                 + " permissions.disableBypassPermissionsMode may disable it", result.get("error").getAsString());
-        assertEquals(List.of("initialize", "session/new"), Files.readAllLines(log),
+        assertEquals(List.of("initialize", "session/new showing thinking"), Files.readAllLines(log),
                 "no task reached the harness");
+    }
+
+    @Test
+    void aClaudeCodingRunThatThinksPastTheIdleLimitGoesOnAndShowsItsThinking() throws Exception {
+        standInAgent("thinks");
+        var result = completed(spawn("jf1851-thinks", null, 2));
+
+        assertEquals("mode=bypassPermissions", result.get("reply").getAsString(), "the thinking is no part of the reply");
+        assertEquals(List.of("harness permission mode bypassPermissions (session/set_config_option)",
+                IntStream.range(0, 40).mapToObj(i -> "idea " + i + ".").collect(Collectors.joining(" ")),
+                "mode=bypassPermissions"), stepsOf(result));
+    }
+
+    @Test
+    void aClaudeCodingRunThatSendsNothingIsStoppedAtTheIdleLimit() throws Exception {
+        standInAgent("silent");
+        var result = spawn("jf1851-silent", null, 2);
+
+        assertEquals("TIMEOUT", result.get("status").getAsString(), result.toString());
+        assertEquals("Subagent run exceeded its 2-second idle budget (no activity)", result.get("error").getAsString());
+    }
+
+    @Test
+    void aClaudeThatCannotShowItsThinkingStillTakesItsTask() throws Exception {
+        var log = standInAgent("old-claude");
+        completed(spawn("jf1851-old-claude"));
+
+        assertEquals(List.of("initialize", "session/new showing thinking", "session/new",
+                "session/set_config_option mode=bypassPermissions", "session/prompt"), Files.readAllLines(log));
     }
 
     @Test
@@ -210,8 +241,16 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         return spawn(parentName, null);
     }
 
-    /** Spawns a coding run under a fresh acp-granted agent and returns the tool's parsed result. */
     private JsonObject spawn(String parentName, String modelId) throws Exception {
+        return spawn(parentName, modelId, 0);
+    }
+
+    /**
+     * Spawns a coding run under a fresh acp-granted agent and returns the tool's parsed result.
+     *
+     * @param idleSeconds the run's idle limit; 0 leaves it to the setting
+     */
+    private JsonObject spawn(String parentName, String modelId, int idleSeconds) throws Exception {
         var parent = AgentService.create(parentName, "test-provider", "test-model");
         parent.enabled = true;
         parent.acpAllowed = true;
@@ -225,6 +264,7 @@ class HarnessPermissionModeRunTest extends TransactionalUnitTest {
         args.addProperty("task", "go");
         args.addProperty("runtime", "acp");
         if (modelId != null) args.addProperty("modelId", modelId);
+        if (idleSeconds > 0) args.addProperty("runTimeoutSeconds", idleSeconds);
         var resultRef = new AtomicReference<String>();
         var errorRef = new AtomicReference<Exception>();
         var thread = Thread.ofVirtual().start(() -> {

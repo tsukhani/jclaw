@@ -23,6 +23,8 @@ const BackgroundItemSchema = z.object({
   outcome: z.string().nullable(),
   stopping: z.boolean(),
   chatWaits: z.boolean(),
+  thinking: z.boolean(),
+  quietMs: z.number().nullable(),
   childConversationId: z.number().nullable(),
   childAgentId: z.number().nullable(),
   taskId: z.number().nullable(),
@@ -44,6 +46,9 @@ export interface BackgroundRow extends BackgroundItem {
 
 /** How long an ended row shows once it is in view, the pointer and focus elsewhere (M1 D48, F5). */
 export const ENDED_ROW_SHOWN_MS = 10_000
+
+/** How long a coding run sends nothing before its row says so: longer than reasoning takes to reach its next step. */
+export const QUIET_SHOWN_MS = 120_000
 
 export const KIND_WORD: Record<BackgroundKind, string> = {
   SUBAGENT: 'Subagent',
@@ -102,6 +107,8 @@ export interface ChatBackgroundWork {
   now: Readonly<Ref<number>>
   /** Time spent so far, ticking while the item runs. */
   elapsedMs: (row: BackgroundRow) => number
+  /** How long a coding run has sent nothing, ticking until its next step; null for a row that does not say. */
+  quietMs: (row: BackgroundRow) => number | null
   /** A Stop was asked and the work has not ended: its own report, or this page's request on its way. */
   isStopping: (row: BackgroundRow) => boolean
   /** Why the last Stop failed, until the next one. */
@@ -232,6 +239,8 @@ export function useChatBackgroundWork(
   const announcement = ref('')
   const asked = reactive(new Set<string>())
   const errors = reactive(new Map<string, string>())
+  /** When each coding run's latest step arrived since the rows were read. */
+  const steppedAt = reactive(new Map<string, number>())
   const latest = useLatestRequest()
 
   const ended = computed(() => {
@@ -255,6 +264,7 @@ export function useChatBackgroundWork(
     arrivedWhileHidden.value = false
     asked.clear()
     errors.clear()
+    steppedAt.clear()
   }
 
   let newestRead: Promise<void> = Promise.resolve()
@@ -319,6 +329,7 @@ export function useChatBackgroundWork(
 
     runningRows.value = nextRunning
     endedRows.value = nextEnded
+    steppedAt.clear()
     receivedAt.value = Date.now()
     now.value = receivedAt.value
     loadedFor.value = convo
@@ -338,6 +349,13 @@ export function useChatBackgroundWork(
     const id = (data as { conversationId?: unknown } | null)?.conversationId
     if (id != null && id === conversationId.value) void refresh()
   })
+  onEvent('codingrun.step', (data) => {
+    const step = data as { runId?: unknown, kind?: unknown } | null
+    const row = runningRows.value.find(r => r.kind === 'CODING' && r.id === step?.runId)
+    if (!row) return
+    row.thinking = step?.kind === 'thought'
+    steppedAt.set(row.key, Date.now())
+  })
   // The bus replays nothing, so a change published while it was down is read here.
   onOpen(() => void refresh())
 
@@ -355,6 +373,12 @@ export function useChatBackgroundWork(
 
   function elapsedMs(row: BackgroundRow): number {
     return row.status === 'RUNNING' ? row.elapsedMs + Math.max(0, now.value - receivedAt.value) : row.elapsedMs
+  }
+
+  function quietMs(row: BackgroundRow): number | null {
+    if (row.quietMs === null) return null
+    const stepped = steppedAt.get(row.key)
+    return stepped === undefined ? row.quietMs + Math.max(0, now.value - receivedAt.value) : Math.max(0, now.value - stepped)
   }
 
   const { confirm } = useConfirm()
@@ -418,6 +442,7 @@ export function useChatBackgroundWork(
     announcement,
     now,
     elapsedMs,
+    quietMs,
     isStopping: row => row.stopping || asked.has(row.key),
     stopError: row => errors.get(row.key) ?? null,
     stop,

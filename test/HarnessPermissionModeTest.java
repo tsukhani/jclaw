@@ -233,13 +233,16 @@ class HarnessPermissionModeTest extends UnitTest {
     /**
      * An ACP agent over stdio that starts in auto mode, offers the modes its variant names, records each call it is
      * sent, and answers a prompt with the mode it is in. {@code refuse} answers the mode switch with an error, and
-     * {@code two-providers} offers one model from two providers.
+     * {@code two-providers} offers one model from two providers. {@code thinks} and {@code silent} take 4 s to answer, and
+     * {@code thinks} sends a piece of its thinking every 100 ms of them if the session asked for it. {@code old-claude}
+     * opens no session that asks.
      */
     static final String STAND_IN = """
             import { appendFileSync } from 'node:fs'
             import readline from 'node:readline'
             const [log, variant] = process.argv.slice(2)
             let mode = 'auto'
+            let shows = false
             let model = 'openai/gpt-5.2'
             const offered = variant === 'no-bypass' ? ['default', 'acceptEdits', 'plan']
               : ['default', 'acceptEdits', 'auto', 'bypassPermissions']
@@ -252,7 +255,14 @@ class HarnessPermissionModeTest extends UnitTest {
               { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model,
                 options: models.map(v => ({ value: v, name: v })) }]
             const record = s => appendFileSync(log, s + '\\n')
-            readline.createInterface({ input: process.stdin }).on('line', line => {
+            const think = async () => {
+              for (let i = 0; i < 40; i++) {
+                await new Promise(r => setTimeout(r, 100))
+                if (shows && variant === 'thinks') send({ method: 'session/update', params: { sessionId: 's1',
+                  update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'idea ' + i + '. ' } } } })
+              }
+            }
+            readline.createInterface({ input: process.stdin }).on('line', async line => {
               const msg = JSON.parse(line)
               if (!msg.method) return
               const p = msg.params || {}
@@ -261,7 +271,11 @@ class HarnessPermissionModeTest extends UnitTest {
                   record('initialize')
                   return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } })
                 case 'session/new':
-                  record('session/new')
+                  shows = p._meta?.claudeCode?.options?.extraArgs?.['thinking-display'] === 'summarized'
+                  record('session/new' + (p._meta ? (shows ? ' showing thinking' : ' with other options') : ''))
+                  if (variant === 'old-claude' && shows) {
+                    return send({ id: msg.id, error: { code: -32603, message: "unknown option '--thinking-display'" } })
+                  }
                   return send({ id: msg.id, result: { sessionId: 's1',
                     modes: { currentModeId: mode, availableModes: offered.map(id => ({ id, name: id })) },
                     ...(options() ? { configOptions: options() } : {}) } })
@@ -277,6 +291,7 @@ class HarnessPermissionModeTest extends UnitTest {
                   return send({ id: msg.id, result: {} })
                 case 'session/prompt':
                   record('session/prompt')
+                  if (variant === 'thinks' || variant === 'silent') await think()
                   send({ method: 'session/update', params: { sessionId: 's1',
                     update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'mode=' + mode } } } })
                   return send({ id: msg.id, result: { stopReason: 'end_turn' } })

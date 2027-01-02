@@ -701,7 +701,7 @@ final class SubagentAcpRunner {
         });
         try (client) {
             client.initialize();
-            var session = client.newSession(new AcpSchema.NewSessionRequest(place.dir().getAbsolutePath(), List.of()));
+            var session = HarnessThinking.newSession(client, harnessId, place.dir().getAbsolutePath());
             if (model != null) {
                 var note = selectSessionModel(client, session, harnessId, model.modelId());
                 synchronized (acc) {
@@ -922,6 +922,7 @@ final class SubagentAcpRunner {
      * steps it missed via {@link controllers.ApiSubagentRunsController#steps}.
      */
     private static void dispatchHarnessEvent(Long runId, HarnessEvent ev, int seq) {
+        SubagentRegistry.noteThinking(runId, ev.kind() == HarnessEvent.Kind.THOUGHT);
         if (ev.kind() == HarnessEvent.Kind.TOKEN) {
             PENDING_TOKENS.computeIfAbsent(runId, _ -> new TokenBlock(seq)).text.append(ev.text());
             streamToChat(runId, ev);

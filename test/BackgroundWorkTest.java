@@ -177,17 +177,39 @@ class BackgroundWorkTest extends UnitTest {
         assertEquals(NOW.toString(), listing.asOf());
         assertEquals(List.of(
                 new Item(Kind.SCRAPE, paused, "https://paused.test/", agent.name, Status.PAUSED, "PAUSED",
-                        NOW.minusSeconds(300).toString(), null, 12_000, null, false, false, null, null, null),
+                        NOW.minusSeconds(300).toString(), null, 12_000, null, false, false, false, null, null, null, null),
                 new Item(Kind.SUBAGENT, subagent, "research", helper.name, Status.RUNNING, "RUNNING",
-                        NOW.minusSeconds(120).toString(), null, 120_000, null, false, false, helperChat, helper.id, null),
+                        NOW.minusSeconds(120).toString(), null, 120_000, null, false, false, false, null, helperChat, helper.id, null),
                 new Item(Kind.SCRAPE, crawling, "https://crawling.test/", agent.name, Status.RUNNING, "RUNNING",
-                        NOW.minusSeconds(90).toString(), null, 45_000, null, false, false, null, null, null),
+                        NOW.minusSeconds(90).toString(), null, 45_000, null, false, false, false, null, null, null, null),
                 new Item(Kind.CODING, coding, coder.name, coder.name, Status.RUNNING, "RUNNING",
-                        NOW.minusSeconds(60).toString(), null, 60_000, null, false, false, coderChat, coder.id, null),
+                        NOW.minusSeconds(60).toString(), null, 60_000, null, false, false, false, null, coderChat, coder.id, null),
                 new Item(Kind.TASK, taskRun, "nightly-digest", agent.name, Status.RUNNING, "RUNNING",
-                        NOW.minusSeconds(10).toString(), null, 10_000, null, false, false, null, null, task)),
+                        NOW.minusSeconds(10).toString(), null, 10_000, null, false, false, false, null, null, null, task)),
                 listing.running());
         assertEquals(List.of(), listing.ended());
+    }
+
+    @Test
+    void onlyARunningCodingRunSaysWhetherItThinksAndHowLongItHasSentNothing() {
+        var agent = agent("bw-thinks");
+        var chat = chat(agent, "web", null);
+        var coding = subagentRun(agent, agent, chat, chat(agent, "subagent", null), r -> r.runtime = "acp");
+        var helper = subagentRun(agent, agent, chat, chat(agent, "subagent", null), r -> r.runtime = null);
+        for (var run : List.of(coding, helper)) SubagentRegistry.register(run, new CompletableFuture<>());
+        try {
+            SubagentRegistry.noteThinking(coding, true);
+            var rows = listing(chat, EVERYONE).running().stream().collect(Collectors.toUnmodifiableMap(Item::id, r -> r));
+            assertTrue(rows.get(coding).thinking());
+            assertTrue(rows.get(coding).quietMs() >= 0 && rows.get(coding).quietMs() < 60_000, rows.get(coding).toString());
+            assertFalse(rows.get(helper).thinking());
+            assertNull(rows.get(helper).quietMs(), "only a coding run reports its steps to the panel");
+
+            SubagentRegistry.noteThinking(coding, false);
+            assertFalse(listing(chat, EVERYONE).running().stream().anyMatch(Item::thinking));
+        } finally {
+            for (var run : List.of(coding, helper)) SubagentRegistry.unregister(run);
+        }
     }
 
     @Test
@@ -213,9 +235,9 @@ class BackgroundWorkTest extends UnitTest {
 
         assertEquals(List.of(
                 new Item(Kind.CODING, legacyCoding, coder.name, coder.name, Status.RUNNING, "RUNNING",
-                        NOW.minusSeconds(60).toString(), null, 60_000, null, false, false, coderChat, coder.id, null),
+                        NOW.minusSeconds(60).toString(), null, 60_000, null, false, false, false, null, coderChat, coder.id, null),
                 new Item(Kind.SUBAGENT, nativeRun, helper.name, helper.name, Status.RUNNING, "RUNNING",
-                        NOW.minusSeconds(30).toString(), null, 30_000, null, false, false, helperChat, helper.id, null)),
+                        NOW.minusSeconds(30).toString(), null, 30_000, null, false, false, false, null, helperChat, helper.id, null)),
                 listing.running());
     }
 

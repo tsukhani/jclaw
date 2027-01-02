@@ -240,6 +240,33 @@ describe('useChatBackgroundWork — elapsed time', () => {
     expect(api.elapsedMs(api.ended.value[0]!)).toBe(97_000)
   })
 
+  it('counts how long a coding run has sent nothing, from the server\'s figure and then from its latest step', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    serve(601, [{ ...hook, quietMs: 30_000 }, research])
+    const { api } = await mountWork(ref(601))
+    const coding = () => api.running.value[0]!
+    expect(api.quietMs(coding())).toBe(30_000)
+    expect(api.quietMs(api.running.value[1]!)).toBeNull()
+
+    vi.advanceTimersByTime(5_000)
+    expect(api.quietMs(coding())).toBe(35_000)
+
+    emit('codingrun.step', { runId: 999, kind: 'thought' })
+    expect([api.quietMs(coding()), coding().thinking]).toEqual([35_000, false])
+
+    emit('codingrun.step', { runId: hook.id, kind: 'thought' })
+    expect([api.quietMs(coding()), coding().thinking]).toEqual([0, true])
+    vi.advanceTimersByTime(3_000)
+    expect(api.quietMs(coding())).toBe(3_000)
+
+    emit('codingrun.step', { runId: hook.id, kind: 'tool_call' })
+    expect([api.quietMs(coding()), coding().thinking]).toEqual([0, false])
+
+    serve(601, [{ ...hook, quietMs: 70_000, thinking: true }, research])
+    emit('conversation.background_work', { conversationId: 601 })
+    await vi.waitFor(() => expect([api.quietMs(coding()), coding().thinking]).toEqual([70_000, true]))
+  })
+
   it('writes minutes and seconds, and hours past the hour', () => {
     expect(formatElapsed(0)).toBe('0:00')
     expect(formatElapsed(59_999)).toBe('0:59')

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The Activity rail's "Running work" section (JF-207, M1-53..M1-58 and M1-73): the conversation's subagent runs, coding
-// runs, scrape jobs and task runs, each with its status, elapsed time and Stop, and whether the chat waits for it
-// (JF-1847). An ended row moves under "Just ended" with its outcome, and leaves once it has been in view for ten
+// runs, scrape jobs and task runs, each with its status, elapsed time and Stop, whether the chat waits for it
+// (JF-1847), and whether a coding run thinks or has gone quiet (JF-1851). An ended row moves under "Just ended" with its outcome, and leaves once it has been in view for ten
 // seconds with the pointer and focus outside the section, so a failure is never pulled from under the operator nor
 // gone before they saw it (D48, F5). The transcript's own cards stay the record.
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
@@ -22,6 +22,7 @@ import {
   formatElapsed,
   KIND_WORD,
   openCountsUnderTitle,
+  QUIET_SHOWN_MS,
   type BackgroundKind,
   type BackgroundRow,
   type BackgroundStatus,
@@ -69,8 +70,10 @@ const countShort = computed(() => {
 const statusWord = (row: BackgroundRow) => {
   if (props.work.isStopping(row)) return 'Stopping…'
   if (row.status === 'WAITING') return 'Waiting'
-  return row.status === 'PAUSED' ? 'Paused' : 'Running'
+  if (row.status === 'PAUSED') return 'Paused'
+  return row.thinking && !isQuiet(row) ? 'Thinking' : 'Running'
 }
+const isQuiet = (row: BackgroundRow) => (props.work.quietMs(row) ?? 0) >= QUIET_SHOWN_MS
 const statusTone = (row: BackgroundRow) => {
   if (row.status === 'WAITING' && !props.work.isStopping(row)) return 'text-fg-muted'
   if (row.status === 'PAUSED' && !props.work.isStopping(row)) return 'text-warning'
@@ -317,6 +320,13 @@ const REACHES_TIP = 'relative before:absolute before:-top-2 before:bottom-0 befo
           class="mt-0.5 pl-6 text-xs text-fg-primary"
         >
           Chat is waiting
+        </p>
+        <p
+          v-if="isQuiet(row) && !work.isStopping(row)"
+          data-testid="chat-background-quiet"
+          class="mt-0.5 pl-6 text-xs text-fg-muted tabular-nums"
+        >
+          No update for {{ formatElapsed(work.quietMs(row) ?? 0) }}
         </p>
         <p
           v-if="row.status === 'PAUSED' && row.outcome"

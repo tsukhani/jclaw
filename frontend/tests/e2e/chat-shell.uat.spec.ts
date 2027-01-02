@@ -133,7 +133,7 @@ const backgroundAnswer = (running: number) => ({
   running: Array.from({ length: running }, (_, i) => ({
     kind: 'SUBAGENT', id: 8001 + i, name: `Check the webhook logs of region ${i + 1}`, agentName: 'main',
     status: 'RUNNING', recordedStatus: 'RUNNING', startedAt: NOW, endedAt: null, elapsedMs: 60_000, outcome: null,
-    stopping: false, chatWaits: false, childConversationId: null, childAgentId: null, taskId: null,
+    stopping: false, chatWaits: false, thinking: false, quietMs: null, childConversationId: null, childAgentId: null, taskId: null,
   })),
 })
 

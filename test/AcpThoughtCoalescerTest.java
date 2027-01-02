@@ -13,6 +13,7 @@ import tools.AcpThoughtCoalescer;
 import tools.HarnessEvent;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** One transcript step per reasoning block on the ACP path, instead of one per streamed fragment. */
 class AcpThoughtCoalescerTest extends UnitTest {
@@ -41,6 +42,37 @@ class AcpThoughtCoalescerTest extends UnitTest {
         var out = c.accept(new UsageUpdate(1L, 2L));
         assertEquals(1, out.size(), "the block is emitted even though usage itself maps to nothing");
         assertEquals("plan", out.getFirst().text());
+    }
+
+    @Test
+    void aLongBlockIsShownInWholeParagraphsAtMostOncePerInterval() {
+        var clock = new AtomicLong();
+        var c = new AcpThoughtCoalescer(clock::get);
+        long interval = AcpThoughtCoalescer.SHOWN_EVERY.toNanos();
+
+        assertEquals(List.of(), c.accept(thought("First idea.\n\nSecond")));
+        clock.set(interval - 1);
+        assertEquals(List.of(), c.accept(thought(" idea.\n\nThi")), "still inside the interval");
+        clock.set(interval);
+        assertEquals(List.of(new HarnessEvent(HarnessEvent.Kind.THOUGHT, "First idea.\n\nSecond idea.", null)),
+                c.accept(thought("rd")));
+
+        clock.set(2 * interval - 1);
+        assertEquals(List.of(), c.accept(thought(" idea.\n\nFour")), "the interval starts again at each step shown");
+        assertEquals(List.of(new HarnessEvent(HarnessEvent.Kind.THOUGHT, "Third idea.\n\nFour", null)), c.flush(),
+                "the rest of the block, with nothing shown twice");
+    }
+
+    @Test
+    void aLongParagraphIsHeldUntilItEnds() {
+        var clock = new AtomicLong();
+        var c = new AcpThoughtCoalescer(clock::get);
+        c.accept(thought("One long"));
+        clock.set(10 * AcpThoughtCoalescer.SHOWN_EVERY.toNanos());
+        assertEquals(List.of(), c.accept(thought(" paragraph")));
+        assertEquals(List.of(new HarnessEvent(HarnessEvent.Kind.THOUGHT, "One long paragraph.", null)),
+                c.accept(thought(".\n\n")));
+        assertEquals(List.of(), c.flush());
     }
 
     @Test

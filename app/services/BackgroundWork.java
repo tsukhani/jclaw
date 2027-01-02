@@ -26,6 +26,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -101,6 +102,9 @@ public final class BackgroundWork {
      *                            fetches in flight
      * @param chatWaits           the conversation's turn cannot go on until this run ends, so it does not run in the
      *                            background (JF-1847); never true of an ended run, a scrape job or a task run
+     * @param thinking            the latest step of a running coding run was its harness's reasoning (JF-1851)
+     * @param quietMs             how long a running coding run's harness has sent nothing, as of {@link Listing#asOf};
+     *                            null for any other work, or for a run this JVM does not drive
      * @param childConversationId the run's transcript, for a subagent or coding run
      * @param childAgentId        the agent the run ran as, for a subagent or coding run
      * @param taskId              the task, for a task run
@@ -110,7 +114,7 @@ public final class BackgroundWork {
     public record Item(Kind kind, Long id, String name, @Nullable String agentName, Status status,
                        String recordedStatus, String startedAt, @Nullable String endedAt, long elapsedMs,
                        @Nullable String outcome, boolean stopping, boolean chatWaits,
-                       @Nullable Long childConversationId, @Nullable Long childAgentId, @Nullable Long taskId) {}
+                       boolean thinking, @Nullable Long quietMs, @Nullable Long childConversationId, @Nullable Long childAgentId, @Nullable Long taskId) {}
 
     /**
      * @param asOf    the server's time the listing was read at, which {@link Item#elapsedMs} counts to
@@ -413,6 +417,7 @@ public final class BackgroundWork {
                 run.startedAt.toString(), iso(ended), Duration.between(run.startedAt, ended != null ? ended : now).toMillis(),
                 status.ended() ? oneLine(run.outcome) : null, false,
                 !status.ended() && SubagentRegistry.isAwaited(run.id),
+                !status.ended() && SubagentRegistry.isThinking(run.id), status.ended() ? null : quietMs(run),
                 run.childConversation.id, run.childAgent.id, null);
         return new Entry(item, run.startedAt, ended);
     }
@@ -433,7 +438,7 @@ public final class BackgroundWork {
         };
         var item = new Item(Kind.SCRAPE, job.id, job.url, job.agent.name, status, job.state.name(),
                 job.runAskedAt().toString(), iso(ended), elapsed, outcome, ScrapeJobService.stopping(job.id), false,
-                null, null, null);
+                false, null, null, null, null);
         return new Entry(item, job.runAskedAt(), ended);
     }
 
@@ -455,8 +460,14 @@ public final class BackgroundWork {
         var agent = run.task.agent;
         var item = new Item(Kind.TASK, run.id, run.task.name, agent == null ? null : agent.name, status,
                 run.status.name(), run.startedAt.toString(), iso(ended), elapsed, outcome, false, false,
-                null, null, run.task.id);
+                false, null, null, null, run.task.id);
         return new Entry(item, run.startedAt, ended);
+    }
+
+    private static @Nullable Long quietMs(SubagentRun run) {
+        if (kindOf(run) != Kind.CODING) return null;
+        long nanos = SubagentRegistry.nanosSinceActivity(run.id);
+        return nanos < 0 ? null : TimeUnit.NANOSECONDS.toMillis(nanos);
     }
 
     public static Kind kindOf(SubagentRun run) {

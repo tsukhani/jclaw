@@ -166,6 +166,8 @@ Subagents, coding runs, page scrapes and tasks that belong to the conversation s
 
 **Chat is waiting** means that the reply cannot go on until that subagent or coding run ends. Stopping the reply, or using **Run now** on another message, can stop that run too. Work without this line goes on by itself.
 
+A coding run says **Thinking** while the coding agent reasons, which can take several minutes. **No update for** and a time means that JClaw has heard nothing from it for that long.
+
 Click the arrow on a subagent or coding run to see its latest steps. **Open full run** opens its own conversation. You can read that conversation but not write in it.
 
 Finished work stays in the list for a short time. Its result stays in the conversation.

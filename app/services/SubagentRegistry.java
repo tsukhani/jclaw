@@ -83,7 +83,7 @@ public final class SubagentRegistry {
      *  Thread — see the class-level comment for why interrupts are forbidden.
      *  {@link #killReason} is set before either, so a waiter woken by them reads why. */
     private record Entry(Future<?> future, AtomicBoolean cancelRequested, AtomicLong lastActivityNanos,
-                         AtomicReference<@Nullable String> killReason) {}
+                         AtomicReference<@Nullable String> killReason, AtomicBoolean thinking) {}
 
     private static final Map<Long, Entry> ACTIVE = new ConcurrentHashMap<>();
 
@@ -171,7 +171,7 @@ public final class SubagentRegistry {
     public static void register(Long runId, Future<?> future) {
         if (runId == null || future == null) return;
         ACTIVE.put(runId, new Entry(future, new AtomicBoolean(false), new AtomicLong(System.nanoTime()),
-                new AtomicReference<>()));
+                new AtomicReference<>(), new AtomicBoolean()));
     }
 
     /** {@link #callAsRun(Long, AtomicInteger, CallableOp)} for a run no hand-off started. */
@@ -294,6 +294,18 @@ public final class SubagentRegistry {
         if (runId == null) return -1L;
         var entry = ACTIVE.get(runId);
         return entry == null ? -1L : System.nanoTime() - entry.lastActivityNanos().get();
+    }
+
+    /** Records whether the latest step of a coding run was the harness's reasoning. A no-op when it isn't registered. */
+    public static void noteThinking(Long runId, boolean thinking) {
+        var entry = ACTIVE.get(runId);
+        if (entry != null) entry.thinking().set(thinking);
+    }
+
+    /** Whether {@link #noteThinking} last said {@code runId} is thinking. */
+    public static boolean isThinking(Long runId) {
+        var entry = ACTIVE.get(runId);
+        return entry != null && entry.thinking().get();
     }
 
     /**

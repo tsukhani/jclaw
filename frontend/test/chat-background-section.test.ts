@@ -175,6 +175,24 @@ describe('ChatBackgroundSection — the list', () => {
     expect(rowKeys(w, 'running')).toEqual(['CODING#418', 'SUBAGENT#41'])
   })
 
+  it('says that a coding run thinks, and how long it has sent nothing once that is two minutes', async () => {
+    serve([{ ...hook, thinking: true, quietMs: 119_000 }])
+    const w = await mountSection()
+    const quiet = () => row(w, 'CODING#418').find('[data-testid="chat-background-quiet"]')
+    expect(metaLine(w, 'CODING#418')).toBe('Coding run · Thinking 4:12 Stop')
+    expect(quiet().exists()).toBe(false)
+
+    vi.advanceTimersByTime(1_000)
+    await nextTick()
+    expect(metaLine(w, 'CODING#418')).toBe('Coding run · Running 4:13 Stop')
+    expect(quiet().text()).toBe('No update for 2:00')
+
+    bus.handlers.filter(b => b.type === 'codingrun.step').forEach(b => b.handler({ runId: 418, kind: 'thought' }, b.type))
+    await nextTick()
+    expect(metaLine(w, 'CODING#418')).toBe('Coding run · Thinking 4:13 Stop')
+    expect(quiet().exists()).toBe(false)
+  })
+
   it('names each outcome in its own word', async () => {
     serve([], [
       bgEnded(research, 'COMPLETED', 'COMPLETED', '23 messages in 9 hours'),
