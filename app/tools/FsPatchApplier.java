@@ -356,9 +356,10 @@ final class FsPatchApplier {
                 // A file the patch deleted can have been where the folder is now.
                 if (madeFolder != null) madeFolder.removeMade();
             }
-            case CommittedOp.Updated(var path, var preSnapshot) -> {
-                // Where the write itself was refused, the file is as it was and the one back would be refused too.
-                if (!preSnapshot.equals(FsWriter.textBefore(path))) HeldFiles.write(path, preSnapshot);
+            case CommittedOp.Updated(var path, var preSnapshot) when !preSnapshot.equals(FsWriter.textBefore(path)) ->
+                    HeldFiles.write(path, preSnapshot);
+            case CommittedOp.Updated _ -> {
+                // The write itself was refused, so the file is as it was and the one back would be refused too.
             }
             case CommittedOp.Deleted(var path, var backup) -> HeldFiles.rename(backup, path);
         }
@@ -532,13 +533,11 @@ final class FsPatchApplier {
         private final Map<Path, Optional<String>> textAfter = new HashMap<>();
 
         boolean exists(Path file) {
-            var planned = textAfter.get(file);
-            return planned == null ? Files.exists(file) : planned.isPresent();
+            return textAfter.containsKey(file) ? textAfter.get(file).isPresent() : Files.exists(file);
         }
 
         LoadedFile load(Path file) {
-            var planned = textAfter.get(file);
-            return planned == null ? FsSupport.loadEditableFile(file) : LoadedFile.ok(planned.orElseThrow());
+            return textAfter.containsKey(file) ? LoadedFile.ok(textAfter.get(file).orElseThrow()) : FsSupport.loadEditableFile(file);
         }
 
         void write(Path file, String text) {

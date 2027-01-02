@@ -814,9 +814,14 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
         assumeFalse(Files.isWritable(locked), "chmod stops no one here, as for root");
         Files.setPosixFilePermissions(Files.createDirectory(workspace.resolve("locked")), PosixFilePermissions.fromString("r-xr-xr-x"));
         var before = contents();
-        var undone = "\n\nWhat to check: The patch passed its checks and stopped at this operation. Every file it had changed by "
-                + "then is back as it was.\n\nHow to retry: Re-read the files the patch touches, then re-send the corrected patch — "
-                + "or make the same change with editFile, which needs no patch grammar.";
+        var undone = """
+
+
+                What to check: The patch passed its checks and stopped at this operation. Every file it had changed by \
+                then is back as it was.
+
+                How to retry: Re-read the files the patch touches, then re-send the corrected patch — \
+                or make the same change with editFile, which needs no patch grammar.""";
 
         assertEquals("Error: applying Update File 'locked.txt' failed: Writing the file failed: locked.txt" + undone,
                 applyPatch(patch(update("writable.txt", "-a\n+b\n"), update("locked.txt", "-a\n+b\n"))));
@@ -872,15 +877,15 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
     }
 
     private static String add(String path, String line) {
-        return "*** Add File: %s\n+%s\n*** End of File\n".formatted(path, line.replace("\n", "\n+"));
+        return "*** Add File: " + path + "\n+" + line.replace("\n", "\n+") + "\n*** End of File\n";
     }
 
     private static String update(String path, String body) {
-        return "*** Update File: %s\n%s*** End of File\n".formatted(path, body);
+        return "*** Update File: " + path + "\n" + body + "*** End of File\n";
     }
 
     private static String delete(String path) {
-        return "*** Delete File: %s\n".formatted(path);
+        return "*** Delete File: " + path + "\n";
     }
 
     /** An op that passes the checks and fails once the ones before it are applied: a file is where it needs a folder. */
