@@ -23,7 +23,8 @@ import java.util.function.Supplier;
 /**
  * Connects the bots of one channel runner, and tries one that fails for a passing reason again, by itself, until it
  * works, its binding no longer wants it or the runner stops (JF-1547). A runner reconciles only at boot and on a save,
- * so without this a bot whose one try met an outage stayed offline until someone saved a setting.
+ * so without this a bot whose one try met an outage stayed offline until someone saved a setting. A bot whose open
+ * connection ended for good goes the same way, once its runner says so ({@link #lost}, JF-1570).
  *
  * <p>Every method but {@link #offline} and {@link #callDespiteRetry} is called under the runner's lock. A retry takes
  * that lock to start and to finish, never while it waits for the network, so neither a stop nor a save waits for one.
@@ -132,6 +133,11 @@ public final class BotConnector<C> {
     void connect(Bot bot, Instant now) {
         var attempt = begin(bot, now);
         if (attempt != null) finish(attempt, open(bot));
+    }
+
+    /** The connection of a wanted bot has ended for good with {@code failure}: the bot is tried again as one that failed. */
+    void lost(Bot bot, Throwable failure) {
+        failed(new Attempt(bot, AppClock.now()), failure);
     }
 
     /** The binding's bot is not wanted any more. */

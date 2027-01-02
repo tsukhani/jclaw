@@ -27,7 +27,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * JF-1547: a Slack bot whose Socket Mode connection cannot be opened is tried again by itself. The SDK's first call,
  * {@code apps.connections.open}, goes to a stand-in; the socket's address it then hands out answers nothing, which the
- * SDK leaves to its own reconnection.
+ * SDK leaves to its own reconnection. JF-1570: so is a connected bot whose SDK has stopped reconnecting; the address it
+ * is handed is {@link SlackSocketStandIn}'s.
  */
 class SlackConnectionRetryTest extends FunctionalTest {
 
@@ -37,16 +38,19 @@ class SlackConnectionRetryTest extends FunctionalTest {
 
     private final HeldBotRetries retries = new HeldBotRetries();
     private SlackWebApiStandIn slack;
+    private SlackSocketStandIn socket;
     private Object savedFirstWait;
     private String appToken;
 
     @BeforeEach
-    void setup() {
+    void setup() throws Exception {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         SlackSocketModeRunner.stop();
         slack = new SlackWebApiStandIn();
         appToken = slack.install("xapp" + "-jf1547-" + System.nanoTime());
+        socket = new SlackSocketStandIn();
+        socket.holdLooks(appToken);
         savedFirstWait = Play.configuration.get(FIRST_WAIT);
         firstWait(50);
     }
@@ -56,6 +60,7 @@ class SlackConnectionRetryTest extends FunctionalTest {
         retries.release();
         SlackSocketModeRunner.stop();
         slack.close();
+        socket.close();
         if (savedFirstWait == null) Play.configuration.remove(FIRST_WAIT);
         else Play.configuration.put(FIRST_WAIT, savedFirstWait);
         Fixtures.deleteDatabase();
@@ -134,11 +139,7 @@ class SlackConnectionRetryTest extends FunctionalTest {
         failingWith("internal_error", 1);
         SlackSocketModeRunner.reconcile();
 
-        Tx.run(() -> {
-            SlackBinding b = SlackBinding.findById(id);
-            b.enabled = false;
-            b.save();
-        });
+        setEnabled(id, false);
 
         retries.fire();
         assertEquals(1, opens());
@@ -187,6 +188,169 @@ class SlackConnectionRetryTest extends FunctionalTest {
         assertEquals(Set.of(), SlackSocketModeRunner.activeBindingIds());
     }
 
+    @Test
+    void aConnectedBotWhoseReconnectSlackAnswersWithAnErrorCodeIsConnectedAgainWithNoSaveAndNoRestart() {
+        var id = connected("slack-dropped");
+
+        dropAndReconnect(refusal("internal_error"));
+
+        socket.awaitConnected(2);
+        AwaitFixture.await().untilAsserted(() ->
+                assertEquals(Set.of(id), SlackSocketModeRunner.activeBindingIds()));
+        assertEquals(3, opens());
+        socket.awaitOpen(1);
+    }
+
+    @Test
+    void theCardSaysADroppedBotIsOfflineUntilItIsConnectedAgain() {
+        retries.hold();
+        var id = connected("slack-dropped-card");
+        assertEquals(JsonNull.INSTANCE, onlyBinding().get("offline"));
+
+        var closed = EventLogger.captureMatchingForTest(
+                e -> e.message().equals("Socket Mode closed for binding " + id), _ -> {
+                    dropAndReconnect(refusal("ratelimited"));
+                    endTheLostConnection();
+                });
+
+        assertEquals(1, closed.size(), "the SDK's own client was not closed");
+        assertEquals(Set.of(), SlackSocketModeRunner.activeBindingIds());
+        assertEquals(List.of(0L, 50L), retries.waits());
+        var offline = onlyBinding().getAsJsonObject("offline");
+        assertEquals("Failed to connect to the Socket Mode endpoint URL (error: ratelimited)",
+                offline.get("reason").getAsString());
+        assertTrue(offline.get("retrying").getAsBoolean());
+
+        retries.fire();
+        assertEquals(Set.of(id), SlackSocketModeRunner.activeBindingIds());
+        assertEquals(JsonNull.INSTANCE, onlyBinding().get("offline"));
+    }
+
+    @Test
+    void aBotWhoseTokenWasRevokedWhileConnectedIsNotTriedAgainAndItsCardAndTheOperatorAreTold() {
+        retries.hold();
+        connected("slack-revoked");
+
+        var sent = alertsSent(() -> {
+            dropAndReconnect(refusal("token_revoked"));
+            endTheLostConnection();
+        });
+
+        assertEquals(List.of(0L), retries.waits(), "a retry was asked for");
+        assertEquals(2, opens());
+        assertEquals(Set.of(), SlackSocketModeRunner.activeBindingIds());
+        var reason = "Failed to connect to the Socket Mode endpoint URL (error: token_revoked)";
+        var offline = onlyBinding().getAsJsonObject("offline");
+        assertEquals(reason, offline.get("reason").getAsString());
+        assertFalse(offline.get("retrying").getAsBoolean());
+        assertEquals(1, sent.size());
+        assertTrue(sent.getFirst().text().endsWith(": " + reason
+                + ". JClaw does not try again: check the bot's settings on the Channels page."), sent.getFirst().text());
+    }
+
+    @Test
+    void noSecondConnectionIsOpenedWhenTheSdkReconnectsByItself() {
+        retries.hold();
+        var id = connected("slack-sdk-reconnects");
+
+        dropAndReconnect(socket.address());
+        socket.awaitConnected(2);
+        socket.look();
+        socket.awaitLooksSurvived(2);
+
+        assertEquals(List.of(), retries.waits());
+        assertEquals(2, opens());
+        assertEquals(Set.of(id), SlackSocketModeRunner.activeBindingIds());
+        socket.awaitOpen(1);
+    }
+
+    @Test
+    void aFailedReconnectTheSdkTriesAgainIsLeftToTheSdk() {
+        retries.hold();
+        var id = connected("slack-sdk-keeps-trying");
+
+        slack.rateLimitingNext(OPEN, 1);
+        dropAndReconnect(socket.address());
+        socket.awaitLooksSurvived(1);
+
+        assertEquals(List.of(), retries.waits());
+        assertEquals(2, opens());
+        assertEquals(Set.of(id), SlackSocketModeRunner.activeBindingIds());
+    }
+
+    @Test
+    void aDroppedBotTurnedOffMeanwhileIsNotConnectedAgain() {
+        retries.hold();
+        var id = connected("slack-dropped-off");
+        dropAndReconnect(refusal("internal_error"));
+        awaitTheSdkGivesUp();
+
+        setEnabled(id, false);
+        SlackSocketModeRunner.reconcile();
+        retries.fire();
+
+        assertEquals(List.of(0L), retries.waits());
+        assertEquals(2, opens());
+        assertEquals(Set.of(), SlackSocketModeRunner.activeBindingIds());
+        assertEquals(JsonNull.INSTANCE, onlyBinding().get("offline"));
+    }
+
+    @Test
+    void aConnectionASaveOpenedInPlaceOfADroppedOneIsKept() {
+        retries.hold();
+        var id = connected("slack-dropped-saved");
+        dropAndReconnect(refusal("internal_error"));
+        awaitTheSdkGivesUp();
+
+        setEnabled(id, false);
+        SlackSocketModeRunner.reconcile();
+        setEnabled(id, true);
+        SlackSocketModeRunner.reconcile();
+        socket.awaitConnected(2);
+        retries.fire();
+
+        assertEquals(List.of(0L), retries.waits());
+        assertEquals(3, opens());
+        assertEquals(Set.of(id), SlackSocketModeRunner.activeBindingIds());
+        assertEquals(JsonNull.INSTANCE, onlyBinding().get("offline"));
+        socket.awaitOpen(1);
+    }
+
+    /** A bot connected to {@link #socket}, which every later connection is sent to as well. */
+    private Long connected(String agentName) {
+        slack.answering(OPEN, socket.address());
+        var id = seed(agentName);
+        SlackSocketModeRunner.reconcile();
+        socket.awaitConnected(1);
+        return id;
+    }
+
+    /** Slack drops the bot, and gives {@code answer} to the one reconnect the SDK then tries. */
+    private void dropAndReconnect(String answer) {
+        var calls = new AtomicInteger();
+        slack.answering(OPEN, _ -> calls.incrementAndGet() == 1 ? answer : socket.address());
+        socket.drop();
+        socket.look();
+    }
+
+    /** Until the end of the connection is held like a retry, with no wait. */
+    private void awaitTheSdkGivesUp() {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(0L), retries.waits()));
+    }
+
+    private void endTheLostConnection() {
+        awaitTheSdkGivesUp();
+        retries.fire();
+    }
+
+    private static void setEnabled(Long id, boolean enabled) {
+        Tx.run(() -> {
+            SlackBinding b = SlackBinding.findById(id);
+            b.enabled = enabled;
+            b.save();
+        });
+    }
+
     private static void firstWait(int ms) {
         Play.configuration.setProperty(FIRST_WAIT, String.valueOf(ms));
     }
@@ -201,9 +365,13 @@ class SlackConnectionRetryTest extends FunctionalTest {
         slack.beforeAnswer(method -> {
             if (!method.equals(OPEN)) return;
             var fails = calls.incrementAndGet() <= failures;
-            slack.answering(OPEN, fails ? "{\"ok\":false,\"error\":\"" + error + "\"}" : OPENED);
+            slack.answering(OPEN, fails ? refusal(error) : OPENED);
             if (!fails) beforeOpening.run();
         });
+    }
+
+    private static String refusal(String error) {
+        return "{\"ok\":false,\"error\":\"" + error + "\"}";
     }
 
     private int opens() {
