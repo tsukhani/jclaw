@@ -721,10 +721,10 @@ describe('Chat page — subagent transcript read-only mode (JCLAW-274)', () => {
   })
 })
 
-describe('Chat page — the Background section (JF-207)', () => {
+describe('Chat page — the Running work section (JF-207)', () => {
   const RESEARCH = { kind: 'SUBAGENT', id: 41, name: 'research', agentName: 'streaming-agent-sub', status: 'RUNNING',
     recordedStatus: 'RUNNING', startedAt: '2026-12-05T07:39:12Z', endedAt: null, elapsedMs: 48_000, outcome: null,
-    stopping: false, childConversationId: 603, childAgentId: 91, taskId: null }
+    stopping: false, chatWaits: false, childConversationId: 603, childAgentId: 91, taskId: null }
   const CRAWL = { ...RESEARCH, kind: 'SCRAPE', id: 7, name: 'https://held.test/', agentName: 'streaming-agent',
     elapsedMs: 2_000, childConversationId: null, childAgentId: null }
   let listing: { running: object[], ended: object[] }
@@ -756,7 +756,7 @@ describe('Chat page — the Background section (JF-207)', () => {
     .findAll(`[data-testid="chat-background-${list}"] > li`)
     .map(li => li.attributes('data-testid')!.replace('chat-background-row-', ''))
 
-  it('docks the rail by itself on a conversation with background work, its Background section listing the work', async () => {
+  it('docks the rail by itself on a conversation with background work, its Running work section listing the work', async () => {
     serveWork()
     const { component } = await openAt(1200)
 
@@ -1559,7 +1559,7 @@ describe('Chat page — subagent announce cards', () => {
     await vm.loadConversation(605)
     await flushPromises()
 
-    // The rail's Background section lists a run only while it runs and for a short while after (D48).
+    // The rail's Running work section lists a run only while it runs and for a short while after (D48).
     const cards = component.findAll('[data-testid="subagent-announce-card"]')
     expect(cards).toHaveLength(2)
     expect(cards[0]!.text()).toContain('background-run')

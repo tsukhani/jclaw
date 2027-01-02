@@ -14,6 +14,7 @@ export function bgItem(over: Partial<BackgroundItem> & Pick<BackgroundItem, 'kin
     elapsedMs: 48_000,
     outcome: null,
     stopping: false,
+    chatWaits: false,
     childConversationId: null,
     childAgentId: null,
     taskId: null,

@@ -171,8 +171,8 @@ describe('Conversations — background work', () => {
       'Nightly scrape | 1 in background',
     ])
     expect(page.findAll('[data-testid="background-badge"]').map((b: DOMWrapper<Element>) => b.attributes('title'))).toEqual([
-      '2 background jobs are still going. Chat lists them under Background.',
-      '1 background job is still going. Chat lists it under Background.',
+      '2 background jobs are still going. Chat lists them under Running work.',
+      '1 background job is still going. Chat lists it under Running work.',
     ])
     expect(page.find('[data-testid="running-count"]').text()).toBe('2')
   })

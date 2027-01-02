@@ -9,6 +9,7 @@ import agents.ToolContext;
 import agents.ToolRegistry;
 import agents.TurnCancellation;
 import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import jobs.ToolRegistrationJob;
@@ -36,6 +37,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
+import services.BackgroundWork;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
@@ -52,6 +54,7 @@ import utils.AppClock;
 import utils.CircuitBreakers;
 import utils.GsonHolder;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -529,6 +532,109 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
             assertEquals("COMPLETED", o.get("status").getAsString());
             assertEquals("BATCH_CHILD_OK", o.get("reply").getAsString());
         }
+    }
+
+    @Test
+    void aChatWaitsForASubagentStartedInTheForegroundUntilItEnds() throws Exception {
+        var gate = new ChildGate();
+        startLlmServer(gate::answer);
+        configureProvider();
+        var parent = createAgent("p-chat-waits", "spawn-provider", "test-model");
+        var conv = ConversationService.create(parent, "web", "u-chat-waits");
+        commitAndReopen();
+
+        var error = new AtomicReference<Throwable>();
+        var thread = spawnerIn(conv.id, parent.id, error, p -> new SubagentSpawnTool().execute("{\"task\":\"go\"}", p));
+        try {
+            assertTrue(gate.asked.await(30, TimeUnit.SECONDS), "the child reached its model");
+            assertEquals(List.of(true), chatWaits(conv.id));
+        } finally {
+            gate.open.countDown();
+        }
+        thread.join(60_000);
+
+        assertNull(error.get());
+        assertEquals(List.of(), chatWaits(conv.id), "the run has ended");
+        assertEquals(Set.of(), SubagentRegistry.awaited());
+    }
+
+    @Test
+    void aChatWaitsForAnAsyncSubagentOnlyWhileAYieldCollectsIt() throws Exception {
+        var gate = new ChildGate();
+        startLlmServer(gate::answer);
+        configureProvider();
+        var parent = createAgent("p-chat-free", "spawn-provider", "test-model");
+        var conv = ConversationService.create(parent, "web", "u-chat-free");
+        commitAndReopen();
+
+        var spawned = new CountDownLatch(1);
+        var collect = new CountDownLatch(1);
+        var error = new AtomicReference<Throwable>();
+        var thread = spawnerIn(conv.id, parent.id, error, p -> {
+            new SubagentSpawnTool().execute("{\"task\":\"go\",\"async\":true}", p);
+            spawned.countDown();
+            assertTrue(collect.await(30, TimeUnit.SECONDS));
+            return new SubagentYieldTool().execute("{\"all\":true}", p);
+        });
+        try {
+            assertTrue(spawned.await(30, TimeUnit.SECONDS));
+            assertTrue(gate.asked.await(30, TimeUnit.SECONDS), "the child reached its model");
+            assertEquals(List.of(false), chatWaits(conv.id), "the turn goes on beside an async run");
+            collect.countDown();
+            AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(true), chatWaits(conv.id)));
+        } finally {
+            collect.countDown();
+            gate.open.countDown();
+        }
+        thread.join(60_000);
+
+        assertNull(error.get());
+        assertEquals(List.of(), chatWaits(conv.id), "the run has ended");
+        assertEquals(Set.of(), SubagentRegistry.awaited());
+    }
+
+    /** A model that answers a child only once {@link #open} is. */
+    private static final class ChildGate {
+        final CountDownLatch asked = new CountDownLatch(1);
+        final CountDownLatch open = new CountDownLatch(1);
+
+        void answer(HttpExchange exchange) throws IOException {
+            asked.countDown();
+            try {
+                open.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+            LlmReplyFixture.send(exchange, simpleResponse("GATED_OK"));
+        }
+    }
+
+    @FunctionalInterface
+    private interface ToolTurn {
+        String run(Agent parent) throws Exception;
+    }
+
+    private static Thread spawnerIn(Long conversationId, Long parentId, AtomicReference<Throwable> error, ToolTurn turn) {
+        return Thread.ofVirtual().start(() -> {
+            try {
+                var parent = Tx.run(() -> (Agent) Agent.findById(parentId));
+                ToolContext.withConversation(conversationId, () -> {
+                    try {
+                        return turn.run(parent);
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+            } catch (Throwable t) {
+                error.set(t);
+            }
+        });
+    }
+
+    /** For each run going in the chat, whether the chat waits for it. */
+    private static List<Boolean> chatWaits(Long conversationId) {
+        return SeparateTx.run(() -> BackgroundWork.of(Conversation.findById(conversationId), AppClock.now(), null)
+                .running().stream().map(BackgroundWork.Item::chatWaits).toList());
     }
 
     @Test

@@ -14,6 +14,7 @@ import play.test.FunctionalTest;
 import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
 import services.ConversationService;
+import services.SubagentRegistry;
 import services.Tx;
 import utils.AppClock;
 
@@ -228,6 +229,21 @@ class ApiConversationsRunningTest extends FunctionalTest {
             var row = JsonParser.parseString(getContent(active)).getAsJsonArray().get(0).getAsJsonObject();
             assertTrue(row.get("running").getAsBoolean());
             assertEquals(2, row.get("backgroundGoing").getAsInt());
+        } finally {
+            ConversationQueue.releaseOwnership(running, gen);
+        }
+    }
+
+    @Test
+    void aRunTheChatsTurnWaitsForIsNotCountedAsBackgroundWork() {
+        var held = runningSubagentIn(running);
+        runningSubagentIn(running);
+        var gen = takeAt(running, TOOK_AT);
+        try (var _ = SubagentRegistry.turnWaitsFor(List.of(held))) {
+            var row = row(running);
+            assertTrue(row.get("running").getAsBoolean());
+            assertEquals(1, row.get("backgroundGoing").getAsInt());
+            assertEquals(List.of(running), ids(GET("/api/conversations?active=true")));
         } finally {
             ConversationQueue.releaseOwnership(running, gen);
         }

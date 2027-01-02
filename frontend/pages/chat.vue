@@ -584,7 +584,7 @@ const {
 // Made after the reset above, so its report for the conversation that opened lands after the frame forgot the last one.
 const btw = useChatBtw({ selectedConvoId, selectedAgentId, shell: chatShell })
 
-// The rail's Background section (JF-207). Its reports to the frame are made here, since the rail slot renders only
+// The rail's Running work section (JF-207). Its reports to the frame are made here, since the rail slot renders only
 // while the rail shows, and once a read has answered for the open conversation, so the frame never docks on a report
 // that only meant "not read yet". An ended row keeps the rail until the operator has seen it.
 const backgroundWork = useChatBackgroundWork(selectedConvoId, computed(() => chatShell.rail.value.shown))
@@ -597,7 +597,7 @@ watch([backgroundWork.loadedFor, backgroundShown, () => backgroundOpenCounts.val
   const parts = backgroundOpenCounts.value
   chatShell.setAvailable('rail', backgroundShown.value, 'background')
   // The toggle shows one number, so when the work stands more than one way their sum leads the name (WCAG 2.5.3).
-  chatShell.setBadge('background', n, parts.length > 1 ? `${n} in the background (${parts.join(', ')})` : parts[0] ?? '')
+  chatShell.setBadge('background', n, parts.length > 1 ? `${n} jobs (${parts.join(', ')})` : parts[0] ?? '')
 })
 
 // The Queue section's reports to the frame, made here since the rail slot renders only while the rail shows, and, as

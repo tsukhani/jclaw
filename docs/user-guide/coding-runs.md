@@ -44,7 +44,7 @@ An amber **ACP · adapter** badge under **detected** means that an adapter is mi
 
 | Where | What you see |
 |---|---|
-| The chat's **Background** section | The run's latest steps. **Open full run** shows them all, and **Stop** ends it. |
+| The chat's **Running work** section | The run's latest steps. **Open full run** shows them all, and **Stop** ends it. |
 | The [Tasks](/tasks) page | For a run that a task started. Open the task's run and look under **Coding runs**. |
 | The [Dashboard](/) | Every run. In **Recent Activity**, choose **Coding runs** and click a name. |
 

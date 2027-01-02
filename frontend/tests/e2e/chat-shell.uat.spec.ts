@@ -13,7 +13,7 @@ import { test, expect } from './helpers'
  * Every /api request is answered in the page, so the spec reads nothing from the instance it runs against and writes
  * nothing to it. The panels fill the slots from those answers as from the server's: requests waiting in the Queue and
  * subagents at work in the background dock the rail, and a transcript of 20 prompts or more, or three screens tall
- * (M1 D41), docks the outline. A change after the load reaches the page as a panel reads again: Background and the
+ * (M1 D41), docks the outline. A change after the load reaches the page as a panel reads again: Running work and the
  * outline on every connect of its /api/events stream, the Queue on its conversation stream's open or `queue` cue. The
  * event sent on the connection moves nothing a check sees, so no case here covers a panel's handler for an event. The
  * load window's cases time a panel's answer.
@@ -133,7 +133,7 @@ const backgroundAnswer = (running: number) => ({
   running: Array.from({ length: running }, (_, i) => ({
     kind: 'SUBAGENT', id: 8001 + i, name: `Check the webhook logs of region ${i + 1}`, agentName: 'main',
     status: 'RUNNING', recordedStatus: 'RUNNING', startedAt: NOW, endedAt: null, elapsedMs: 60_000, outcome: null,
-    stopping: false, childConversationId: null, childAgentId: null, taskId: null,
+    stopping: false, chatWaits: false, childConversationId: null, childAgentId: null, taskId: null,
   })),
 })
 

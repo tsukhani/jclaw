@@ -10,7 +10,7 @@ import { serveConversation } from './conversation-endpoint'
 import { fakeConversationStreams } from './conversation-stream'
 
 /**
- * The Background section on the chat page (JF-207, M1-53, M1-66): work that starts or ends while the rail is out of
+ * The Running work section on the chat page (JF-207, M1-53, M1-66): work that starts or ends while the rail is out of
  * view, when the section is not mounted to count it, lights its folded header's unseen dot once the rail shows again.
  */
 
@@ -38,7 +38,7 @@ afterAll(() => {
 const CONVO = 611
 const RESEARCH = { kind: 'SUBAGENT', id: 41, name: 'research', agentName: 'main-sub-41', status: 'RUNNING',
   recordedStatus: 'RUNNING', startedAt: '2026-12-05T07:39:12Z', endedAt: null, elapsedMs: 48_000, outcome: null,
-  stopping: false, childConversationId: 603, childAgentId: 91, taskId: null }
+  stopping: false, chatWaits: false, childConversationId: 603, childAgentId: 91, taskId: null }
 const CRAWL = { ...RESEARCH, kind: 'SCRAPE', id: 7, name: 'https://held.test/', agentName: 'main',
   elapsedMs: 2_000, childConversationId: null, childAgentId: null }
 const DIGEST = { ...RESEARCH, kind: 'TASK', id: 12, name: 'Nightly digest', agentName: 'main',
@@ -117,7 +117,7 @@ describe('Chat page — Background work that arrives while the rail is closed', 
     await changeWhileClosed(component, { running: [RESEARCH, CRAWL, DIGEST], ended: [] }, '3')
     await reopenRail(component)
 
-    expect(count(component)).toBe('3 running')
+    expect(count(component)).toBe('3')
     expect(dot(component)).toBe(true)
     expect(toggleName(component)).toContain(', new since you last looked')
   })
@@ -131,7 +131,7 @@ describe('Chat page — Background work that arrives while the rail is closed', 
     await changeWhileClosed(component, { running: [RESEARCH], ended: [failed] }, '1')
     await reopenRail(component)
 
-    expect(count(component)).toBe('1 running · 1 just ended1 running · 1 ended')
+    expect(count(component)).toBe('1 · 1 just ended1 · 1 ended')
     expect(dot(component)).toBe(true)
   })
 
@@ -199,7 +199,7 @@ describe('Chat page — the closed rail\'s toggle counts the Background work', (
     const component = await openNarrow()
 
     expect(badge(component)).toBe('3')
-    expect(toggle(component)).toBe('Show activity: 3 in the background (1 running, 1 waiting, 1 paused)')
+    expect(toggle(component)).toBe('Show activity: 3 jobs (1 running, 1 waiting, 1 paused)')
   })
 
   it('renames it when a running scrape pauses, though the count holds', async () => {
@@ -208,7 +208,7 @@ describe('Chat page — the closed rail\'s toggle counts the Background work', (
     listing = { running: [RESEARCH, { ...CRAWL, status: 'PAUSED', recordedStatus: 'PAUSED' }], ended: [] }
     emitBus('conversation.background_work', { conversationId: CONVO })
 
-    await vi.waitFor(() => expect(toggle(component)).toBe('Show activity: 2 in the background (1 running, 1 paused)'))
+    await vi.waitFor(() => expect(toggle(component)).toBe('Show activity: 2 jobs (1 running, 1 paused)'))
     expect(badge(component)).toBe('2')
   })
 })

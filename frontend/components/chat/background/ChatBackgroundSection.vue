@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// The Activity rail's Background section (JF-207, M1-53..M1-58 and M1-73): the conversation's subagent runs, coding
-// runs, scrape jobs and task runs, each with its status, elapsed time and Stop. An ended row moves under "Just ended"
-// with its outcome, and leaves once it has been in view for ten seconds with the pointer and focus outside the
-// section, so a failure is never pulled from under the operator nor gone before they saw it (D48, F5). The transcript's
-// own cards stay the record.
+// The Activity rail's "Running work" section (JF-207, M1-53..M1-58 and M1-73): the conversation's subagent runs, coding
+// runs, scrape jobs and task runs, each with its status, elapsed time and Stop, and whether the chat waits for it
+// (JF-1847). An ended row moves under "Just ended" with its outcome, and leaves once it has been in view for ten
+// seconds with the pointer and focus outside the section, so a failure is never pulled from under the operator nor
+// gone before they saw it (D48, F5). The transcript's own cards stay the record.
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import {
   ChevronDownIcon,
@@ -21,7 +21,7 @@ import ChatBackgroundName from '~/components/chat/background/ChatBackgroundName.
 import {
   formatElapsed,
   KIND_WORD,
-  openCounts,
+  openCountsUnderTitle,
   type BackgroundKind,
   type BackgroundRow,
   type BackgroundStatus,
@@ -53,14 +53,14 @@ const running = computed(() => props.work.running.value)
 const ended = computed(() => props.work.ended.value)
 
 const count = computed(() => {
-  const parts = openCounts(running.value)
+  const parts = openCountsUnderTitle(running.value)
   if (ended.value.length) parts.push(`${ended.value.length} just ended`)
   return parts.join(' · ')
 })
 // The 288 px rail keeps the title whole (F26): it names only the first way open work stands, as each row says its own
 // Waiting or Paused, and says "ended".
 const countShort = computed(() => {
-  const parts = openCounts(running.value).slice(0, 1)
+  const parts = openCountsUnderTitle(running.value).slice(0, 1)
   if (ended.value.length) parts.push(`${ended.value.length} ended`)
   const short = parts.join(' · ')
   return short === count.value ? undefined : short
@@ -212,7 +212,7 @@ const REACHES_TIP = 'relative before:absolute before:-top-2 before:bottom-0 befo
   <ChatRailSection
     ref="sectionRef"
     name="background"
-    title="Background"
+    title="Running work"
     :icon="CpuChipIcon"
     :count="count"
     :count-short="countShort"
@@ -225,7 +225,7 @@ const REACHES_TIP = 'relative before:absolute before:-top-2 before:bottom-0 befo
   >
     <ul
       v-if="running.length"
-      aria-label="Running background work"
+      aria-label="Running work"
       data-testid="chat-background-running"
       class="px-2 space-y-0.5"
     >
@@ -312,6 +312,13 @@ const REACHES_TIP = 'relative before:absolute before:-top-2 before:bottom-0 befo
           </button>
         </div>
         <p
+          v-if="row.chatWaits"
+          data-testid="chat-background-chat-waits"
+          class="mt-0.5 pl-6 text-xs text-fg-primary"
+        >
+          Chat is waiting
+        </p>
+        <p
           v-if="row.status === 'PAUSED' && row.outcome"
           data-testid="chat-background-paused-reason"
           class="pl-6 text-xs text-fg-muted break-words"
@@ -345,7 +352,7 @@ const REACHES_TIP = 'relative before:absolute before:-top-2 before:bottom-0 befo
         Just ended
       </h4>
       <ul
-        aria-label="Background work that just ended"
+        aria-label="Work that just ended"
         data-testid="chat-background-ended"
         class="px-2 space-y-0.5"
       >

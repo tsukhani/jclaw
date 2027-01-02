@@ -10,7 +10,7 @@ export const SUBAGENT_STATUS_BADGE: Record<SubagentRunStatus, string> = {
   TIMEOUT: 'bg-orange-100 dark:bg-orange-400/10 text-orange-700 dark:text-orange-400 border-orange-300 dark:border-orange-400/20',
 }
 
-/** The badge's text colour alone, for the chat's Background section, whose ended rows lead with their outcome word. */
+/** The badge's text colour alone, for the chat's Running work section, whose ended rows lead with their outcome word. */
 export const SUBAGENT_STATUS_TEXT = Object.fromEntries(
   Object.entries(SUBAGENT_STATUS_BADGE).map(([status, classes]) =>
     [status, classes.split(' ').filter(c => /^(dark:)?text-/.test(c)).join(' ')]),

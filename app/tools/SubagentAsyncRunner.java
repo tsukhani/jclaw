@@ -277,7 +277,9 @@ final class SubagentAsyncRunner {
         }
         var stop = new CompletableFuture<Void>();
         var relay = SubagentChatBridge.relayActivity(List.of(runId), SubagentChatBridge.ACTIVITY_RELAY_INTERVAL);
-        try (var _ = SubagentRegistry.waitingOn(List.of(runId)); var _ = ToolContext.onCancel(() -> stop.complete(null))) {
+        try (var _ = SubagentRegistry.waitingOn(List.of(runId));
+             var _ = SubagentRegistry.turnWaitsFor(List.of(runId));
+             var _ = ToolContext.onCancel(() -> stop.complete(null))) {
             var outcome = awaitOutcomeFuture(pending.outcome(), stop);
             if (outcome == null || ToolContext.cancelled()) {
                 ASYNC_OUTCOMES.put(runId, pending);
@@ -317,7 +319,9 @@ final class SubagentAsyncRunner {
         var stop = new CompletableFuture<Void>();
         var stopped = false;
         var relay = SubagentChatBridge.relayActivity(runIds, SubagentChatBridge.ACTIVITY_RELAY_INTERVAL);
-        try (var _ = SubagentRegistry.waitingOn(runIds); var _ = ToolContext.onCancel(() -> stop.complete(null))) {
+        try (var _ = SubagentRegistry.waitingOn(runIds);
+             var _ = SubagentRegistry.turnWaitsFor(List.copyOf(claimed.keySet()));
+             var _ = ToolContext.onCancel(() -> stop.complete(null))) {
             for (var runId : runIds) {
                 var pending = claimed.get(runId);
                 if (pending == null) {

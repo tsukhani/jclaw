@@ -86,7 +86,7 @@ final class SubagentSyncRunner {
             }
         });
 
-        try {
+        try (var _ = SubagentRegistry.turnWaitsFor(List.of(runId))) {
             int ceilingSeconds = ConfigService.getInt(SubagentSpawnTool.MAX_WALLCLOCK_KEY,
                     SubagentSpawnTool.DEFAULT_MAX_WALLCLOCK_SECONDS);
             return awaitFuture(future, timeoutSeconds, ceilingSeconds, runId);

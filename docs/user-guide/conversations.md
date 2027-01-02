@@ -45,10 +45,10 @@ Busy conversations move to a **Running** section at the top, and go back when th
 | Label | Meaning |
 |---|---|
 | **Running 1:05** | An agent has been working on a reply for this long. |
-| **2 in background** | Two jobs continue after the reply, such as subagents, coding runs, scrapes or tasks. |
+| **2 in background** | Two jobs go on without the chat, such as subagents, coding runs, scrapes or tasks. |
 | **Waiting for you** | A coding run wants to change JClaw's own files, or an MCP server asks you something. Open the conversation to answer before the time runs out. |
 
-To stop a job, open the conversation and use the [Background](/guide#chat) section in Chat.
+To stop a job, open the conversation and use the [Running work](/guide#chat-running-work) section in Chat.
 
 ## See a conversation's details {#view-details}
 

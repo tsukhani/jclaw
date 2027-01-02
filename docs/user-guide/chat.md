@@ -160,9 +160,11 @@ Point at a reply, then at its **tok/s** label. The card shows the tokens read an
 
 For the whole conversation, point at the meter at the top right.
 
-## Background work
+## Running work {#running-work}
 
-Subagents, coding runs, page scrapes and tasks that belong to the conversation show under **Background** in the **Activity** panel. **Stop** ends one of them and nothing else. Stopping a coding run asks first.
+Subagents, coding runs, page scrapes and tasks that belong to the conversation show under **Running work** in the **Activity** panel. **Stop** ends one of them and nothing else. Stopping a coding run asks first.
+
+**Chat is waiting** means that the reply cannot go on until that subagent or coding run ends. Stopping the reply, or using **Run now** on another message, can stop that run too. Work without this line goes on by itself.
 
 Click the arrow on a subagent or coding run to see its latest steps. **Open full run** opens its own conversation. You can read that conversation but not write in it.
 

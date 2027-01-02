@@ -8,7 +8,7 @@ Ask in [Chat](/chat), in your own words:
 
 > "Spawn a subagent to research standing desks under $500, then summarize."
 
-Your agent picks the settings. By default it waits for the subagent and then carries on with the reply. While the subagent works, it has a row in the chat's **Background** section.
+Your agent picks the settings. By default it waits for the subagent and then carries on with the reply. While the subagent works, it has a row in the chat's **Running work** section, which says **Chat is waiting**.
 
 A subagent is a copy of the agent that starts it, with the same limits. It makes its own model calls, so it costs tokens like any other turn.
 
@@ -126,7 +126,7 @@ No subagent runs longer than 30 minutes, however busy. This covers coding runs t
 
 | Where | What you can do |
 |---|---|
-| **Background**, in the chat | Follow this chat's subagents, open one with **Open full run**, or press **Stop**. |
+| **Running work**, in the chat | Follow this chat's subagents, open one with **Open full run**, or press **Stop**. |
 | The [Subagents](/subagents) page | See every run of every agent. Use **View transcript**, **Quick preview** or **Kill run**. |
 | `/subagent`, in a chat | List, read or stop runs by typing. |
 

@@ -128,8 +128,9 @@ public class ApiConversationsController extends Controller {
                                            + "absent while none runs, and while a notice holds it")
                                    String runningSince,
                                    @Schema(description = "How many items of its background work are going: subagent, "
-                                           + "coding and task runs running, scrape jobs waiting or running; paused and "
-                                           + "interrupted scrape jobs are left out")
+                                           + "coding and task runs running, scrape jobs waiting or running; runs its "
+                                           + "own turn waits for and paused and interrupted scrape jobs are left "
+                                           + "out")
                                    int backgroundGoing,
                                    @Schema(description = "How many questions wait on the operator in it: coding runs "
                                            + "asking to edit JClaw's own files and MCP servers' forms; absent while "
@@ -496,7 +497,7 @@ public class ApiConversationsController extends Controller {
 
     /** List rows for {@code convos}, in their order, with each row's counts, tags and links fetched a chunk at a time. */
     private static List<Map<String, Object>> rowsOf(List<Conversation> convos) {
-        var going = BackgroundWork.goingByConversation(RequestPrincipal.scopedAgentId(null));
+        var going = BackgroundWork.unattendedByConversation(RequestPrincipal.scopedAgentId(null));
         return InListChunks.lookup(convos, chunk -> rowsOfChunk(chunk, going));
     }
 

@@ -36,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
@@ -176,15 +177,15 @@ class BackgroundWorkTest extends UnitTest {
         assertEquals(NOW.toString(), listing.asOf());
         assertEquals(List.of(
                 new Item(Kind.SCRAPE, paused, "https://paused.test/", agent.name, Status.PAUSED, "PAUSED",
-                        NOW.minusSeconds(300).toString(), null, 12_000, null, false, null, null, null),
+                        NOW.minusSeconds(300).toString(), null, 12_000, null, false, false, null, null, null),
                 new Item(Kind.SUBAGENT, subagent, "research", helper.name, Status.RUNNING, "RUNNING",
-                        NOW.minusSeconds(120).toString(), null, 120_000, null, false, helperChat, helper.id, null),
+                        NOW.minusSeconds(120).toString(), null, 120_000, null, false, false, helperChat, helper.id, null),
                 new Item(Kind.SCRAPE, crawling, "https://crawling.test/", agent.name, Status.RUNNING, "RUNNING",
-                        NOW.minusSeconds(90).toString(), null, 45_000, null, false, null, null, null),
+                        NOW.minusSeconds(90).toString(), null, 45_000, null, false, false, null, null, null),
                 new Item(Kind.CODING, coding, coder.name, coder.name, Status.RUNNING, "RUNNING",
-                        NOW.minusSeconds(60).toString(), null, 60_000, null, false, coderChat, coder.id, null),
+                        NOW.minusSeconds(60).toString(), null, 60_000, null, false, false, coderChat, coder.id, null),
                 new Item(Kind.TASK, taskRun, "nightly-digest", agent.name, Status.RUNNING, "RUNNING",
-                        NOW.minusSeconds(10).toString(), null, 10_000, null, false, null, null, task)),
+                        NOW.minusSeconds(10).toString(), null, 10_000, null, false, false, null, null, task)),
                 listing.running());
         assertEquals(List.of(), listing.ended());
     }
@@ -212,9 +213,9 @@ class BackgroundWorkTest extends UnitTest {
 
         assertEquals(List.of(
                 new Item(Kind.CODING, legacyCoding, coder.name, coder.name, Status.RUNNING, "RUNNING",
-                        NOW.minusSeconds(60).toString(), null, 60_000, null, false, coderChat, coder.id, null),
+                        NOW.minusSeconds(60).toString(), null, 60_000, null, false, false, coderChat, coder.id, null),
                 new Item(Kind.SUBAGENT, nativeRun, helper.name, helper.name, Status.RUNNING, "RUNNING",
-                        NOW.minusSeconds(30).toString(), null, 30_000, null, false, helperChat, helper.id, null)),
+                        NOW.minusSeconds(30).toString(), null, 30_000, null, false, false, helperChat, helper.id, null)),
                 listing.running());
     }
 
@@ -936,6 +937,103 @@ class BackgroundWorkTest extends UnitTest {
         assertEquals(List.of(id + " " + asked), running.stream().map(i -> i.id() + " " + i.startedAt()).toList());
     }
 
+    // ==================== the runs a chat waits for (JF-1847) ====================
+
+    @Test
+    void onlyARunTheTurnWaitsForSaysTheChatWaitsAndOnlyWhileTheWaitLasts() {
+        var agent = agent("bw-wait");
+        var helper = agent("bw-wait-helper");
+        var chat = chat(agent, "web", null);
+        var helperChat = chat(helper, "subagent", null);
+        var held = subagentRun(agent, helper, chat, helperChat, r -> r.startedAt = NOW.minusSeconds(60));
+        var free = subagentRun(agent, helper, chat, helperChat, r -> r.startedAt = NOW.minusSeconds(30));
+        var done = subagentRun(agent, helper, chat, helperChat, r -> {
+            r.status = SubagentRun.Status.COMPLETED;
+            r.endedAt = NOW.minusSeconds(1);
+        });
+
+        try (var _ = SubagentRegistry.turnWaitsFor(List.of(held, done))) {
+            assertEquals(List.of(held + " true", free + " false"), waits(listing(chat, EVERYONE).running()));
+            assertEquals(List.of(done + " false"), waits(listing(chat, EVERYONE).ended()), "an ended run holds nothing up");
+        }
+
+        assertEquals(List.of(held + " false", free + " false"), waits(listing(chat, EVERYONE).running()));
+    }
+
+    @Test
+    void aRunTwoOverlappingWaitsHoldIsWaitedForUntilTheLastEnds() {
+        var agent = agent("bw-overlap");
+        var helper = agent("bw-overlap-helper");
+        var chat = chat(agent, "web", null);
+        var held = subagentRun(agent, helper, chat, chat(helper, "subagent", null), _ -> {});
+
+        try (var _ = SubagentRegistry.turnWaitsFor(List.of(held))) {
+            try (var _ = SubagentRegistry.turnWaitsFor(List.of(held))) {
+                assertEquals(List.of(held + " true"), waits(listing(chat, EVERYONE).running()));
+            }
+            assertEquals(List.of(held + " true"), waits(listing(chat, EVERYONE).running()));
+        }
+
+        assertEquals(List.of(held + " false"), waits(listing(chat, EVERYONE).running()));
+    }
+
+    @Test
+    void aWaitIsAnnouncedAsItStartsAndAsItEndsForARunStillWorking() {
+        var agent = agent("bw-wait-bus");
+        var helper = agent("bw-wait-bus-helper");
+        var chat = chat(agent, "web", null);
+        var helperChat = chat(helper, "subagent", null);
+        var working = subagentRun(agent, helper, chat, helperChat, _ -> {});
+        var finishing = subagentRun(agent, helper, chat, helperChat, _ -> {});
+        var finishes = new CompletableFuture<Void>();
+        SubagentRegistry.register(working, new CompletableFuture<>());
+        SubagentRegistry.register(finishing, finishes);
+        var heard = listen(Set.of(chat));
+        try {
+            try (var _ = SubagentRegistry.turnWaitsFor(List.of(working))) {
+                awaitHeard(heard, "the wait starts", chat + " SUBAGENT " + working + " RUNNING");
+            }
+            awaitHeard(heard, "the turn stops waiting for a run that goes on", chat + " SUBAGENT " + working + " RUNNING",
+                    chat + " SUBAGENT " + working + " RUNNING");
+
+            try (var _ = SubagentRegistry.turnWaitsFor(List.of(finishing))) {
+                finishes.complete(null);
+            }
+            try (var _ = SubagentRegistry.turnWaitsFor(List.of(working))) {
+                awaitHeard(heard, "a finished run's wait ends unannounced, as the write of its end says so",
+                        chat + " SUBAGENT " + working + " RUNNING", chat + " SUBAGENT " + working + " RUNNING",
+                        chat + " SUBAGENT " + finishing + " RUNNING", chat + " SUBAGENT " + working + " RUNNING");
+            }
+        } finally {
+            heard.stop().run();
+            SubagentRegistry.unregister(working);
+            SubagentRegistry.unregister(finishing);
+        }
+    }
+
+    @Test
+    void theUnattendedCountLeavesOutTheRunsAChatsTurnWaitsFor() {
+        var agent = agent("bw-unattended");
+        var helper = agent("bw-unattended-helper");
+        var helperChat = chat(helper, "subagent", null);
+        var mixed = chat(agent, "web", null);
+        var onlyHeld = chat(agent, "web", "bw-only-held");
+        var heldBesideOthers = subagentRun(agent, helper, mixed, helperChat, _ -> {});
+        subagentRun(agent, helper, mixed, helperChat, _ -> {});
+        scrapeJob(agent, mixed, "https://unattended.test/", j -> j.state = ScrapeJob.State.RUNNING);
+        var heldAlone = subagentRun(agent, helper, onlyHeld, helperChat, _ -> {});
+        var chats = List.of(mixed, onlyHeld);
+
+        try (var _ = SubagentRegistry.turnWaitsFor(List.of(heldBesideOthers, heldAlone))) {
+            assertEquals(Map.of(mixed, 2), unattended(chats, EVERYONE));
+            assertEquals(Map.of(mixed, 2), unattended(chats, agent.id));
+            assertEquals(Map.of(), unattended(chats, helper.id), "another agent's work is not the caller's to count");
+            assertEquals(Map.of(mixed, 3, onlyHeld, 1), going(chats, EVERYONE), "both chats still count as active");
+        }
+
+        assertEquals(Map.of(mixed, 3, onlyHeld, 1), unattended(chats, EVERYONE));
+    }
+
     // ==================== fixtures ====================
 
     private Agent agent(String prefix) {
@@ -958,6 +1056,16 @@ class BackgroundWorkTest extends UnitTest {
         var all = Tx.run(() -> BackgroundWork.goingByConversation(owner));
         return chats.stream().filter(all::containsKey)
                 .collect(Collectors.toUnmodifiableMap(Function.identity(), all::get, (_, last) -> last));
+    }
+
+    private static Map<Long, Integer> unattended(List<Long> chats, Long owner) {
+        var all = Tx.run(() -> BackgroundWork.unattendedByConversation(owner));
+        return chats.stream().filter(all::containsKey)
+                .collect(Collectors.toUnmodifiableMap(Function.identity(), all::get, (_, last) -> last));
+    }
+
+    private static List<String> waits(List<Item> items) {
+        return items.stream().map(i -> i.id() + " " + i.chatWaits()).toList();
     }
 
     private static BackgroundWork.Listing listing(Long chat, Long owner) {

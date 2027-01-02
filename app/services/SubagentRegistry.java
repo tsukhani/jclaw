@@ -96,6 +96,12 @@ public final class SubagentRegistry {
     /** Each run another run is waiting on, mapped to the waiting run, while it waits (JCLAW-1564). */
     private static final Map<Long, Long> WAITING_ON = new ConcurrentHashMap<>();
 
+    /**
+     * How many waits hold each run a turn cannot go on without ({@link #turnWaitsFor}). A stopped yield hands its runs
+     * back before its wait closes, so the next yield's wait on one can overlap it.
+     */
+    private static final Map<Long, Integer> AWAITED = new ConcurrentHashMap<>();
+
     /** The run a child's own thread executes, bound by {@link #callAsRun} for the thread's whole life. */
     private static final ScopedValue<RunScope> CURRENT_RUN = ScopedValue.newInstance();
 
@@ -228,6 +234,37 @@ public final class SubagentRegistry {
         if (waiter == null) return () -> {};
         children.forEach(child -> WAITING_ON.put(child, waiter.runId()));
         return () -> children.forEach(child -> WAITING_ON.remove(child, waiter.runId()));
+    }
+
+    /**
+     * While open, a turn cannot go on until {@code runs} end: {@link #awaited} names them, and their chat is told as it
+     * opens and closes (JF-1847). Unlike {@link #waitingOn}, never opened by an async run's own thread, whose chat goes
+     * on. Call it outside a transaction.
+     */
+    @MustBeClosed
+    public static Waiting turnWaitsFor(List<Long> runs) {
+        runs.forEach(run -> AWAITED.merge(run, 1, Integer::sum));
+        BackgroundWork.announceRuns(runs);
+        return () -> {
+            runs.forEach(run -> AWAITED.computeIfPresent(run, (_, waits) -> waits == 1 ? null : waits - 1));
+            // A run that ended is announced as its end is written.
+            BackgroundWork.announceRuns(runs.stream().filter(SubagentRegistry::stillWorking).toList());
+        };
+    }
+
+    private static boolean stillWorking(Long runId) {
+        var entry = ACTIVE.get(runId);
+        return entry != null && !entry.future().isDone();
+    }
+
+    /** The runs a turn waits for now: one it started in the foreground, or one its {@code subagent_yield} collects. */
+    public static Set<Long> awaited() {
+        return Set.copyOf(AWAITED.keySet());
+    }
+
+    /** Whether {@link #awaited} names {@code runId}. */
+    public static boolean isAwaited(Long runId) {
+        return AWAITED.containsKey(runId);
     }
 
     /**

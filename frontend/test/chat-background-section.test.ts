@@ -15,7 +15,7 @@ import { FakeEventSource, fakeConversationStreams } from './conversation-stream'
 import { stubScrollBoxes } from './scroll-box'
 
 /**
- * The Activity rail's Background section (JF-207, M1-53..M1-58, M1-73), mounted on the real composable with GET
+ * The Activity rail's Running work section (JF-207, M1-53..M1-58, M1-73), mounted on the real composable with GET
  * /api/conversations/601/background-work and each kind's Stop endpoint registered, as the chat page drives it.
  */
 
@@ -116,10 +116,10 @@ describe('ChatBackgroundSection — the list', () => {
     serve([research, crawl])
     const w = await mountSection()
 
-    expect(w.find('h3').text()).toContain('Background')
-    expect(count(w)).toBe('2 running')
-    expect(w.find('[data-testid="chat-rail-section-background-count"]').text()).toBe('2 running')
-    expect(w.find('[data-testid="chat-background-running"]').attributes('aria-label')).toBe('Running background work')
+    expect(w.find('h3').text()).toContain('Running work')
+    expect(count(w)).toBe('2')
+    expect(w.find('[data-testid="chat-rail-section-background-count"]').text()).toBe('2')
+    expect(w.find('[data-testid="chat-background-running"]').attributes('aria-label')).toBe('Running work')
     expect(rowKeys(w, 'running')).toEqual(['SUBAGENT#41', 'SCRAPE#7'])
     expect(row(w, 'SUBAGENT#41').find('[data-testid="chat-background-name"]').text()).toBe('research')
     // No hover-only text: a native title has no focus or touch path to it.
@@ -150,14 +150,29 @@ describe('ChatBackgroundSection — the list', () => {
     expect(posts).toEqual(['/api/scrape-jobs/7/cancel'])
     expect(rowKeys(w, 'running')).toEqual(['SUBAGENT#41'])
     expect(w.find('h4').text()).toBe('Just ended')
-    expect(w.find('[data-testid="chat-background-ended"]').attributes('aria-label')).toBe('Background work that just ended')
+    expect(w.find('[data-testid="chat-background-ended"]').attributes('aria-label')).toBe('Work that just ended')
     const ended = row(w, 'SCRAPE#7')
     expect(ended.find('[data-testid="chat-background-name"]').text()).toBe('Scrape: held.test')
     expect(ended.find('[data-testid="chat-background-outcome-word"]').text()).toBe('Stopped')
     expect(parts(ended.find('p').element)).toBe('Stopped · 1:37')
     expect(ended.find('[data-testid="chat-background-outcome"]').text()).toBe('stopped on request')
     expect(ended.find('[data-testid="chat-background-stop"]').exists()).toBe(false)
-    expect(count(w)).toBe('1 running · 1 just ended')
+    expect(count(w)).toBe('1 · 1 just ended')
+  })
+
+  it('says that the chat is waiting on the run it waits for, until the wait ends, and on no other row', async () => {
+    serve([{ ...hook, chatWaits: true }, research])
+    const w = await mountSection()
+    const line = (key: string) => row(w, key).find('[data-testid="chat-background-chat-waits"]')
+
+    expect(line('CODING#418').text()).toBe('Chat is waiting')
+    expect(metaLine(w, 'CODING#418')).toBe('Coding run · Running 4:12 Stop')
+    expect(line('SUBAGENT#41').exists()).toBe(false)
+
+    serve([hook, research])
+    bus.handlers.filter(b => b.type === 'conversation.background_work').forEach(b => b.handler({ conversationId: 601 }, b.type))
+    await vi.waitFor(() => expect(line('CODING#418').exists()).toBe(false))
+    expect(rowKeys(w, 'running')).toEqual(['CODING#418', 'SUBAGENT#41'])
   })
 
   it('names each outcome in its own word', async () => {
@@ -184,8 +199,8 @@ describe('ChatBackgroundSection — the list', () => {
     const w = await mountSection()
     const section = w.findComponent(ChatRailSection)
 
-    expect(section.props('count')).toBe('4 running · 3 just ended')
-    expect(section.props('countShort')).toBe('4 running · 3 ended')
+    expect(section.props('count')).toBe('4 · 3 just ended')
+    expect(section.props('countShort')).toBe('4 · 3 ended')
   })
 
   it('shows work that waits or is paused as such, and a scrape winding down as stopping, with no Stop', async () => {
@@ -200,7 +215,7 @@ describe('ChatBackgroundSection — the list', () => {
     ])
     const w = await mountSection()
 
-    expect(count(w)).toBe('1 running · 1 waiting · 2 paused')
+    expect(count(w)).toBe('1 · 1 waiting · 2 paused')
     expect(metaLine(w, 'SCRAPE#9')).toBe('Scrape · Waiting Stop')
     expect(row(w, 'SCRAPE#9').find('[data-testid="chat-background-elapsed"]').exists()).toBe(false)
     expect(metaLine(w, 'SCRAPE#8')).toBe('Scrape · Paused 1:01 Stop')
@@ -224,7 +239,7 @@ describe('ChatBackgroundSection — the list', () => {
     expect(section.props('countShort')).toBe('2 paused · 1 ended')
   })
 
-  // F26: in the 288 px rail the full count ran past the title's room ("3 running · 1 waiting · …"), and each row
+  // F26: in the 288 px rail the full count ran past the title's room ("3 · 1 waiting · …"), and each row
   // still says Waiting or Paused, as the Queue's narrow count drops "· 1 paused".
   it('counts only the first way open work stands in the narrow rail', async () => {
     const queued = bgItem({ kind: 'SCRAPE', id: 9, name: 'https://queued.test/', status: 'WAITING', recordedStatus: 'PENDING', elapsedMs: 0 })
@@ -236,11 +251,11 @@ describe('ChatBackgroundSection — the list', () => {
       return [section.props('count'), section.props('countShort')]
     }
 
-    expect(await counts([crawl, digest, hook, queued, paused], [])).toEqual(['3 running · 1 waiting · 1 paused', '3 running'])
-    expect(await counts([crawl, queued, paused], [done])).toEqual(['1 running · 1 waiting · 1 paused · 1 just ended', '1 running · 1 ended'])
+    expect(await counts([crawl, digest, hook, queued, paused], [])).toEqual(['3 · 1 waiting · 1 paused', '3'])
+    expect(await counts([crawl, queued, paused], [done])).toEqual(['1 · 1 waiting · 1 paused · 1 just ended', '1 · 1 ended'])
     expect(await counts([queued, paused], [])).toEqual(['1 waiting · 1 paused', '1 waiting'])
     expect(await counts([paused], [])).toEqual(['1 paused', undefined])
-    expect(await counts([crawl, digest], [])).toEqual(['2 running', undefined])
+    expect(await counts([crawl, digest], [])).toEqual(['2', undefined])
   })
 
   // jsdom lays nothing out, so this pins the classes the review's browser run measured: in the 288 px rail under

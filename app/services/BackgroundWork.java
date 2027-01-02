@@ -99,6 +99,8 @@ public final class BackgroundWork {
      *                            or is paused, or when its kind recorded nothing
      * @param stopping            a stop was asked for and the work is winding down: a scrape job finishes the
      *                            fetches in flight
+     * @param chatWaits           the conversation's turn cannot go on until this run ends, so it does not run in the
+     *                            background (JF-1847); never true of an ended run, a scrape job or a task run
      * @param childConversationId the run's transcript, for a subagent or coding run
      * @param childAgentId        the agent the run ran as, for a subagent or coding run
      * @param taskId              the task, for a task run
@@ -107,7 +109,7 @@ public final class BackgroundWork {
     @SuppressWarnings("java:S107")
     public record Item(Kind kind, Long id, String name, @Nullable String agentName, Status status,
                        String recordedStatus, String startedAt, @Nullable String endedAt, long elapsedMs,
-                       @Nullable String outcome, boolean stopping,
+                       @Nullable String outcome, boolean stopping, boolean chatWaits,
                        @Nullable Long childConversationId, @Nullable Long childAgentId, @Nullable Long taskId) {}
 
     /**
@@ -177,6 +179,24 @@ public final class BackgroundWork {
         return going;
     }
 
+    /**
+     * {@link #goingByConversation} without the runs a conversation's own turn waits for (JF-1847): the work that goes
+     * on without the chat. Must run inside a JPA transaction.
+     */
+    public static Map<Long, Integer> unattendedByConversation(@Nullable Long owner) {
+        var going = goingByConversation(owner);
+        var awaited = SubagentRegistry.awaited();
+        if (awaited.isEmpty() || going.isEmpty()) return going;
+        JPA.em().createQuery("SELECT r FROM SubagentRun r JOIN FETCH r.parentConversation"
+                        + " WHERE r.status = :running AND r.id IN :awaited", SubagentRun.class)
+                .setParameter("running", SubagentRun.Status.RUNNING)
+                .setParameter("awaited", awaited)
+                .getResultStream()
+                .filter(run -> owner == null || owner.equals(run.parentAgent.id))
+                .forEach(run -> going.computeIfPresent(run.parentConversation.id, (_, n) -> n > 1 ? n - 1 : null));
+        return going;
+    }
+
     /** Adds each row's count, a {@code (conversation id, count)} pair, to {@code going}; a run of no conversation adds none. */
     private static void countInto(Map<Long, Integer> going, Query grouped) {
         @SuppressWarnings({"unchecked", "java:S1905"}) // getResultList() is raw: the cast gives var its element type
@@ -204,6 +224,24 @@ public final class BackgroundWork {
     public static void announce(SubagentRun run) {
         if (run.parentConversation != null) {
             announce(run.parentConversation.id, kindOf(run), run.id, statusOf(run.status));
+        }
+    }
+
+    /**
+     * Announce each of {@code runIds} that is still running, whose chat began or stopped waiting for it. Never throws: a
+     * missed announcement costs a page a refresh, while a failure here would end the wait.
+     */
+    static void announceRuns(List<Long> runIds) {
+        if (runIds.isEmpty() || EventLogger.isShuttingDown()) return;
+        try {
+            Tx.run(() -> JPA.em().createQuery("SELECT r FROM SubagentRun r WHERE r.id IN :ids AND r.status = :running",
+                            SubagentRun.class)
+                    .setParameter("ids", runIds)
+                    .setParameter("running", SubagentRun.Status.RUNNING)
+                    .getResultList().forEach(BackgroundWork::announce));
+        } catch (RuntimeException e) {
+            EventLogger.warn(EVENT_CATEGORY, "Runs %s: could not announce the chat's wait: %s"
+                    .formatted(runIds, e.getMessage()));
         }
     }
 
@@ -374,6 +412,7 @@ public final class BackgroundWork {
         var item = new Item(kindOf(run), run.id, name, run.childAgent.name, status, run.status.name(),
                 run.startedAt.toString(), iso(ended), Duration.between(run.startedAt, ended != null ? ended : now).toMillis(),
                 status.ended() ? oneLine(run.outcome) : null, false,
+                !status.ended() && SubagentRegistry.isAwaited(run.id),
                 run.childConversation.id, run.childAgent.id, null);
         return new Entry(item, run.startedAt, ended);
     }
@@ -393,7 +432,8 @@ public final class BackgroundWork {
             case PAUSED, PENDING, RUNNING -> null;
         };
         var item = new Item(Kind.SCRAPE, job.id, job.url, job.agent.name, status, job.state.name(),
-                job.runAskedAt().toString(), iso(ended), elapsed, outcome, ScrapeJobService.stopping(job.id), null, null, null);
+                job.runAskedAt().toString(), iso(ended), elapsed, outcome, ScrapeJobService.stopping(job.id), false,
+                null, null, null);
         return new Entry(item, job.runAskedAt(), ended);
     }
 
@@ -414,7 +454,8 @@ public final class BackgroundWork {
         };
         var agent = run.task.agent;
         var item = new Item(Kind.TASK, run.id, run.task.name, agent == null ? null : agent.name, status,
-                run.status.name(), run.startedAt.toString(), iso(ended), elapsed, outcome, false, null, null, run.task.id);
+                run.status.name(), run.startedAt.toString(), iso(ended), elapsed, outcome, false, false,
+                null, null, run.task.id);
         return new Entry(item, run.startedAt, ended);
     }
 

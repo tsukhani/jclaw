@@ -22,6 +22,7 @@ const BackgroundItemSchema = z.object({
   elapsedMs: z.number(),
   outcome: z.string().nullable(),
   stopping: z.boolean(),
+  chatWaits: z.boolean(),
   childConversationId: z.number().nullable(),
   childAgentId: z.number().nullable(),
   taskId: z.number().nullable(),
@@ -62,6 +63,11 @@ export function openCounts(rows: readonly BackgroundRow[]): string[] {
     const n = rows.filter(r => r.status === status).length
     return n ? [`${n} ${OPEN_WORD[status]}`] : []
   })
+}
+
+/** {@link openCounts} under the section's "Running work" title, which already says "running". */
+export function openCountsUnderTitle(rows: readonly BackgroundRow[]): string[] {
+  return openCounts(rows).map(count => count.replace(/ running$/, ''))
 }
 
 const ENDED_WORD: Partial<Record<BackgroundStatus, string>> = {

@@ -2,7 +2,7 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test'
 import { test, expect, gotoPage, blockApiWrites } from './helpers'
 
 /**
- * UAT-18 — the chat's Background section (JF-207): the open conversation's subagent runs, coding runs, scrapes and task
+ * UAT-18 — the chat's Running work section (JF-207): the open conversation's subagent runs, coding runs, scrapes and task
  * runs in the Activity rail, each with its status, ticking time and Stop.
  *
  * Runs against the operator's live instance, so the parent conversation, its background work, the child transcripts and
@@ -45,6 +45,7 @@ interface Work {
   elapsedMs: number
   outcome: string | null
   stopping: boolean
+  chatWaits: boolean
   childConversationId: number | null
   childAgentId: number | null
   taskId: number | null
@@ -52,7 +53,7 @@ interface Work {
 
 const work = (over: Partial<Work> & Pick<Work, 'kind' | 'id' | 'name'>): Work => ({
   agentName: 'main', status: 'RUNNING', recordedStatus: 'RUNNING', startedAt: '2026-12-05T07:39:00Z', endedAt: null,
-  elapsedMs: 60_000, outcome: null, stopping: false, childConversationId: null, childAgentId: null, taskId: null, ...over,
+  elapsedMs: 60_000, outcome: null, stopping: false, chatWaits: false, childConversationId: null, childAgentId: null, taskId: null, ...over,
 })
 
 const RESEARCH = work({ kind: 'SUBAGENT', id: 990501, name: 'e2e-uat research', agentName: 'e2e-uat-child-research',
@@ -293,7 +294,7 @@ function expectNoLeaks(server: Server, writes: string[] = []) {
   expect(server.writes(), 'writes the guard answered').toEqual(writes)
 }
 
-test.describe('UAT-18 chat Background section', () => {
+test.describe('UAT-18 chat Running work section', () => {
   test('at 1440 the rail docks by itself with a subagent run, a coding run, a scrape and a task run, each with its kind, status, ticking time and Stop', async ({ page, request }) => {
     await page.clock.install({ time: CLOCK_START })
     const server = await serve(page, request, { work: ALL_KINDS })
@@ -301,7 +302,7 @@ test.describe('UAT-18 chat Background section', () => {
 
     await expect(railDocked(page)).toBeVisible()
     await expect(page.locator('#chat-rail-panel-overlay')).toHaveCount(0)
-    await expect(section(page).getByTestId('chat-rail-section-background-count')).toHaveText('4 running')
+    await expect(section(page).getByTestId('chat-rail-section-background-count')).toHaveText('4')
     await expect(page.getByTestId('chat-background-running').getByTestId('chat-background-name'))
       .toHaveText(ALL_KINDS.map(shownName))
     const kindWords: Array<[Work, string]> = [[RESEARCH, 'Subagent'], [HOOK, 'Coding run'], [LISTINGS, 'Scrape'], [DIGEST, 'Task']]

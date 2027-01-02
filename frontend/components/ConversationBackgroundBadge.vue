@@ -7,8 +7,8 @@ const props = defineProps<{ count: number }>()
 
 const outline = SUBAGENT_STATUS_BADGE.RUNNING.split(' ').filter(c => /^(dark:)?(text|border)-/.test(c)).join(' ')
 const title = computed(() => props.count === 1
-  ? '1 background job is still going. Chat lists it under Background.'
-  : `${props.count} background jobs are still going. Chat lists them under Background.`)
+  ? '1 background job is still going. Chat lists it under Running work.'
+  : `${props.count} background jobs are still going. Chat lists them under Running work.`)
 </script>
 
 <template>
