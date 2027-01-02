@@ -102,6 +102,8 @@ class AppInstallToolTest extends UnitTest {
         var o = JsonParser.parseString(res).getAsJsonObject();
         assertTrue(o.get("installed").getAsBoolean(), "install ok: " + res);
         assertEquals("/apps/" + slug + "/", o.get("url").getAsString());
+        assertEquals("http://127.0.0.1:" + Play.configuration.getProperty("http.port", "9000") + "/apps/" + slug + "/",
+                o.get("local_url").getAsString());
         var installed = Play.getFile("public/apps/" + slug).toPath();
         assertTrue(Files.isRegularFile(installed.resolve("index.html")), "index.html installed");
         assertTrue(Files.isRegularFile(installed.resolve("app.json")), "app.json installed");
@@ -249,6 +251,31 @@ class AppInstallToolTest extends UnitTest {
         assertFalse(answer(run("{\"action\":\"stage\",\"slug\":\"" + slug + "\",\"overwrite\":true}"))
                 .get("alreadyPresent").getAsBoolean());
         assertEquals(manifest("Demo", "1.0.0"), Files.readString(manifest));
+    }
+
+    @Test
+    void aWorkingVersionKeptBeforeAnUpdateCanBePutBack() throws IOException {
+        var slug = slug();
+        buildInWorkspace(slug, manifest("Demo", "1.0.0"));
+        answer(install(slug));
+        var kept = "previous-apps/" + slug;
+        cleanup.add(workspace.resolve(kept));
+        run("{\"action\":\"stage\",\"slug\":\"" + slug + "\",\"overwrite\":true}");
+        assertEquals(kept, answer(run("{\"action\":\"stage\",\"slug\":\"" + slug + "\",\"dest\":\"" + kept
+                + "\",\"overwrite\":true}")).get("workspacePath").getAsString());
+        var update = workspace.resolve("coding").resolve(slug).resolve(slug);
+        Files.writeString(update.resolve("app.json"), manifest("Demo", "1.1.0"));
+        Files.writeString(update.resolve("index.html"), "<html>broken</html>");
+        answer(install(slug));
+        assertEquals("1.1.0", installedVersion(slug));
+
+        var back = answer(run("{\"action\":\"install\",\"slug\":\"" + slug + "\",\"source\":\"" + kept + "\"}"));
+        assertEquals(List.of("1.0.0", "1.1.0"), List.of(back.get("version").getAsString(), back.get("replaced").getAsString()));
+        assertEquals(Files.readString(workspace.resolve(slug).resolve("index.html")),
+                Files.readString(Play.getFile("public/apps/" + slug).toPath().resolve("index.html")));
+
+        assertEquals("coding/" + slug + "/" + slug, answer(install(slug)).get("source").getAsString(),
+                "the kept copy is never taken for the newest build");
     }
 
     private static final Instant NOON = Instant.parse("2026-12-01T12:00:00Z");

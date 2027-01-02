@@ -155,6 +155,8 @@ Some pages work only in a real browser. For those, the `browser` tool opens Chro
 
 This browser is separate from your own. It starts with none of your sign-ins.
 
+To see how a page looks on a phone, ask for a screenshot at a size, such as 390 by 844.
+
 ### Jev mode {#jev-mode}
 
 Normally the agent's model decides every click. In Jev mode, a model from TypeSafe AI does that, and the agent only states the goal. To use it, choose **Jev (TypeSafe AI)** under **Browser** in [Settings](/guide#settings-agents), and add a TypeSafe key under **Decision Providers**.

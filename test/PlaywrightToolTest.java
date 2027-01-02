@@ -257,6 +257,60 @@ class PlaywrightToolTest extends TransactionalUnitTest {
         }
     }
 
+    /** A board 640 px tall, a row 400 px wide, and a script that fails: each size shows a different fault. */
+    private static final String APP_PAGE = "<!doctype html><title>app</title><body style=\"margin:0\">"
+            + "<div id=board role=grid style=\"width:300px;height:640px\"></div><table style=\"width:400px;height:60px\"></table>"
+            + "<script>missing()</script></body>";
+
+    @Test
+    void aScreenshotOfOneScreenHasThatSizeAndSaysWhatDoesNotFit() throws IOException {
+        Assumptions.assumeTrue(isPlaywrightTestEnabled(), "JCLAW_PLAYWRIGHT_TEST is not set");
+        // The second page sizes its canvas to the window as it changes, and keeps its own hands on the frame clock.
+        var server = loopbackServer(new AtomicInteger(), Map.of("/app", APP_PAGE, "/follows",
+                "<!doctype html><title>follows</title><body style=\"margin:0\"><canvas style=\"display:block\"></canvas><script>"
+                        + "const c = document.querySelector('canvas');"
+                        + "(onresize = () => { c.width = innerWidth; c.height = innerHeight })();"
+                        + "requestAnimationFrame = () => 0</script></body>"));
+        var origin = origin(server);
+        var tool = new PlaywrightBrowserTool();
+        try {
+            executeAt(tool, origin, navigateTo(origin + "/app"));
+            for (var c : List.of(List.of("390", "844", "The page scrolls 0 px down and 10 px sideways."),
+                    List.of("844", "390", "The page scrolls 310 px down and 0 px sideways. Bigger than the screen: div#board (300x640)."),
+                    List.of("1280", "800", "The page scrolls 0 px down and 0 px sideways."))) {
+                var result = SsrfGuard.permitOriginForTest(origin, () -> tool.executeRich(
+                        "{\"action\":\"screenshot\",\"width\":%s,\"height\":%s}".formatted(c.getFirst(), c.get(1)), agent));
+
+                var image = result.modelImages().getFirst();
+                assertEquals(c.getFirst() + "x" + c.get(1), image.originalWidth() + "x" + image.originalHeight());
+                var url = "/api/agents/" + agent.id + "/files/" + image.file();
+                assertEquals(PlaywrightBrowserTool.formatScreenshotResult(url)
+                        + "\n[One screen of " + c.getFirst() + "x" + c.get(1) + ". " + c.get(2)
+                        + " Errors on the page, in its own words: \"ReferenceError: missing is not defined\".]"
+                        + "\n[Tool image saved in your workspace: " + image.file() + "]", result.text());
+            }
+            assertEquals("1280x720", executeAt(tool, origin, "{\"action\":\"evaluate\",\"expression\":\"innerWidth + 'x' + innerHeight\"}"),
+                    "the page is back at its usual size");
+
+            executeAt(tool, origin, navigateTo(origin + "/follows"));
+            var follows = executeAt(tool, origin, "{\"action\":\"screenshot\",\"width\":390,\"height\":844}");
+            assertTrue(follows.contains("\n[One screen of 390x844. The page scrolls 0 px down and 0 px sideways. No errors on the page.]\n"),
+                    "the page is measured once it has followed the window, and without the last page's errors: " + follows);
+        } finally {
+            PlaywrightBrowserTool.closeSession(agent.name);
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void aScreenThatIsNoSizeIsRefusedBeforeAnyBrowserStarts() {
+        for (var size : List.of("\"width\":390", "\"height\":844", "\"width\":199,\"height\":844", "\"width\":390,\"height\":4001",
+                "\"width\":390.5,\"height\":844", "\"width\":\"wide\",\"height\":844", "\"width\":null,\"height\":844")) {
+            assertEquals("Error: a screenshot of one screen needs both width and height, whole numbers from 200 to 4000.",
+                    new PlaywrightBrowserTool().execute("{\"action\":\"screenshot\"," + size + "}", agent), size);
+        }
+    }
+
     @Test
     void screenshotResultIsMinimalAndSuppressesPathEcho() {
         // The result is a bare acknowledgment plus one directive not to quote the file path (JCLAW-104): a chatty

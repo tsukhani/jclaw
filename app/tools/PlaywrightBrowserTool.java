@@ -7,6 +7,7 @@ import agents.ToolImages;
 import agents.ToolRegistry;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
@@ -20,6 +21,7 @@ import com.microsoft.playwright.Route;
 import com.microsoft.playwright.TimeoutError;
 import com.microsoft.playwright.options.LoadState;
 import com.microsoft.playwright.options.ServiceWorkerPolicy;
+import com.microsoft.playwright.options.ViewportSize;
 import com.microsoft.playwright.options.WaitUntilState;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
@@ -111,7 +113,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
             new ToolAction(ACTION_CLICK,      "Click a DOM element by CSS selector"),
             new ToolAction(ACTION_FILL,       "Fill a form field with a value by CSS selector"),
             new ToolAction(ACTION_GET_TEXT,    "Extract the text content of a CSS selector"),
-            new ToolAction(ACTION_SCREENSHOT, "Capture a full-page screenshot and save it to the workspace"),
+            new ToolAction(ACTION_SCREENSHOT, "Capture the full page, or one screen of a given size, and save it to the workspace"),
             new ToolAction(ACTION_EVALUATE,   "Execute a JavaScript expression and return the result"),
             new ToolAction(ACTION_RUN,        "Open a URL and let Jev carry out a goal on it, step by step"),
             new ToolAction(ACTION_CLOSE,      "Close the browser session and free all resources"));
@@ -121,6 +123,13 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
     private static final String ARG_SELECTOR = "selector";
     private static final String ARG_URL = "url";
     private static final String ARG_GOAL = "goal";
+    private static final String ARG_WIDTH = "width";
+    private static final String ARG_HEIGHT = "height";
+
+    private static final int MIN_SCREEN = 200;
+    private static final int MAX_SCREEN = 4_000;
+    /** Playwright's own default, which every other action runs at. */
+    private static final ViewportSize USUAL_SCREEN = new ViewportSize(1280, 720);
 
     /**
      * The live browser resources for one agent session. Immutable; a relaunch builds a fresh
@@ -133,11 +142,43 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
      * identified; killing it is the only way to free a thread blocked on a frozen page (JCLAW-1274).
      */
     private record BrowserSession(Playwright playwright, @Nullable ProcessHandle driver, Browser browser, Page page,
-                                  CDPSession cdp, BrowserScreenProxy proxy) {
+                                  CDPSession cdp, BrowserScreenProxy proxy, PageErrors errors) {
     }
 
     /** A Playwright client and its Node driver process, or a null process when it could not be identified. */
     public record Driver(Playwright playwright, @Nullable ProcessHandle process) {
+    }
+
+    /**
+     * The errors {@code page} has had since it was last opened, its scripts' and those its console shows, in its own
+     * words. Playwright reports them on the thread that calls it, which holds the session's lock.
+     */
+    private static final class PageErrors {
+        private static final int MOST = 5;
+        private static final int LONGEST = 200;
+        private final List<String> messages = new ArrayList<>();
+
+        PageErrors(Page page) {
+            page.onPageError(this::add);
+            page.onConsoleMessage(message -> {
+                if ("error".equals(message.type())) add(message.text());
+            });
+        }
+
+        private void add(String message) {
+            var line = message.lines().findFirst().orElse("").strip();
+            if (line.length() > LONGEST) line = line.substring(0, LONGEST) + "…";
+            if (messages.size() < MOST && !messages.contains(line)) messages.add(line);
+        }
+
+        void clear() {
+            messages.clear();
+        }
+
+        String describe() {
+            return messages.isEmpty() ? "No errors on the page."
+                    : "Errors on the page, in its own words: \"" + String.join("\"; \"", messages) + "\".";
+        }
     }
 
     // Held across Playwright.create so the one child process that appears during it is that driver.
@@ -226,7 +267,9 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         return """
                 Headless browser for JavaScript-heavy web pages. \
                 Use this when web_fetch returns incomplete content (SPAs, dynamic pages, login flows). \
-                Actions: navigate, click, fill, getText, screenshot, evaluate, close.""";
+                Actions: navigate, click, fill, getText, screenshot, evaluate, close. \
+                A screenshot with width and height, such as 390 and 844 for a phone, shows one screen of that size \
+                and says what does not fit on it and which errors the page had.""";
     }
 
     @Override
@@ -260,7 +303,12 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
                         "value", Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
                                 SchemaKeys.DESCRIPTION, "Value to fill (for fill action)"),
                         "expression", Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
-                                SchemaKeys.DESCRIPTION, "JavaScript expression (for evaluate action)")
+                                SchemaKeys.DESCRIPTION, "JavaScript expression (for evaluate action)"),
+                        ARG_WIDTH, Map.of(SchemaKeys.TYPE, SchemaKeys.INTEGER,
+                                SchemaKeys.DESCRIPTION, "Screen width in pixels, with height (for screenshot action; "
+                                        + "omit both for the full page)"),
+                        ARG_HEIGHT, Map.of(SchemaKeys.TYPE, SchemaKeys.INTEGER,
+                                SchemaKeys.DESCRIPTION, "Screen height in pixels, with width (for screenshot action)")
                 ),
                 SchemaKeys.REQUIRED, List.of(ARG_ACTION)
         );
@@ -295,9 +343,8 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         if (!valid.contains(action)) {
             return refusal(action, valid);
         }
-        if (ACTION_RUN.equals(action) && (isBlank(args, ARG_URL) || isBlank(args, ARG_GOAL))) {
-            return "Error: run needs both a url and a goal.";
-        }
+        var wrong = argumentError(action, args);
+        if (wrong != null) return wrong;
 
         // An unsafe entry URL is refused here, before a browser is spun up. Every connection the
         // session then opens — this one included — is screened again by the proxy (JCLAW-1283),
@@ -342,7 +389,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
                                     args.get("value").getAsString());
                 case ACTION_GET_TEXT -> getText(page,
                         args.has(ARG_SELECTOR) ? args.get(ARG_SELECTOR).getAsString() : "body");
-                case ACTION_SCREENSHOT -> screenshot(page, agent.name, agent.id, images);
+                case ACTION_SCREENSHOT -> screenshot(session, args, agent, images);
                 case ACTION_EVALUATE -> evaluate(page, args.get("expression").getAsString());
                 default -> refusal(action, valid);
             }, openWith);
@@ -391,6 +438,18 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         return "Error: %s. Valid actions: %s".formatted(reason, String.join(", ", valid));
     }
 
+    /** What is wrong with the arguments {@code action} came with, or null; asked before a browser is started. */
+    private static @Nullable String argumentError(String action, JsonObject args) {
+        if (ACTION_RUN.equals(action) && (isBlank(args, ARG_URL) || isBlank(args, ARG_GOAL))) {
+            return "Error: run needs both a url and a goal.";
+        }
+        if (ACTION_SCREENSHOT.equals(action) && (args.has(ARG_WIDTH) || args.has(ARG_HEIGHT)) && screenOf(args) == null) {
+            return "Error: a screenshot of one screen needs both width and height, whole numbers from %d to %d."
+                    .formatted(MIN_SCREEN, MAX_SCREEN);
+        }
+        return null;
+    }
+
     private static boolean isBlank(JsonObject args, String key) {
         var value = args.get(key);
         return value == null || !value.isJsonPrimitive() || value.getAsString().isBlank();
@@ -416,6 +475,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
                 return "Error: " + e.getMessage();
             }
         }
+        session.errors().clear();
         // The load event waits for every picture and advert, and one that never answers failed a readable page (JF-1775).
         page.navigate(url, new Page.NavigateOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
         return null;
@@ -491,19 +551,80 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         return text != null ? text : "(no text content)";
     }
 
-    private static String screenshot(Page page, String agentName, Long agentId, List<ToolImage> images) {
-        var filename = ToolImages.screenshotFile();
-        var png = page.screenshot(new Page.ScreenshotOptions().setFullPage(true));
+    /** The full page, or one screen of the size the arguments name. */
+    private static String screenshot(BrowserSession session, JsonObject args, Agent agent, List<ToolImage> images) {
+        var screen = screenOf(args);
+        return screen == null
+                ? saved(session.page().screenshot(new Page.ScreenshotOptions().setFullPage(true)), "", agent, images)
+                : screenshotOf(screen, session, agent, images);
+    }
+
+    /** The screen size a screenshot asks for, or null when either side is missing or out of range. */
+    private static @Nullable ViewportSize screenOf(JsonObject args) {
+        var width = screenSide(args, ARG_WIDTH);
+        var height = screenSide(args, ARG_HEIGHT);
+        return width == null || height == null ? null : new ViewportSize(width, height);
+    }
+
+    private static @Nullable Integer screenSide(JsonObject args, String key) {
+        if (!(args.get(key) instanceof JsonPrimitive side)) return null;
         try {
-            ToolImages.write(agentName, filename, png);
+            var pixels = side.getAsBigDecimal().intValueExact();
+            return pixels < MIN_SCREEN || pixels > MAX_SCREEN ? null : pixels;
+        } catch (ArithmeticException | NumberFormatException _) {
+            return null;
+        }
+    }
+
+    /**
+     * What the page shows on one screen of this size, and in words what a picture leaves to a guess: a model without
+     * vision gets only a caption of it (JF-1853). The page goes back to its usual size afterwards.
+     */
+    private static String screenshotOf(ViewportSize screen, BrowserSession session, Agent agent, List<ToolImage> images) {
+        var page = session.page();
+        page.setViewportSize(screen.width, screen.height);
+        try {
+            // The picture first: it draws a frame, so the page's own resize handler has run by the time it is measured.
+            // Waiting for that frame in the page instead would have no end on one that replaced requestAnimationFrame.
+            var png = page.screenshot();
+            var fit = String.valueOf(page.evaluate(SCREEN_FIT));
+            return saved(png, "\n[One screen of %dx%d. %s %s]".formatted(screen.width, screen.height, fit,
+                    session.errors().describe()), agent, images);
+        } finally {
+            page.setViewportSize(USUAL_SCREEN.width, USUAL_SCREEN.height);
+        }
+    }
+
+    /**
+     * How a page fits the screen it is on. Only a part that must be seen whole, such as a game's board or a dialog, is
+     * named as too big: an article, a table or a photo longer than the screen is meant to scroll.
+     */
+    private static final String SCREEN_FIT = """
+            () => {
+              const w = innerWidth, h = innerHeight, root = document.documentElement
+              const down = Math.max(0, Math.max(root.scrollHeight, document.body?.scrollHeight ?? 0) - h)
+              const across = Math.max(0, Math.max(root.scrollWidth, document.body?.scrollWidth ?? 0) - w)
+              const name = e => e.tagName.toLowerCase() + (e.id ? '#' + e.id.slice(0, 40) : e.classList[0] ? '.' + e.classList[0].slice(0, 40) : '')
+              const whole = 'canvas, svg, dialog[open], [role=grid], [role=dialog], [role=application]'
+              const big = [...document.querySelectorAll(whole)].map(e => [e, e.getBoundingClientRect()])
+                .filter(([, r]) => r.width > w + 1 || r.height > h + 1).slice(0, 3)
+                .map(([e, r]) => `${name(e)} (${Math.round(r.width)}x${Math.round(r.height)})`)
+              return `The page scrolls ${down} px down and ${across} px sideways.`
+                + (big.length ? ` Bigger than the screen: ${big.join(', ')}.` : '')
+            }""";
+
+    private static String saved(byte[] png, String note, Agent agent, List<ToolImage> images) {
+        var filename = ToolImages.screenshotFile();
+        try {
+            ToolImages.write(agent.name, filename, png);
         } catch (IOException e) {
             return "Error: the screenshot could not be saved: " + e.getMessage();
         }
 
-        var url = "/api/agents/%d/files/%s".formatted(agentId, filename);
+        var url = "/api/agents/%d/files/%s".formatted(agent.id, filename);
         var received = ToolImages.saved(filename, png);
         images.addAll(received.images());
-        return received.appendTo(formatScreenshotResult(url));
+        return received.appendTo(formatScreenshotResult(url) + note);
     }
 
     /**
@@ -636,7 +757,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
             // waits for the tab's first response, which can land after the tool has returned.
             cdp.send("Page.enable");
             cdp.on("Page.windowOpen", _ -> log.tabOpening());
-            session = new BrowserSession(playwright, driver.process(), browser, page, cdp, proxy);
+            session = new BrowserSession(playwright, driver.process(), browser, page, cdp, proxy, new PageErrors(page));
         } catch (RuntimeException e) {
             // Best-effort teardown of whatever was constructed, newest first,
             // each guarded independently (mirrors destroySession).

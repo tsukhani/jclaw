@@ -9,6 +9,7 @@ An app is a small web page that JClaw hosts for you, such as a calculator, a for
 3. If the app needs an agent while it runs, choose a **Designated agent**.
 4. Press **Build in Chat →**. This opens [Chat](/chat) with a request ready to send.
 5. Read the request and send it. The agent builds the app and adds it to the Apps page. If a [coding agent](/guide#coding-runs) does the work, you can keep chatting meanwhile.
+6. The agent opens the finished app at the size of a phone and of a computer. If something does not fit, it has it fixed once, and tells you what is left.
 
 **Cost** puts a price label on the card. JClaw never charges anyone.
 
@@ -24,7 +25,7 @@ To keep an app on your desktop, point at its card and press the download arrow. 
 
 Point at a card to see its buttons:
 
-- **The pencil** changes the app. Describe the change, press **Update in Chat →**, and send the request.
+- **The pencil** changes the app. Describe the change, press **Update in Chat →**, and send the request. If the new version does not fit or shows errors, the agent puts the old one back while it is being fixed.
 - **The trash can** deletes the app. JClaw asks first. You cannot get the app back.
 
 :::gotcha An app can go online

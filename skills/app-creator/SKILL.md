@@ -3,7 +3,7 @@ name: app-creator
 description: >-
   Builds a hosted mini-app (index.html + app.json + a generated SVG icon) in your workspace and installs it to public/apps/{slug}/ via the app_install tool — delegates the build to the ACP coding harness (pi/claude/codex via runtime=acp) by default, falling back to a direct build only when no harness is available. The app then appears on the JClaw Apps page.
 metadata:
-  version: "1.3.4"
+  version: "1.4.0"
   author: Tarun Sukhani
   jclaw-icon: "🧩"
   jclaw-tools: exec subagent_spawn subagent_yield conversation_history filesystem app_install
@@ -42,6 +42,7 @@ Default to self-contained static unless the requirements clearly demand Nuxt —
 A coding harness (`pi -p`, `claude -p`, `codex`, …) is a far stronger multi-file coder than inline tool calls. Hand it the whole build with the `subagent_spawn` tool using **`runtime: "acp"`**, **`async: true`** (see **Run it in the background** below) and a **fully self-contained task** — the harness sees only the task string (not this skill), so spell out the exact files and the exact manifest. For a self-contained static app:
 
 > Build a **self-contained static** web app for: `<the operator's requirements>`. A single `index.html` with inline `<style>` and `<script>` — no framework, no build step, no external CDN/font/image requests (embed assets). Persist data client-side (localStorage) — there is no backend.
+> It must work on a phone held upright (390 x 844) and sideways (844 x 390) and in a desktop window (1280 x 800): no sideways scrolling, nothing cut off, and the part the user works with (a board, a canvas, the main form) whole on one screen. Check the sizes in your CSS, since you cannot open a browser here.
 > Create a `<slug>/` directory in your current working directory and write **exactly** these three files into it, and nothing else: `<slug>/index.html`, `<slug>/app.json`, and `<slug>/icon.svg`.
 > `<slug>/icon.svg` is a small square app icon you design from the app's purpose — a single clear glyph or shape relevant to what the app does, on a solid or subtle-gradient background, with a `viewBox` (e.g. `0 0 64 64`). Keep it simple and self-contained (no external references).
 > `<slug>/app.json` must be EXACTLY this object — **these keys only, and no others** (do NOT add `slug`, `entry`, or any extra key):
@@ -102,21 +103,40 @@ With the app built in your workspace `<slug>/`, publish it with the **`app_insta
 
 Never try to write `public/apps/` with your filesystem or exec tools — it is outside your workspace and will be rejected. `app_install` is the only path in.
 
-## 5. Confirm
+## 5. Look at it
 
-Tell the operator it's installed: it now appears on the **Apps** page and launches in a new tab at `/apps/<slug>/`. (The Apps page enumerates `public/apps/*/` via `GET /api/apps`.)
+A coding run cannot open a browser, so nobody has seen the page yet. Look at it before you say the app is ready, after a new build and after an update alike:
+
+1. `browser` with `action: "navigate"` and, as `url`, the `local_url` the install answered.
+2. In one round, `browser` with `action: "screenshot"` three times: `width: 390, height: 844`, then `width: 844, height: 390`, then `width: 1280, height: 800`. Each picture shows one screen, and the text beside it says how far the page scrolls, what is bigger than the screen and which errors the page had.
+3. These are problems: any sideways scrolling, an error on the page, a board, drawing or dialog bigger than the screen, and text or controls that are cut off or cover each other. A form or a list longer than the screen is not.
+
+**No problem:** go on to section 6. Do not start another run to polish.
+
+**A problem:** send it back **once**. Spawn as in section 2, with `folder` set to the folder's name in the install's `source`, which reads `coding/<folder>/<slug>`, and then yield. If you built the app yourself, fix it yourself. When the run ends, install, look again, and go on to section 6 whatever you find. Tell it:
+
+> The folder `<slug>/` in your current working directory holds a working static web app. Fix only these problems and change nothing else: `<each problem, with the screen size it shows at and the text the screenshot gave>`. Set `version` in `<slug>/app.json` to `<the next patch version>`.
+
+**You cannot look:** you have no `browser` tool, it has no `screenshot` action, or it refuses the address, as it does when someone other than the operator asked. Leave the app installed, try no other way in, and say that nobody has looked at it yet.
+
+## 6. Confirm
+
+Say what you looked at, and name each problem that is left. Tell the operator it's installed: it now appears on the **Apps** page and launches in a new tab at `/apps/<slug>/`. (The Apps page enumerates `public/apps/*/` via `GET /api/apps`.)
 
 ## Updating an existing app
 
 When the operator asks to **update** an existing app — the Apps page's per-card update affordance sends a request naming the app, its slug, and the current version — edit it **in place** and bump its version; do NOT create a new app:
 
 1. **Stage the live app where the harness will work.** Call `app_install` with `action: "stage"`, `slug: "<slug>"`, `overwrite: true`. It copies `public/apps/<slug>/` to `coding/<slug>/<slug>/` in your workspace, replacing any older copy there. Read `coding/<slug>/<slug>/app.json` for the current `name`, `version` and `agent`.
+   Then **keep the working version**: call it again with `dest: "previous-apps/<slug>"` and `overwrite: true`. Installing the update deletes the live files, and this copy is the only way back. Never edit it.
 2. **Delegate the change to the harness in that folder.** Call `subagent_spawn` with `runtime: "acp"`, `async: true`, `effort` and **`folder: "<slug>"`**, then `subagent_yield`, as in section 2. Without `folder` the harness starts in an empty folder and can only rebuild the app from your description. Do not paste the app's files into the task: they are there. Tell it:
 
 > The folder `<slug>/` in your current working directory holds a working static web app. Read its files, then edit them in place to make this change: `<the operator's request>`. Change only what that needs, and leave every other file, the icon and the rest of `app.json` exactly as they are. Set `version` in `<slug>/app.json` to `<the new version>`.
 
    Choose the new version yourself: **patch** for small fixes, **minor** for new features, **major** for breaking changes or a redesign. If the request sets, changes or removes the **designated agent** or the price, name the `agent` or `price` value to write or delete in `app.json` too. Keep the app's shape: a self-contained `index.html`, or for a Nuxt app the same `app.baseURL: '/apps/<slug>/'`. Only when no harness is available, edit the staged files yourself.
 3. **Install** with `app_install` `action: "install"`, `slug: "<slug>"`. Check its answer: `version` is the new one and `replaced` is the old one. If it refuses because the files are the ones already installed, the change was never written to them, so look at what the harness did and do not report the update as done. The Apps page shows the new version at once.
+4. **Look at it**, as in section 5, with one difference: the operator must not be left with a broken app. At the first problem, **put the working version back** with `app_install` `action: "install"`, `slug: "<slug>"`, `source: "previous-apps/<slug>"`, and only then send the update back. If the second look still finds a problem, put the working version back again, name what is left, and ask whether to install the update as it is. On a yes, install it without `source`.
+   Do the same when you cannot look and the operator says the update is broken.
 
 ## Guardrails
 

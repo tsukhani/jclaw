@@ -108,8 +108,8 @@ public class AppInstallTool implements ToolRegistry.Tool {
                 existing app at that slug. The source is auto-located — whichever was written last of the \
                 workspace-root `<slug>/` (direct build) and each `coding/<session>/<slug>/` (a runtime=acp harness \
                 build lands there) — so just pass the slug; set `source` only to override. Refused when those files \
-                are the installed app's own, unchanged. Returns the /apps/<slug>/ url, the `version` installed and \
-                the one it `replaced`.""";
+                are the installed app's own, unchanged. Returns the /apps/<slug>/ url, the `local_url` the browser \
+                tool opens it at, the `version` installed and the one it `replaced`.""";
     }
 
     @Override public Map<String, Object> parameters() {
@@ -217,6 +217,8 @@ public class AppInstallTool implements ToolRegistry.Tool {
             payload.put("installed", true);
             payload.put("slug", slug);
             payload.put("url", "/apps/" + slug + "/");
+            payload.put("local_url", "http://127.0.0.1:" + Play.configuration.getProperty("http.port", "9000")
+                    + "/apps/" + slug + "/");
             payload.put("files", files);
             payload.put("source", workspaceRelative(agent, src));   // where the app was found
             var version = versionOf(src);
