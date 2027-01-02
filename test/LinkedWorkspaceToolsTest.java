@@ -249,11 +249,11 @@ class LinkedWorkspaceToolsTest extends TransactionalUnitTest {
         client.set(null, servingThePage());
         try {
             var warned = warnings(() -> assertEquals(("Error: the HTML (%d characters from https://site.test/) could not be"
-                            + " saved to workspace file 'site.test.html': %s.").formatted(PAGE.length(), reason),
+                            + " saved to workspace file 'site.test-5186199e.html': %s.").formatted(PAGE.length(), reason),
                     new WebFetchTool().execute("""
                             {"url":"https://site.test/","mode":"html"}""", agent)));
 
-            assertEquals(List.of("site.test.html was not written: " + reason), warned);
+            assertEquals(List.of("site.test-5186199e.html was not written: " + reason), warned);
         } finally {
             client.set(null, original);
         }

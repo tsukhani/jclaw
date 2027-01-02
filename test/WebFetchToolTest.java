@@ -20,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.Play;
 import play.test.UnitTest;
+import services.AgentService;
 import services.FetchSidecarManager;
 import services.StealthSidecarManager;
 import services.scrape.BlockClassifier;
@@ -36,6 +37,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -43,6 +47,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.IntStream;
 
@@ -50,7 +55,7 @@ import java.util.stream.IntStream;
 /**
  * Verifies {@link WebFetchTool}'s post-SsrfGuard HTTP path: the manual redirect
  * loop, error surfaces (too many redirects, blank Location, SSL), body
- * truncation, and the {@code html} mode workspace-save filename sanitization.
+ * truncation, and the file the {@code html} mode saves a large page to.
  *
  * <p>Tests swap {@code WebFetchTool.CLIENT} (package-private test seam) for a
  * client whose {@link Interceptor} returns pre-enqueued responses without
@@ -78,6 +83,7 @@ class WebFetchToolTest extends UnitTest {
     private static final String CFG_ALLOWLIST = "web_fetch.allowlist";
 
     private final ScrapeConfigGuard scrapeConfig = new ScrapeConfigGuard();
+    private final List<Path> workspaces = new ArrayList<>();
     private QueueInterceptor queue;
     private OkHttpClient originalClient;
     private String originalMaxBodyBytes;
@@ -100,6 +106,7 @@ class WebFetchToolTest extends UnitTest {
     @AfterEach
     void teardown() throws Exception {
         CLIENT_FIELD.set(null, originalClient);
+        for (var workspace : workspaces) LinkedWorkspaceFixture.deleteTree(workspace);
         scrapeConfig.restore();
         if (originalMaxBodyBytes == null) {
             Play.configuration.remove(CFG_MAX_BODY_BYTES);
@@ -301,47 +308,134 @@ class WebFetchToolTest extends UnitTest {
     }
 
     // =====================
-    // 6. html mode auto-save with host-derived filename
+    // 6. html mode: a page over MAX_TEXT_LENGTH goes to a workspace file named by its URL
     // =====================
 
-    @Test
-    void htmlModeOverTextLengthAutoSavesWithHostFilename() {
-        // Body between MAX_TEXT_LENGTH (50k) and MAX_HTML_LENGTH (100k)
-        // triggers the auto-save branch when agent is present. Verifies the
-        // branch fires and the filename is derived from the URL host.
-        //
-        // Note: we intentionally do NOT try to feed weird chars (tilde, etc.)
-        // through the host to demonstrate regex replacement — Java's
-        // {@link java.net.URI} rejects most sub-delim/unreserved-extended
-        // chars at parse time, so they never reach the sanitization regex.
-        // A normal host exercises the branch; the regex protects against the
-        // edge case where a future URI parser is more permissive.
-        var body = "z".repeat(70_000);
-        queue.enqueue(ok(body, "text/html"));
+    private static final String HTML_MODE = "{\"url\":\"%s\",\"mode\":\"html\"}";
 
+    private static String htmlOfLength(int characters) {
+        var head = "<html><body><p>";
+        var tail = "</p></body></html>";
+        return head + "z".repeat(characters - head.length() - tail.length()) + tail;
+    }
+
+    private Agent savingAgent() {
         var agent = new Agent();
-        agent.name = "webfetch-test-" + System.nanoTime();
+        agent.name = "webfetch-test-" + UUID.randomUUID();
+        workspaces.add(AgentService.workspacePath(agent.name));
+        return agent;
+    }
 
-        var tool = new WebFetchTool();
-        // AgentService.writeWorkspaceFile may fail without a workspace dir,
-        // but the return string is built from the filename before the write,
-        // so the substring assertion holds regardless.
-        var result = tool.execute(
-                "{\"url\":\"http://example.test/\",\"mode\":\"html\"}", agent);
-        assertTrue(result.contains("HTML saved"),
-                "expected auto-save marker; got: " + result);
-        assertTrue(result.contains("example.test.html"),
-                "expected host-derived filename; got: " + result);
-        // Filename portion must only contain allowlist chars [a-zA-Z0-9.-]
-        // (or underscore, which the regex produces as replacement for
-        // anything outside the allowlist).
-        var markerIdx = result.indexOf("'");
-        var closeIdx = result.indexOf("'", markerIdx + 1);
-        if (markerIdx >= 0 && closeIdx > markerIdx) {
-            var filename = result.substring(markerIdx + 1, closeIdx);
-            assertTrue(filename.matches("[a-zA-Z0-9._-]+"),
-                    "filename has disallowed chars: " + filename);
+    private String fetchHtml(String url, Agent agent) {
+        return new WebFetchTool().execute(HTML_MODE.formatted(url), agent);
+    }
+
+    private static String savedAs(String filename, String html, String url) {
+        return "HTML saved to workspace as '%s' (%d characters from %s)".formatted(filename, html.length(), url);
+    }
+
+    private static Map<String, String> filesOf(Agent agent) throws IOException {
+        var folder = AgentService.workspacePath(agent.name);
+        var files = new TreeMap<String, String>();
+        try (var saved = Files.newDirectoryStream(folder)) {
+            for (var file : saved) files.put(file.getFileName().toString(), Files.readString(file));
         }
+        return files;
+    }
+
+    @Test
+    void twoPagesOfOneSiteAreSavedToAFileEach() throws Exception {
+        var first = htmlOfLength(60_000);
+        var second = htmlOfLength(70_000);
+        queue.enqueue(okHtml(first));
+        queue.enqueue(okHtml(second));
+        var agent = savingAgent();
+
+        var firstResult = fetchHtml("http://example.test/a", agent);
+        var secondResult = fetchHtml("http://example.test/b", agent);
+
+        assertEquals(savedAs("example.test-fa842f1e.html", first, "http://example.test/a"), firstResult);
+        assertEquals(savedAs("example.test-5901985d.html", second, "http://example.test/b"), secondResult);
+        assertEquals(Map.of("example.test-fa842f1e.html", first, "example.test-5901985d.html", second), filesOf(agent));
+    }
+
+    @Test
+    void onePageFetchedTwiceKeepsItsFileNameAndTheNewerHtml() throws Exception {
+        var older = htmlOfLength(60_000);
+        var newer = htmlOfLength(70_000);
+        queue.enqueue(okHtml(older));
+        queue.enqueue(okHtml(newer));
+        var agent = savingAgent();
+        var url = "http://example.test/a";
+
+        assertEquals(savedAs("example.test-fa842f1e.html", older, url), fetchHtml(url, agent));
+        assertEquals(savedAs("example.test-fa842f1e.html", newer, url), fetchHtml(url, agent));
+        assertEquals(Map.of("example.test-fa842f1e.html", newer), filesOf(agent));
+    }
+
+    @Test
+    void aRedirectedPageIsNamedByTheAddressItCameFrom() throws Exception {
+        var html = htmlOfLength(60_000);
+        queue.enqueue(redirect("http://other.test/new"));
+        queue.enqueue(okHtml(html));
+        var agent = savingAgent();
+
+        assertEquals(savedAs("other.test-abe7e6fb.html", html, "http://example.test/old"),
+                fetchHtml("http://example.test/old", agent));
+        assertEquals(Map.of("other.test-abe7e6fb.html", html), filesOf(agent));
+    }
+
+    @Test
+    void onlyAPageOverTheTextLimitIsSaved() throws Exception {
+        var atLimit = htmlOfLength(WebExtraction.MAX_TEXT_LENGTH);
+        var overLimit = htmlOfLength(WebExtraction.MAX_TEXT_LENGTH + 1);
+        queue.enqueue(okHtml(atLimit));
+        queue.enqueue(okHtml(overLimit));
+        var agent = savingAgent();
+        var url = "http://example.test/";
+
+        assertEquals(atLimit, fetchHtml(url, agent));
+        assertEquals(savedAs("example.test-de7dda06.html", overLimit, url), fetchHtml(url, agent));
+        assertEquals(Map.of("example.test-de7dda06.html", overLimit), filesOf(agent));
+    }
+
+    /** {@code URI.getHost()} is null for such a host. */
+    @Test
+    void aPageFromAHostWithAnUnderscoreIsSavedUnderThatHost() throws Exception {
+        var html = htmlOfLength(60_000);
+        var url = "http://under_score.test/page";
+        var fetched = new WebExtraction.FetchResult(html.getBytes(StandardCharsets.UTF_8), "text/html", url);
+        var agent = savingAgent();
+        var rawHtml = WebFetchTool.class.getDeclaredMethod("rawHtml", WebExtraction.FetchResult.class, String.class, Agent.class);
+        rawHtml.setAccessible(true);
+
+        assertEquals(savedAs("under_score.test-678b19b6.html", html, url), rawHtml.invoke(null, fetched, url, agent));
+        assertEquals(Map.of("under_score.test-678b19b6.html", html), filesOf(agent));
+    }
+
+    @Test
+    void theGuardRefusesAHostWithAnUnderscoreBeforeAnyRequest() {
+        var result = new WebFetchTool().executeRich(HTML_MODE.formatted("http://under_score.test/page"), savingAgent());
+
+        assertEquals(ToolRegistry.ToolResult.error(ToolErrorTemplates.webBlocked("SSRF guard: URL has no host")), result);
+        assertEquals(List.of(), queue.requests);
+    }
+
+    @Test
+    void aFailureToReturnAFetchedPageIsReportedAndNotRetriedAsAFailedFetch() {
+        // Rungs off, so a page wrongly sent up the ladder comes back as a failed fetch rather than from a sidecar.
+        scrapeConfig.set(FetchSidecarManager.CFG_ENABLED, "false");
+        scrapeConfig.set(StealthSidecarManager.CFG_ENABLED, "false");
+        queue.enqueue(okHtml(htmlOfLength(60_000)));
+        var agent = new Agent();
+        agent.name = "webfetch-test-\0";
+        var unusable = assertThrows(InvalidPathException.class, () -> AgentService.workspacePath(agent.name));
+        var url = "http://example.test/a";
+
+        var result = new WebFetchTool().executeRich(HTML_MODE.formatted(url), agent);
+
+        assertEquals(ToolRegistry.ToolResult.error(ToolErrorTemplates.webOutputFailed(url, unusable.getMessage())), result);
+        assertEquals(1, queue.requests.size());
     }
 
     // --- extractText branch coverage ---

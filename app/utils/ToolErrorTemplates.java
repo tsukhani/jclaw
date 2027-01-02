@@ -71,6 +71,7 @@ public final class ToolErrorTemplates {
     public static final String WEB_BLOCKED = "web_blocked";
     public static final String WEB_FETCH_FAILED = "web_fetch_failed";
     public static final String WEB_EGRESS_BANNED = "web_egress_banned";
+    public static final String WEB_OUTPUT_FAILED = "web_output_failed";
     public static final String WEB_BAD_URL = "web_bad_url";
     public static final String WEB_BAD_ARGUMENT = "web_bad_argument";
 
@@ -535,6 +536,14 @@ public final class ToolErrorTemplates {
                 "Another URL on the same site will be refused too. Find another source for the content, or "
                         + "tell the user the site blocks this server's " + banned
                         + ": the operator can route scraping through a proxy elsewhere.");
+    }
+
+    public static ErrorTemplate webOutputFailed(String url, String detail) {
+        return new ErrorTemplate(WEB_OUTPUT_FAILED,
+                "%s was fetched, but its content could not be returned: %s".formatted(url, detail),
+                "JClaw failed while turning the page into the requested output or saving it. The site answered, so "
+                        + "the URL is not the problem.",
+                "Ask for another 'format', without 'extract' or 'metadata'. The same call will fail again.");
     }
 
     // --- MCP (JCLAW-1132 follow-up) ---

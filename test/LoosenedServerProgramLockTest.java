@@ -27,6 +27,7 @@ import services.AttachmentService;
 import services.ConfigService;
 import services.Tx;
 import services.WorkspaceFiles;
+import services.compression.ContentHash;
 import tools.AppInstallTool;
 import tools.DocumentsTool;
 import tools.FileSystemTools;
@@ -1382,9 +1383,9 @@ class LoosenedServerProgramLockTest extends UnitTest {
     // ===== the other tools that write a path the model picks =====
 
     /**
-     * web_fetch saves a large page's HTML as {@code <host>.html} in the workspace, a name the model picks through the
-     * URL: a link the Main Agent's command left at that name would have the page written over a loosened server's
-     * script. The save is refused, and said so.
+     * web_fetch saves a large page's HTML in the workspace under a name made from its URL, which the model picks: a
+     * link the Main Agent's command left at that name would have the page written over a loosened server's script. The
+     * save is refused, and said so.
      */
     @Test
     void webFetchDoesNotSaveAPageThroughAWorkspaceLinkOverWhatALoosenedServerStarts() throws Exception {
@@ -1393,7 +1394,8 @@ class LoosenedServerProgramLockTest extends UnitTest {
         var serverJs = executable(folder.resolve("server.js"));
         seed(Loosening.LISTED_FILE, "/bin/sh", List.of(serverJs.toString()), Map.of());
         var host = "jf731-" + UUID.randomUUID().toString().substring(0, 8) + ".example";
-        Files.createSymbolicLink(remember(workspace.resolve(host + ".html")), serverJs);
+        var saved = host + "-" + ContentHash.sha256Hex("http://" + host + "/").substring(0, 8) + ".html";
+        Files.createSymbolicLink(remember(workspace.resolve(saved)), serverJs);
         var page = "<html><body>" + "z".repeat(60_000) + "</body></html>";
 
         var client = WebFetchTool.class.getDeclaredField("CLIENT");
@@ -1409,8 +1411,8 @@ class LoosenedServerProgramLockTest extends UnitTest {
             client.set(null, original);
         }
 
-        assertEquals("Error: the HTML (%d characters from http://%s/) could not be saved to workspace file '%s.html'."
-                .formatted(page.length(), host, host), result);
+        assertEquals("Error: the HTML (%d characters from http://%s/) could not be saved to workspace file '%s'."
+                .formatted(page.length(), host, saved), result);
         assertEquals(ORIGINAL, Files.readString(serverJs));
     }
 

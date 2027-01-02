@@ -5,11 +5,13 @@ import agents.ToolRegistry;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import org.jspecify.annotations.Nullable;
 import services.ConfigService;
 import services.EventLogger;
 import services.WorkspaceFiles;
+import services.compression.ContentHash;
 import services.scrape.BlockClassifier;
 import services.scrape.ScrapeObservation;
 import services.scrape.ScrapeReason;
@@ -28,7 +30,6 @@ import javax.net.ssl.SSLException;
 import java.net.ConnectException;
 import java.net.NoRouteToHostException;
 import java.net.SocketTimeoutException;
-import java.net.URI;
 import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.HashMap;
@@ -78,7 +79,7 @@ public class WebFetchTool implements ToolRegistry.Tool {
 
     /** Raw HTML and selectors both need the page's own source, so they ask for it: the shared
      *  default prefers markdown, and a site that honors that had its markdown written
-     *  to the workspace as {@code <host>.html}. */
+     *  to the workspace as an {@code .html} file. */
     private static Map<String, String> headersFor(ScrapeOutput.Request output) {
         if (!output.needsHtml()) return HEADERS;
         var withAccept = new HashMap<>(HEADERS);
@@ -227,15 +228,17 @@ public class WebFetchTool implements ToolRegistry.Tool {
         }
 
         boolean local = LocalAddresses.mayOpen(url);
+        ScrapeLadder.Attempt best;
+        WebExtraction.FetchResult body;
+        String extracted;
         try {
             var fetched = WebExtraction.fetch(url, headersFor(output),
                     WebExtraction.okHttpTransport(ScrapeProxy.client(CLIENT)),
                     local ? WebExtraction.okHttpTransport(LOCAL_CLIENT) : null);
             var text = WebExtraction.toText(fetched);
-            var best = climb(url, local, fetched, text, null, agent).best();
-            var body = best.fetched() == null ? fetched : best.fetched();
-            var extracted = best.text() == null ? text : best.text();
-            return ToolRegistry.ToolResult.text(render(output, url, body, extracted, best.servedBy(), agent));
+            best = climb(url, local, fetched, text, null, agent).best();
+            body = best.fetched() == null ? fetched : best.fetched();
+            extracted = best.text() == null ? text : best.text();
         } catch (WebExtraction.HostNotAllowedException e) {
             // Already a three-part refusal, authored where the allowlist lives.
             return ToolRegistry.ToolResult.text(e.getMessage());
@@ -252,6 +255,18 @@ public class WebFetchTool implements ToolRegistry.Tool {
                     ToolErrorTemplates.webTlsFailed(url, Objects.toString(e.getMessage())));
         } catch (Exception e) {
             return escalateOrReport(url, local, output, agent, e);
+        }
+        return answer(output, url, body, extracted, best.servedBy(), agent);
+    }
+
+    /** {@link #render} as the call's result. The page is fetched by now, so a failure here never fetches it again. */
+    private static ToolRegistry.ToolResult answer(ScrapeOutput.Request output, String url, WebExtraction.FetchResult body,
+                                           String text, ScrapeRung servedBy, Agent agent) {
+        try {
+            return ToolRegistry.ToolResult.text(render(output, url, body, text, servedBy, agent));
+        } catch (RuntimeException e) {
+            return ToolRegistry.ToolResult.error(
+                    ToolErrorTemplates.webOutputFailed(url, Objects.toString(e.getMessage())));
         }
     }
 
@@ -286,8 +301,8 @@ public class WebFetchTool implements ToolRegistry.Tool {
         var escalated = climb.best();
         if (escalated.usable()) {
             var escalatedBody = escalated.fetched();
-            return ToolRegistry.ToolResult.text(escalatedBody == null ? escalated.resolvedText()
-                    : render(output, url, escalatedBody, escalated.resolvedText(), escalated.servedBy(), agent));
+            return escalatedBody == null ? ToolRegistry.ToolResult.text(escalated.resolvedText())
+                    : answer(output, url, escalatedBody, escalated.resolvedText(), escalated.servedBy(), agent);
         }
         return ToolRegistry.ToolResult.error(classifyFetchFailure(url, e, escalated.reason(), climb.climbed()));
     }
@@ -351,6 +366,12 @@ public class WebFetchTool implements ToolRegistry.Tool {
         return refusal == null ? "" : ": " + refusal;
     }
 
+    /** A file of its own for each page of a site. OkHttp reads the host, since {@code URI} finds none in {@code a_b.com}. */
+    private static String savedName(String finalUrl) {
+        var host = HttpUrl.get(finalUrl).host().replaceAll("[^a-zA-Z0-9.-]", "_");
+        return "%s-%s.html".formatted(host, ContentHash.sha256Hex(finalUrl).substring(0, 8));
+    }
+
     /**
      * Raw HTML mode. Large pages are written to the agent workspace instead of
      * returned, so hundreds of KB of markup can't flood the LLM context.
@@ -358,7 +379,7 @@ public class WebFetchTool implements ToolRegistry.Tool {
     private static String rawHtml(WebExtraction.FetchResult fetched, String url, Agent agent) {
         var html = new String(fetched.body(), WebExtraction.charsetFor(fetched.contentType()));
         if (html.length() > WebExtraction.MAX_TEXT_LENGTH && agent != null) {
-            var filename = URI.create(url).getHost().replaceAll("[^a-zA-Z0-9.-]", "_") + ".html";
+            var filename = savedName(fetched.finalUrl());
             if (!WorkspaceFiles.writeAgentFile(agent.name, filename, html)) {
                 return "Error: the HTML (%d characters from %s) could not be saved to workspace file '%s'%s."
                         .formatted(html.length(), url, filename, refusedBecause(agent));
