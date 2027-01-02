@@ -16,6 +16,7 @@ import llm.ProviderRegistry;
 import models.Agent;
 import models.AgentToolConfig;
 import models.Conversation;
+import models.Message;
 import models.SubagentRun;
 import models.Task;
 import models.Task.Status;
@@ -23,6 +24,8 @@ import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
@@ -43,6 +46,7 @@ import utils.LatencyTrace;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -815,6 +819,20 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
                 "wrote: ");
     }
 
+    /** The child, given {@code task}, sends its parent an update and then replies. */
+    private static Script sendsAnUpdate(String task) {
+        return new Script(task, ConversationSendTool.TOOL_NAME, Map.of("message", "status: scanning"), "sent: ");
+    }
+
+    /** What {@code conversation_send} wrote in {@code conversationId}, oldest first. */
+    private static List<String> updatesIn(Long conversationId) {
+        return SeparateTx.run(() -> {
+            List<Message> rows = Message.find("conversation.id = ?1 AND messageKind = ?2 ORDER BY id", conversationId,
+                    ConversationSendTool.MESSAGE_KIND).fetch();
+            return rows.stream().map(m -> m.content).toList();
+        });
+    }
+
     /** {@code agent}'s USER.md as its prompt reads it, then as it stands on disk. */
     private static List<String> userMd(Agent agent) {
         return Arrays.asList(PersonaFileApprovals.promptText(agent.name, "USER.md"),
@@ -933,6 +951,63 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
         assertEquals("Error: agent_spawn is available only on a turn the owner reads alone; no agent was asked.", result);
         assertNoRuns();
         assertTrue(requests.isEmpty(), requests.toString());
+    }
+
+    // ── a child's conversation_send reaches the chat that started it (JF-85) ──
+
+    @Test
+    void aCalleeTwoChatsHandedWorkToSendsItsUpdateToTheChatWhoseTaskItIsOn() throws Exception {
+        var main = createAgent("main");
+        var callee = createAgent(freshName());
+        var asking = ConversationService.create(main, "web", "u-asking");
+        var other = ConversationService.create(main, "web", "u-other");
+        var othersRun = new SubagentRun();
+        othersRun.parentAgent = main;
+        othersRun.childAgent = callee;
+        othersRun.parentConversation = other;
+        othersRun.childConversation = ConversationService.create(callee, "web", null);
+        othersRun.startedAt = Instant.now().plus(Duration.ofHours(1)); // the newest whenever the hand-off below starts
+        othersRun.status = SubagentRun.Status.RUNNING;
+        othersRun.save();
+        commitAndReopen();
+        scripts.add(sendsAnUpdate("Research the market."));
+
+        handOffInToolLoop(main.id, asking.id, handOffCall(callee, "Research the market."));
+
+        assertEquals(List.of("status: scanning"), updatesIn(asking.id));
+        assertEquals(List.of(), updatesIn(other.id));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"task\":\"Research the market.\"}",
+            "{\"task\":\"Research the market.\",\"mode\":\"inline\"}",
+            "{\"tasks\":[\"Research the market.\"]}"})
+    void aHelperCopysUpdateReachesTheChatThatSpawnedIt(String spawn) throws Exception {
+        var main = createAgent("main");
+        var web = ConversationService.create(main, "web", "u-helper");
+        commitAndReopen();
+        scripts.add(sendsAnUpdate("Research the market."));
+
+        inOneRound(main.id, web.id, toolCall(SubagentSpawnTool.TOOL_NAME, spawn));
+
+        var outcome = awaitCloneOutcome(main.id);
+        assertEquals(List.of("status: scanning"), updatesIn(web.id), outcome);
+    }
+
+    @Test
+    void aBackgroundHelperCopysUpdateReachesTheChatThatSpawnedIt() throws Exception {
+        var main = createAgent("main");
+        var web = ConversationService.create(main, "web", "u-background-helper");
+        commitAndReopen();
+        scripts.add(sendsAnUpdate("Research the market."));
+
+        inOneRound(main.id, web.id,
+                toolCall(SubagentSpawnTool.TOOL_NAME, "{\"task\":\"Research the market.\",\"async\":true}"));
+
+        AwaitFixture.await().untilAsserted(() -> assertEquals(1L, SeparateTx.run(() -> Message.count(
+                "conversation.id = ?1 AND messageKind = ?2", web.id, SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE)),
+                "the run ended and announced itself"));
+        assertEquals(List.of("status: scanning"), updatesIn(web.id));
     }
 
     // ---- helpers ----

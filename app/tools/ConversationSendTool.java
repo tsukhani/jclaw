@@ -11,6 +11,7 @@ import models.SubagentRun;
 import org.jspecify.annotations.Nullable;
 import services.ConversationService;
 import services.ConversationTurnStream;
+import services.SubagentRegistry;
 import services.Tx;
 import utils.GsonHolder;
 import utils.JsonArgs;
@@ -26,12 +27,14 @@ import java.util.Set;
  * {@code conversation_send} AC. One tool, two directions, dispatched by the
  * {@code target} param (and inferred from the caller's role when omitted).
  *
- * <p><b>Direction.</b> The calling agent's relationship to any active
- * {@link SubagentRun} decides the default {@code target}: a child agent
- * (one that currently has a {@link SubagentRun.Status#RUNNING} row with
- * itself as {@code childAgent}) defaults to {@code "parent"}; otherwise
- * defaults to {@code "child"} and {@code runId} becomes required. The
- * caller can override either default by passing {@code target} explicitly.
+ * <p><b>Direction.</b> The caller's run is the one its turn executes
+ * ({@link SubagentRegistry#currentRun}), never one found by its agent: an agent
+ * the operator hands work to can be the child of several running runs at once,
+ * and in its own chat it is the child of none (JF-85). In a running child's turn
+ * {@code target} defaults to {@code "parent"}, unless {@code runId} names another
+ * run; otherwise it defaults to {@code "child"} and {@code runId} becomes
+ * required. The caller can override either default by passing {@code target}
+ * explicitly.
  *
  * <p><b>Parent→child.</b> Appends a USER-role message to the named child's
  * conversation, stamped with {@code messageKind="subagent_send"} +
@@ -41,7 +44,7 @@ import java.util.Set;
  * does not block the parent's tool-call loop.
  *
  * <p><b>Child→parent.</b> Appends a USER-role message to the parent
- * conversation of the calling child's active run. Same
+ * conversation of the run the child's turn executes. Same
  * {@code messageKind="subagent_send"} stamp with a {@code source: "child"}
  * discriminator. The parent's LLM sees the message on its next turn (or
  * when it next runs after a queue trigger). Does <em>not</em> wake or
@@ -90,6 +93,8 @@ public class ConversationSendTool implements ToolRegistry.Tool {
     private static final List<String> ALLOWED_PAYLOAD_TYPES = List.of("text", "json", "markdown");
 
     private static final String ERR_RUN_ID = "Error: runId ";
+    private static final String NOT_A_RUNS_TURN = "Error: target=\"parent\" works only in a running subagent's own "
+            + "turn, and this turn is not one.";
 
     @Override
     public String name() { return TOOL_NAME; }
@@ -119,12 +124,12 @@ public class ConversationSendTool implements ToolRegistry.Tool {
                 Use this from a PARENT to nudge a running child (target="child" + the runId from \
                 subagent_spawn) — the message is appended to the child's conversation as user input \
                 and the child sees it on its next turn. Use this from a CHILD to push a status \
-                update back to its parent (target="parent" — the runId is inferred from the active \
-                SubagentRun where this agent is the child). The parent sees the message on its \
+                update back to its parent (target="parent" — no runId needed, it goes to the parent of \
+                the run you are working on). The parent sees the message on its \
                 next turn; it is not woken or interrupted. \
                 Required: `message` (the text to deliver). \
-                Optional: `target` (parent|child; defaults to "parent" when the caller is a \
-                running child, "child" otherwise), `runId` (required when target="child"), \
+                Optional: `target` (parent|child; defaults to "parent" in a running child's turn \
+                unless `runId` names another run, "child" otherwise), `runId` (required when target="child"), \
                 `payloadType` (text|json|markdown; recorded in metadata, content is delivered \
                 verbatim). In a chat others read, such as a guest's or a group's, target="child" \
                 reaches only a run started from that chat.""";
@@ -143,8 +148,9 @@ public class ConversationSendTool implements ToolRegistry.Tool {
                 SchemaKeys.DESCRIPTION,
                 "Delivery direction. \"parent\" appends to the parent conversation of "
                         + "this child's active run; \"child\" appends to the named child's "
-                        + "conversation (runId required). When omitted, inferred from the "
-                        + "calling agent's role."));
+                        + "conversation (runId required). When omitted, \"parent\" in a "
+                        + "running child's turn unless runId names another run, \"child\" "
+                        + "otherwise."));
         props.put(PARAM_RUN_ID, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
                 SchemaKeys.DESCRIPTION,
                 "Run id of the target child (required when target=\"child\"; ignored "
@@ -172,8 +178,8 @@ public class ConversationSendTool implements ToolRegistry.Tool {
     /** Subagent-lifecycle group: shared with {@link SubagentSpawnTool} so a
      *  same-turn {@code subagent_spawn} + {@code conversation_send} pair
      *  serializes. Without this, send's SubagentRun lookup races spawn's
-     *  INSERT commit — surfacing as "no SubagentRun found for runId X" or a
-     *  "no active child run" error for a row the same turn just created. */
+     *  INSERT commit — surfacing as "no SubagentRun found for runId X" for a
+     *  row the same turn just created. */
     @Override
     public String serializationGroup() { return "subagent_lifecycle"; }
 
@@ -217,27 +223,15 @@ public class ConversationSendTool implements ToolRegistry.Tool {
                 finalMessage, finalPayloadType, runs, conversationId));
     }
 
-    /** Resolve target direction + invoke the appropriate writer. Caller-side
-     *  inference: a calling agent that is a currently-RUNNING child defaults
-     *  to {@code "parent"}; otherwise defaults to {@code "child"}. Must run
+    /** Resolve target direction + invoke the appropriate writer. Must run
      *  inside an active Tx. */
     private static String dispatch(Long callingAgentId, @Nullable String explicitTarget, @Nullable Long explicitRunId,
                                     String message, String payloadType, ConversationToolReach.RunReach runs,
                                     @Nullable Long conversationId) {
-        SubagentRun callerAsChildRun = findCallerActiveChildRun(callingAgentId);
-        String resolvedTarget;
-        if (explicitTarget != null) {
-            resolvedTarget = explicitTarget;
-        } else if (callerAsChildRun != null) {
-            resolvedTarget = TARGET_PARENT;
-        } else {
-            resolvedTarget = TARGET_CHILD;
-        }
-        if (TARGET_PARENT.equals(resolvedTarget)) {
-            if (callerAsChildRun == null) {
-                return "Error: target=\"parent\" requires the calling agent to be an active child "
-                        + "of a running SubagentRun; this agent is not currently a child of any run.";
-            }
+        var callerAsChildRun = callerAsChildRun(callingAgentId);
+        var target = explicitTarget != null ? explicitTarget : defaultTarget(callerAsChildRun, explicitRunId);
+        if (TARGET_PARENT.equals(target)) {
+            if (callerAsChildRun == null) return NOT_A_RUNS_TURN;
             if (!runs.ownerTurn() && !runsIn(callerAsChildRun, conversationId)) {
                 return "Error: others read this turn, so conversation_send reaches a parent only from the conversation "
                         + "of the run it is in, and this turn is not in runId " + callerAsChildRun.id + "'s.";
@@ -256,12 +250,19 @@ public class ConversationSendTool implements ToolRegistry.Tool {
                 && conversationId.equals(run.childConversation.id);
     }
 
-    /** Most-recent RUNNING SubagentRun where this agent is the child, or null
-     *  if there isn't one. */
-    private static SubagentRun findCallerActiveChildRun(Long callingAgentId) {
-        return SubagentRun.find(
-                "childAgent.id = ?1 AND status = ?2 ORDER BY startedAt DESC",
-                callingAgentId, SubagentRun.Status.RUNNING).first();
+    private static String defaultTarget(@Nullable SubagentRun callerAsChildRun, @Nullable Long runId) {
+        boolean toParent = callerAsChildRun != null && (runId == null || runId.equals(callerAsChildRun.id));
+        return toParent ? TARGET_PARENT : TARGET_CHILD;
+    }
+
+    /** The run this turn executes as {@code callingAgentId}, or null when it executes none or one that has ended. */
+    private static @Nullable SubagentRun callerAsChildRun(Long callingAgentId) {
+        var bound = SubagentRegistry.currentRun();
+        if (bound == null) return null;
+        var run = (SubagentRun) SubagentRun.findById(bound.runId());
+        boolean callersOwn = run != null && run.status == SubagentRun.Status.RUNNING
+                && callingAgentId.equals(run.childAgent.id);
+        return callersOwn ? run : null;
     }
 
     /** Parent→child: append USER message to the child conversation. */

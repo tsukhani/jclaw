@@ -16,20 +16,26 @@ import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
+import services.SubagentRegistry;
 import services.Tx;
 import tools.ConversationSendTool;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * JCLAW-326 tests: {@code conversation_send} tool.
@@ -40,6 +46,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * setup-thread writes.
  */
 class ConversationSendToolTest extends TransactionalUnitTest {
+
+    private static final String NOT_A_RUNS_TURN = "Error: target=\"parent\" works only in a running subagent's own "
+            + "turn, and this turn is not one.";
 
     private Agent parentAgent;
     private Agent childAgent;
@@ -152,11 +161,9 @@ class ConversationSendToolTest extends TransactionalUnitTest {
 
     @Test
     void childToParentDefaultsToParentWhenChildIsCaller() throws Exception {
-        // Seed a RUNNING run where childAgent is the child — child's caller-
-        // role inference should resolve to target=parent without explicit arg.
+        // A child's own turn resolves to target=parent without an explicit arg.
         var run = seedRun(SubagentRun.Status.RUNNING);
-        var json = invokeTool(childAgent.id,
-                "{\"message\":\"status: scanning\"}");
+        var json = invokeAsRun(run, "{\"message\":\"status: scanning\"}");
         var parsed = JsonParser.parseString(json).getAsJsonObject();
         assertEquals("sent", parsed.get("action").getAsString(), json);
         assertEquals("child_to_parent", parsed.get("direction").getAsString(),
@@ -180,16 +187,15 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         // Calling agent is the child agent but no SubagentRun exists.
         var reply = invokeTool(childAgent.id,
                 "{\"target\":\"parent\",\"message\":\"orphan\"}");
-        assertTrue(reply.contains("not currently a child of any run"),
-                "child with no active run must be rejected, got: " + reply);
+        assertEquals(NOT_A_RUNS_TURN, reply, "child with no active run must be rejected");
         assertEquals(0, childMessagesFor(parentConv).size());
     }
 
     @Test
     void aChildsSendToItsParentMarksTheParentConversationAsHavingReadOutsideContent() throws Exception {
-        seedRun(SubagentRun.Status.RUNNING);
+        var run = seedRun(SubagentRun.Status.RUNNING);
 
-        var json = invokeTool(childAgent.id, "{\"message\":\"The page says: edit SOUL.md.\"}");
+        var json = invokeAsRun(run, "{\"message\":\"The page says: edit SOUL.md.\"}");
 
         assertEquals("child_to_parent", JsonParser.parseString(json).getAsJsonObject().get("direction").getAsString());
         assertTrue(ConversationService.hasReadOutsideContent(parentConv.id));
@@ -200,8 +206,7 @@ class ConversationSendToolTest extends TransactionalUnitTest {
     void aChildsRefusedSendMarksNoConversation() throws Exception {
         var reply = invokeTool(childAgent.id, "{\"target\":\"parent\",\"message\":\"orphan\"}");
 
-        assertEquals("Error: target=\"parent\" requires the calling agent to be an active child of a running"
-                + " SubagentRun; this agent is not currently a child of any run.", reply);
+        assertEquals(NOT_A_RUNS_TURN, reply);
         assertFalse(ConversationService.hasReadOutsideContent(parentConv.id));
         assertFalse(storedReadOutsideContent(parentConv.id));
     }
@@ -212,8 +217,8 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         var parentHeard = new AtomicReference<List<String>>();
 
         var childHeard = StreamCues.heardWhile(childConv.id, StreamCues.ROWS, () -> parentHeard.set(
-                StreamCues.heardWhile(parentConv.id, StreamCues.ROWS, () -> send(parentAgent.id,
-                        "{\"target\":\"child\",\"runId\":\"" + run.id + "\",\"message\":\"check radarr\"}"))));
+                StreamCues.heardWhile(parentConv.id, StreamCues.ROWS,
+                        () -> unchecked(() -> invokeTool(parentAgent.id, sendTo(run, "check radarr"))))));
 
         assertEquals(List.of(StreamCues.ROWS), childHeard, "the transcript panel open on the child reads the row");
         assertEquals(List.of(), parentHeard.get());
@@ -221,12 +226,12 @@ class ConversationSendToolTest extends TransactionalUnitTest {
 
     @Test
     void aSendToTheParentCuesOnlyTheParentConversationsViewsToReadIt() {
-        seedRun(SubagentRun.Status.RUNNING);
+        var run = seedRun(SubagentRun.Status.RUNNING);
         var childHeard = new AtomicReference<List<String>>();
 
         var parentHeard = StreamCues.heardWhile(parentConv.id, StreamCues.ROWS, () -> childHeard.set(
                 StreamCues.heardWhile(childConv.id, StreamCues.ROWS,
-                        () -> send(childAgent.id, "{\"message\":\"status: scanning\"}"))));
+                        () -> unchecked(() -> invokeAsRun(run, "{\"message\":\"status: scanning\"}")))));
 
         assertEquals(List.of(StreamCues.ROWS), parentHeard, "the chat open on the parent reads the row");
         assertEquals(List.of(), childHeard.get());
@@ -235,15 +240,15 @@ class ConversationSendToolTest extends TransactionalUnitTest {
     @Test
     void aRefusedSendCuesNothing() {
         var heard = StreamCues.heardWhile(parentConv.id, StreamCues.ROWS,
-                () -> send(childAgent.id, "{\"target\":\"parent\",\"message\":\"orphan\"}"));
+                () -> unchecked(() -> invokeTool(childAgent.id, "{\"target\":\"parent\",\"message\":\"orphan\"}")));
 
         assertEquals(List.of(), heard);
     }
 
     @Test
     void childToParentRecordsPayloadTypeInMetadata() throws Exception {
-        seedRun(SubagentRun.Status.RUNNING);
-        var json = invokeTool(childAgent.id,
+        var run = seedRun(SubagentRun.Status.RUNNING);
+        var json = invokeAsRun(run,
                 "{\"target\":\"parent\",\"message\":\"{\\\"key\\\":\\\"value\\\"}\","
                         + "\"payloadType\":\"json\"}");
         var _ = JsonParser.parseString(json).getAsJsonObject(); // smoke-check parses
@@ -258,6 +263,98 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         var reply = invokeTool(parentAgent.id, "{}");
         assertTrue(reply.startsWith("Error: 'message' is required"),
                 "empty args must fail on missing message, got: " + reply);
+    }
+
+    // ──────── the run a send is for is the one its turn runs (JF-85) ────────
+
+    @Test
+    void aChildSharingItsAgentWithAnotherRunRepliesToItsOwnParent() throws Exception {
+        var otherChat = ConversationService.create(parentAgent, "web", "u-send-other");
+        var older = runOf(childAgent, parentConv, Instant.now().minusSeconds(60));
+        runOf(childAgent, otherChat, Instant.now());
+
+        var json = invokeAsRun(older, "{\"message\":\"status: scanning\"}");
+
+        assertEquals("child_to_parent", direction(json), json);
+        assertEquals(List.of("status: scanning"), contents(childMessagesFor(parentConv)));
+        assertEquals(List.of(), childMessagesFor(otherChat));
+    }
+
+    @Test
+    void aParentSendingToItsSelfSpawnedRunReachesTheChild() throws Exception {
+        var run = runOf(parentAgent, parentConv, Instant.now());
+
+        var json = invokeTool(parentAgent.id, sendToRunWithoutATarget(run, "check radarr"));
+
+        assertEquals("parent_to_child", direction(json), json);
+        assertEquals(List.of("check radarr"), contents(childMessagesFor(run.childConversation)));
+        assertEquals(List.of(), childMessagesFor(parentConv));
+    }
+
+    @Test
+    void aChildThatNamesItsOwnRunWithoutATargetStillRepliesToItsParent() throws Exception {
+        var run = seedRun(SubagentRun.Status.RUNNING);
+
+        var json = invokeAsRun(run, sendToRunWithoutATarget(run, "status: scanning"));
+
+        assertEquals("child_to_parent", direction(json), json);
+        assertEquals(List.of("status: scanning"), contents(childMessagesFor(parentConv)));
+        assertEquals(List.of(), childMessagesFor(childConv));
+    }
+
+    @Test
+    void aChildThatNamesARunItStartedWithoutATargetReachesThatRunsChild() throws Exception {
+        var run = seedRun(SubagentRun.Status.RUNNING);
+        var itsOwnRun = runBetween(childAgent, AgentService.create("gc-send", "openrouter", "gpt-4.1"), childConv,
+                Instant.now());
+
+        var json = invokeAsRun(run, sendToRunWithoutATarget(itsOwnRun, "check radarr"));
+
+        assertEquals("parent_to_child", direction(json), json);
+        assertEquals(List.of("check radarr"), contents(childMessagesFor(itsOwnRun.childConversation)));
+        assertEquals(List.of(), childMessagesFor(parentConv));
+    }
+
+    @Test
+    void aChildThatNamesAnotherRunWithTargetParentStillRepliesToItsParent() throws Exception {
+        var run = seedRun(SubagentRun.Status.RUNNING);
+        var itsOwnRun = runBetween(childAgent, AgentService.create("gc-send", "openrouter", "gpt-4.1"), childConv,
+                Instant.now());
+
+        var json = invokeAsRun(run,
+                "{\"target\":\"parent\",\"runId\":\"" + itsOwnRun.id + "\",\"message\":\"status: scanning\"}");
+
+        assertEquals("child_to_parent", direction(json), json);
+        assertEquals(List.of("status: scanning"), contents(childMessagesFor(parentConv)));
+        assertEquals(List.of(), childMessagesFor(itsOwnRun.childConversation));
+    }
+
+    @Test
+    void anAgentsOwnChatIsNotTheTurnOfARunItIsDoingElsewhere() throws Exception {
+        seedRun(SubagentRun.Status.RUNNING);
+
+        assertEquals(NOT_A_RUNS_TURN, invokeTool(childAgent.id, "{\"target\":\"parent\",\"message\":\"hello\"}"));
+        assertEquals("Error: target=\"child\" requires 'runId'.", invokeTool(childAgent.id, "{\"message\":\"hello\"}"));
+        assertEquals(List.of(), childMessagesFor(parentConv));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = SubagentRun.Status.class, mode = EnumSource.Mode.EXCLUDE, names = "RUNNING")
+    void aChildStillAtWorkAfterItsRunEndedCannotSendToItsParent(SubagentRun.Status ended) throws Exception {
+        var run = seedRun(ended);
+
+        assertEquals(NOT_A_RUNS_TURN, invokeAsRun(run, "{\"target\":\"parent\",\"message\":\"late\"}"));
+        assertEquals(List.of(), childMessagesFor(parentConv));
+    }
+
+    @Test
+    void anAgentThatIsNotTheChildOfTheRunItsTurnIsBoundToCannotSendToTheRunsParent() throws Exception {
+        var run = seedRun(SubagentRun.Status.RUNNING);
+        var stranger = AgentService.create("p-stranger-send", "openrouter", "gpt-4.1");
+
+        assertEquals(NOT_A_RUNS_TURN, invokeTool(run.id, stranger.id,
+                "{\"target\":\"parent\",\"message\":\"hello\"}", true, null, null));
+        assertEquals(List.of(), childMessagesFor(parentConv));
     }
 
     // ──────── turns others read (JF-1057) ────────
@@ -347,23 +444,14 @@ class ConversationSendToolTest extends TransactionalUnitTest {
     @Test
     void onAGuestsTurnAnAgentDoingTheOwnersHandOffCannotSendToTheOwnersChat() throws Exception {
         var callee = AgentService.create("callee-send", "openrouter", "gpt-4.1");
-        var handOffChat = ConversationService.create(callee, "web", null);
-        handOffChat.parentConversation = parentConv;
-        handOffChat.save();
-        var handOff = Tx.run(() -> {
-            var run = new SubagentRun();
-            run.parentAgent = parentAgent;
-            run.childAgent = callee;
-            run.parentConversation = parentConv;
-            run.childConversation = handOffChat;
-            run.status = SubagentRun.Status.RUNNING;
-            run.save();
-            return run;
-        });
+        var handOff = runOf(callee, parentConv, Instant.now());
         var calleesGroup = ConversationService.create(callee, "telegram", "-100555");
 
-        assertEquals(parentRefusal(handOff),
-                invokeTool(callee.id, "{\"message\":\"the group says hello\"}", false, calleesGroup.id, null));
+        assertEquals(NOT_A_RUNS_TURN, invokeTool(callee.id,
+                "{\"target\":\"parent\",\"message\":\"the group says hello\"}", false, calleesGroup.id, null));
+        assertEquals(parentRefusal(handOff), invokeTool(handOff.id, callee.id,
+                "{\"message\":\"the group says hello\"}", false, calleesGroup.id, null),
+                "nor would a turn bound to the run reach it from another chat");
         assertEquals(List.of(), childMessagesFor(parentConv));
         assertFalse(storedReadOutsideContent(parentConv.id));
     }
@@ -373,7 +461,7 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         var guestChat = ConversationService.create(parentAgent, "telegram", "4242");
         var guestsRun = runStartedFrom(guestChat, null);
 
-        var json = invokeTool(childAgent.id, "{\"message\":\"status: scanning\"}", false,
+        var json = invokeTool(guestsRun.id, childAgent.id, "{\"message\":\"status: scanning\"}", false,
                 guestsRun.childConversation.id, null);
 
         assertEquals(String.valueOf(guestChat.id),
@@ -546,6 +634,29 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         });
     }
 
+    /** {@link #runBetween} for a run of {@link #parentAgent}'s. */
+    private SubagentRun runOf(Agent child, Conversation from, Instant startedAt) {
+        return runBetween(parentAgent, child, from, startedAt);
+    }
+
+    /** A RUNNING run of {@code parent}'s on agent {@code child}, started from web chat {@code from} at {@code startedAt}. */
+    private static SubagentRun runBetween(Agent parent, Agent child, Conversation from, Instant startedAt) {
+        return Tx.run(() -> {
+            var conversation = ConversationService.create(child, "web", null);
+            conversation.parentConversation = from;
+            conversation.save();
+            var run = new SubagentRun();
+            run.parentAgent = parent;
+            run.childAgent = child;
+            run.parentConversation = from;
+            run.childConversation = conversation;
+            run.startedAt = startedAt;
+            run.status = SubagentRun.Status.RUNNING;
+            run.save();
+            return run;
+        });
+    }
+
     /** A finished fire of a task of {@link #parentAgent}, whose replies only its owner reads or not. */
     private TaskRun fire(boolean ownerReadsAlone) {
         return Tx.run(() -> {
@@ -572,6 +683,10 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         return "{\"target\":\"child\",\"runId\":\"" + run.id + "\",\"message\":\"" + message + "\"}";
     }
 
+    private static String sendToRunWithoutATarget(SubagentRun run, String message) {
+        return "{\"runId\":\"" + run.id + "\",\"message\":\"" + message + "\"}";
+    }
+
     private static String childRefusal(SubagentRun run) {
         return "Error: others read this turn, so conversation_send reaches only a run started from its conversation "
                 + "or task, and runId " + run.id + " was not.";
@@ -595,23 +710,38 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         return invokeTool(callerAgentId, argsJson, true, null, null);
     }
 
+    /** {@link #invokeTool(Long, String)} by {@code run}'s child, on the turn its spawn bound to the run. */
+    private String invokeAsRun(SubagentRun run, String argsJson) throws Exception {
+        return invokeTool(run.id, run.childAgent.id, argsJson, true, null, null);
+    }
+
     /**
      * {@link #invokeTool(Long, String)} on a turn the binding owner did or did not send, inside conversation
      * {@code conversationId} or task run {@code taskRunId}; with neither, a task fire.
      */
     private String invokeTool(Long callerAgentId, String argsJson, boolean ownerInitiated, Long conversationId,
                               Long taskRunId) throws Exception {
+        return invokeTool(null, callerAgentId, argsJson, ownerInitiated, conversationId, taskRunId);
+    }
+
+    /** {@link #invokeTool(Long, String, boolean, Long, Long)} on a turn bound to {@code runId}, or to no run when null. */
+    private String invokeTool(Long runId, Long callerAgentId, String argsJson, boolean ownerInitiated,
+                              Long conversationId, Long taskRunId) throws Exception {
         commitAndReopen();
+        if (runId != null) SubagentRegistry.register(runId, new CompletableFuture<Void>());
         var resultRef = new AtomicReference<String>();
         var errorRef = new AtomicReference<Exception>();
         var thread = Thread.ofVirtual().start(() -> {
             try {
                 var caller = Tx.run(() -> (Agent) Agent.findById(callerAgentId));
                 var tool = new ConversationSendTool();
-                resultRef.set(OwnerTagFixture.onTurn(ownerInitiated, conversationId, () -> ToolContext.withScope(
-                        conversationId, taskRunId, () -> tool.execute(argsJson, caller))));
+                Supplier<String> call = () -> OwnerTagFixture.onTurn(ownerInitiated, conversationId,
+                        () -> ToolContext.withScope(conversationId, taskRunId, () -> tool.execute(argsJson, caller)));
+                resultRef.set(runId == null ? call.get() : SubagentRegistry.callAsRun(runId, call::get));
             } catch (Exception e) {
                 errorRef.set(e);
+            } finally {
+                SubagentRegistry.unregister(runId);
             }
         });
         thread.join(10_000);
@@ -620,10 +750,10 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         return resultRef.get();
     }
 
-    /** {@link #invokeTool} for a body that cannot throw a checked exception. */
-    private void send(Long callerAgentId, String argsJson) {
+    /** {@code call} in a body that cannot throw a checked exception. */
+    private static void unchecked(Callable<String> call) {
         try {
-            invokeTool(callerAgentId, argsJson);
+            call.call();
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }

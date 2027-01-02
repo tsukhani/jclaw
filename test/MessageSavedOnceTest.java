@@ -12,11 +12,13 @@ import services.AgentService;
 import services.ConversationService;
 import services.ConversationTurnStream;
 import services.DeliveryDispatcher;
+import services.SubagentRegistry;
 import services.TaskRunReports;
 import services.Tx;
 import tools.ConversationSendTool;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /** A row saved a second time is written whole again and indexed for search again. */
@@ -80,7 +82,7 @@ class MessageSavedOnceTest extends UnitTest {
 
     @Test
     void aMessageASubagentSendsItsParent() {
-        var child = Tx.run(() -> {
+        var sending = Tx.run(() -> {
             Conversation parent = Conversation.findById(conversationId);
             var run = new SubagentRun();
             run.parentAgent = parent.agent;
@@ -88,14 +90,18 @@ class MessageSavedOnceTest extends UnitTest {
             run.parentConversation = parent;
             run.childConversation = ConversationService.create(run.childAgent, "subagent", null);
             run.save();
-            return run.childAgent;
+            return run;
         });
+        SubagentRegistry.register(sending.id, new CompletableFuture<Void>());
+        try {
+            var row = savedOnce(_ -> SubagentRegistry.callAsRun(sending.id, () -> OwnerTagFixture.onTurn(true, null,
+                    () -> new ConversationSendTool().execute("{\"message\":\"scanning\"}", sending.childAgent))));
 
-        var row = savedOnce(_ -> OwnerTagFixture.onTurn(true, null,
-                () -> new ConversationSendTool().execute("{\"message\":\"scanning\"}", child)));
-
-        assertEquals(List.of(ConversationSendTool.MESSAGE_KIND, "scanning"), List.of(row.messageKind, row.content));
-        assertTrue(row.metadata.contains("\"source\":\"child\""), row.metadata);
+            assertEquals(List.of(ConversationSendTool.MESSAGE_KIND, "scanning"), List.of(row.messageKind, row.content));
+            assertTrue(row.metadata.contains("\"source\":\"child\""), row.metadata);
+        } finally {
+            SubagentRegistry.unregister(sending.id);
+        }
     }
 
     private Message savedOnce(Consumer<Conversation> write) {
