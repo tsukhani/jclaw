@@ -328,6 +328,7 @@ class SlackConnectionRetryTest extends FunctionalTest {
 
         socket.awaitOpened(1);
         socket.awaitOpen(0);
+        assertEquals(Set.of(), SlackSocketModeRunner.activeBindingIds());
     }
 
     /** JClaw marks itself as stopping before it stops the runners, and the SDK can give a bot up in between. */

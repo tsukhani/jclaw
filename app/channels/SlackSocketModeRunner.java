@@ -81,10 +81,10 @@ public final class SlackSocketModeRunner {
         public long maintainCurrentSession() {
             try {
                 return super.maintainCurrentSession();
-            } catch (Throwable t) {
-                gaveUp.complete(t);
+            } catch (RuntimeException e) {
+                gaveUp.complete(e);
                 // Thrown on, so the SDK does stop: JClaw's connection must not come beside one of the SDK's.
-                throw t;
+                throw e;
             }
         }
 
