@@ -290,8 +290,9 @@ async function deleteSelected() {
 
 const deletingAll = ref(false)
 const filterBar = ref<{ focusQuery: () => void } | null>(null)
-const { searchNote, searchDescribedBy, deleteAllWait, focusSearch } = useSearchIndexNote(filterBar)
+const { searchNote, searchDescribedBy, deleteAllWait, focusSearch, afterFailedDelete } = useSearchIndexNote(filterBar)
 const deleteAllHeldBy = computed(() => qFilter.value && total.value > 0 ? deleteAllWait.value : undefined)
+const afterFailedDeleteAll = afterFailedDelete(deleteError, refresh)
 const activeFilterCount = computed(() =>
   [qFilter, agentFilter, categoryFilter, importanceFilter, statusFilter]
     .filter(f => f.value).length)
@@ -334,6 +335,9 @@ async function deleteAll() {
     selectedIds.value = new Set()
     page.value = 1
     await refresh()
+  }
+  else {
+    await afterFailedDeleteAll()
   }
   deletingAll.value = false
 }

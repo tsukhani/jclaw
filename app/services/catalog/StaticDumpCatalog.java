@@ -197,11 +197,16 @@ public final class StaticDumpCatalog implements Catalog {
     }
 
     private void ensureLoaded() {
-        if (catalog != null) return;
+        if (catalog != null && !LuceneIndexer.closedByAFailure(scope)) return;
         synchronized (loadLock) {
-            if (catalog != null) return;
             try {
+                var loaded = catalog;
+                if (loaded != null) {
+                    if (LuceneIndexer.reopenIfFailed(scope)) index(loaded);
+                    return;
+                }
                 var parsed = parser.parse(loadJson(), id);
+                LuceneIndexer.reopenIfFailed(scope);
                 index(parsed.skills());
                 scrapedAt = parsed.scrapedAt();
                 catalog = parsed.skills();   // publish last

@@ -75,7 +75,7 @@ The top line of **Database** shows the state of the file, its size and the age o
 
 A power cut, or a crash of the whole computer, can lose the last changes before it. A normal stop loses nothing.
 
-A **search index** line means that JClaw is rebuilding its search. Until it ends, text searches can miss results. If it says **Rebuild failed**, fix the cause it names and restart JClaw.
+A **search index** line means that JClaw is rebuilding its search. Until it ends, text searches can miss results. If it says **Rebuild failed**, fix the named cause: JClaw retries within an hour.
 
 ## Repair the database {#repair}
 

@@ -60,6 +60,15 @@ class StaticDumpCatalogTest extends UnitTest {
         LuceneTestIndex.release();
     }
 
+    /** The catalog loads once, so nothing else would fill its index again before the next Refresh. */
+    @Test
+    void aCatalogWhoseIndexAFailedWriteClosedIsSearchedWholeAgain() {
+        LuceneFaults.failAWrite(LuceneIndexer.Scope.SKILLS_CATALOG, () -> { });
+
+        assertEquals(2, CatalogRegistry.MASTRA.query(q("react", null, 0, 10)).total());
+        assertFalse(LuceneIndexer.closedByAFailure(LuceneIndexer.Scope.SKILLS_CATALOG));
+    }
+
     @Test
     void parsesSchemaFieldsAndDerivesCategory() {
         var r = CatalogRegistry.MASTRA.query(q("", null, 0, 1));

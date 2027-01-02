@@ -31,10 +31,12 @@ import services.search.SearchIndexRebuild;
 import services.search.SearchIndexState;
 import services.search.SearchIndexState.Part;
 import services.search.SearchIndexState.Phase;
+import utils.AppClock;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -528,8 +530,8 @@ class SearchIndexRebuildTest extends UnitTest {
         assertNull(state.finishedAt());
         assertNull(state.tookSeconds());
         var messages = logged.stream().map(EventLogger.Captured::message).toList();
-        assertTrue(messages.contains("Search index rebuild failed in CONVERSATION_MESSAGE; searches can miss matches until "
-                + "the next start rebuilds it: the search index is closed"), messages.toString());
+        assertTrue(messages.contains("Search index rebuild failed in CONVERSATION_MESSAGE; searches can miss matches. "
+                + "JClaw tries again by itself: the search index is closed"), messages.toString());
         assertFalse(messages.stream().anyMatch(m -> m.startsWith("Lucene index backfilled: scope=CONVERSATION_MESSAGE")
                 || m.startsWith("Search index rebuild finished")), messages.toString());
         assertNull(ConfigService.get(ANALYZER_KEY));
@@ -555,8 +557,8 @@ class SearchIndexRebuildTest extends UnitTest {
         var state = SearchIndexRebuild.state();
         assertEquals(Phase.FAILED, state.phase());
         assertEquals(List.of(new Part(CONVERSATION_MESSAGE, 4, 4, false)), state.scopes());
-        assertEquals(List.of("Search index rebuild failed in CONVERSATION_MESSAGE; searches can miss matches until the next "
-                + "start rebuilds it: " + state.error()),
+        assertEquals(List.of("Search index rebuild failed in CONVERSATION_MESSAGE; searches can miss matches. JClaw tries "
+                + "again by itself: " + state.error()),
                 logged.stream().map(EventLogger.Captured::message)
                         .filter(m -> m.startsWith("Search index re") || m.startsWith("Lucene index backfilled")).toList());
         assertNull(ConfigService.get(MESSAGE_TEXT_KEY));
@@ -635,6 +637,313 @@ class SearchIndexRebuildTest extends UnitTest {
         assertEquals(List.of(), found("lockedtoken"));
         SearchIndexRebuild.start(() -> true);
         assertEquals(Phase.NOT_OPENED, SearchIndexRebuild.state().phase());
+    }
+
+    // ─── while JClaw runs ───
+
+    /** What was written since the last commit is lost with the failed write, and what is written until the repair too. */
+    @Test
+    void anIndexLuceneClosedIsWholeAgainWithoutARestart() {
+        var ids = seedMessages(4, "keptwalrus");
+        startAndRebuild(2, SearchIndexRebuildTest::nothing);
+        LuceneIndexer.commit(CONVERSATION_MESSAGE);
+        var uncommitted = seedMessages(1, "uncommittedwalrus");
+
+        var during = new ArrayList<Long>();
+        LuceneFaults.failAWrite(CONVERSATION_MESSAGE, () -> {
+            during.addAll(seedMessages(1, "duringwalrus"));
+            edit(ids.getFirst(), "editedwalrus");
+            Tx.run(() -> {
+                Message.<Message>findById(ids.get(1)).delete();
+            });
+        });
+
+        tick(2, SearchIndexRebuildTest::nothing);
+        awaitPhase(Phase.FINISHED);
+
+        assertEquals(List.of(ids.get(2), ids.get(3)), found("keptwalrus"));
+        assertEquals(List.of(ids.getFirst()), found("editedwalrus"));
+        assertEquals(uncommitted, found("uncommittedwalrus"));
+        assertEquals(during, found("duringwalrus"));
+        assertEquals(5, LuceneIndexer.docCount(CONVERSATION_MESSAGE), "no document is left of the deleted row");
+        assertEquals(List.of(new Part(CONVERSATION_MESSAGE, 5, 5, true)), SearchIndexRebuild.state().scopes());
+        assertNull(SearchIndexRebuild.state().agentNote(CONVERSATION_MESSAGE));
+    }
+
+    @Test
+    void everyPartATableFillsIsRepaired() throws Exception {
+        var task = seedTaskNamed("everywalrus task");
+        var transcript = seedTranscript("everywalrus");
+        var run = seedSubagentRun("everywalrus");
+        seedMemory("everywalrus");
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
+        for (var scope : List.of(MEMORY, TASK, SUBAGENT_RUN, TASK_RUN_MESSAGE)) LuceneFaults.failAWrite(scope, () -> { });
+
+        tick(10, SearchIndexRebuildTest::nothing);
+        awaitPhase(Phase.FINISHED);
+
+        assertEquals(List.of(MEMORY, TASK, SUBAGENT_RUN, TASK_RUN_MESSAGE),
+                SearchIndexRebuild.state().scopes().stream().map(Part::scope).toList());
+        assertTrue(repo.searchIds(TASK, "everywalrus", 10).contains(task));
+        assertEquals(List.of(transcript), repo.searchIds(TASK_RUN_MESSAGE, "everywalrus", 10));
+        assertEquals(List.of(run), repo.searchIds(SUBAGENT_RUN, "everywalrus", 10));
+        assertEquals(1, repo.searchIds(MEMORY, "everywalrus", 10).size());
+    }
+
+    @Test
+    void aClosedIndexAnswersFromWhatItHeldUntilItIsRepaired() {
+        var ids = seedMessages(2, "heldwalrus");
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
+        assertEquals(ids, found("heldwalrus"));
+        LuceneFaults.failAWrite(CONVERSATION_MESSAGE, () -> { });
+        assertEquals(ids, found("heldwalrus"));
+        var duringTheRepair = new ArrayList<Long>();
+
+        tick(10, (_, _) -> duringTheRepair.addAll(found("heldwalrus")));
+        awaitPhase(Phase.FINISHED);
+
+        assertEquals(ids, duringTheRepair);
+    }
+
+    /** A disk that stays full: the same failure is logged once, searches still answer, and each wait is longer. */
+    @Test
+    void aRepairThatFailsIsTriedAgainLaterAndItsFailureLoggedOnce() {
+        var ids = seedMessages(2, "fullwalrus");
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
+        assertEquals(ids, found("fullwalrus"));
+        LuceneFaults.failAWrite(CONVERSATION_MESSAGE, () -> { });
+        var tries = new AtomicInteger();
+        ObjIntConsumer<Scope> full = (scope, rows) -> {
+            tries.incrementAndGet();
+            failing(CONVERSATION_MESSAGE).accept(scope, rows);
+        };
+
+        var logged = EventLogger.captureMatchingForTest(line -> line.message().contains("earch index"), live -> {
+            tickAfter(Duration.ZERO, full);
+            awaitPhase(Phase.FAILED);
+            assertEquals(ids, found("fullwalrus"));
+            tickAfter(Duration.ofSeconds(50), full);
+            assertEquals(1, tries.get(), "the second try waits a minute");
+            tickAfter(Duration.ofSeconds(70), full);
+            awaitPhase(Phase.FAILED);
+            tickAfter(Duration.ofSeconds(110), full);
+            assertEquals(2, tries.get(), "and the third two minutes");
+            tickAfter(Duration.ofSeconds(130), SearchIndexRebuildTest::nothing);
+            AwaitFixture.await().until(() -> live.stream().anyMatch(line -> line.message().contains("finished")));
+        });
+
+        assertEquals(List.of("A failed write closed the search index of CONVERSATION_MESSAGE",
+                        "Search index rebuild failed in CONVERSATION_MESSAGE", "Search index rebuild finished: rows=2 in 0 s"),
+                logged.stream().map(line -> line.message().split(";")[0]).toList());
+        assertEquals(ids, found("fullwalrus"));
+    }
+
+    @Test
+    void theWaitBetweenTriesEndsAtAnHour() {
+        seedMessages(1, "hourwalrus");
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
+        LuceneFaults.failAWrite(CONVERSATION_MESSAGE, () -> { });
+        var tries = new AtomicInteger();
+        ObjIntConsumer<Scope> full = (scope, rows) -> {
+            tries.incrementAndGet();
+            failing(CONVERSATION_MESSAGE).accept(scope, rows);
+        };
+        IntStream.rangeClosed(1, 9).forEach(n -> {
+            tickAfter(Duration.ofSeconds(3_601), full);
+            awaitPhase(Phase.FAILED);
+            assertEquals(n, tries.get());
+        });
+        tickAfter(Duration.ofSeconds(3_500), full);
+        assertEquals(9, tries.get());
+    }
+
+    /** A disk with just too little room: the repair fits, and the writes after it close the index again. */
+    @Test
+    void anIndexClosedAgainRightAfterARepairWaitsAndIsSaidToBeShortMeanwhile() {
+        var ids = seedMessages(2, "againwalrus");
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
+        LuceneFaults.failAWrite(CONVERSATION_MESSAGE, () -> { });
+        tick(10, SearchIndexRebuildTest::nothing);
+        awaitPhase(Phase.FINISHED);
+
+        LuceneFaults.failAWrite(CONVERSATION_MESSAGE, () -> { });
+        tickAfter(Duration.ofSeconds(50), SearchIndexRebuildTest::nothing);
+
+        assertEquals(Phase.FAILED, SearchIndexRebuild.state().phase());
+        assertNotNull(SearchIndexRebuild.state().agentNote(CONVERSATION_MESSAGE));
+        assertNull(SearchIndexRebuild.state().agentNote(TASK));
+        tickAfter(Duration.ofSeconds(70), SearchIndexRebuildTest::nothing);
+        awaitPhase(Phase.FINISHED);
+        assertEquals(ids, found("againwalrus"));
+
+        // A tick that finds all well once the wait has passed ends the count: the next fault is repaired at once.
+        tickAfter(Duration.ofSeconds(130), SearchIndexRebuildTest::nothing);
+        LuceneFaults.failAWrite(CONVERSATION_MESSAGE, () -> { });
+        tick(10, SearchIndexRebuildTest::nothing);
+        awaitPhase(Phase.FINISHED);
+        assertEquals(ids, found("againwalrus"));
+    }
+
+    /** Its row is in neither the closed index nor, until it commits, the table. */
+    @Test
+    void aRowSavedDuringTheFaultAndCommittedAsTheRepairBeginsIsFound() throws Exception {
+        var earlier = seedMessages(1, "openwalrus").getFirst();
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
+        var started = new CountDownLatch(1);
+        var flushed = new CountDownLatch(1);
+        var added = new ArrayList<Long>();
+        var saving = new ArrayList<Thread>();
+        LuceneFaults.failAWrite(CONVERSATION_MESSAGE, () -> {
+            saving.add(Thread.ofVirtual().start(() -> Tx.run(() -> {
+                var m = new Message();
+                m.conversation = Message.<Message>findById(earlier).conversation;
+                m.role = MessageRole.USER.value;
+                m.content = "straddlingwalrus";
+                m.save();
+                JPA.em().flush();
+                added.add(m.id);
+                flushed.countDown();
+                awaitOpened(started);
+            })));
+            awaitOpened(flushed);
+        });
+
+        LuceneFaults.tick();
+        AwaitFixture.await().until(() -> SearchIndexRebuild.state().scopes().getFirst().rows() > 0);
+        started.countDown();
+        assertTrue(saving.getFirst().join(Duration.ofSeconds(30)));
+        awaitPhase(Phase.FINISHED);
+
+        assertEquals(added, found("straddlingwalrus"));
+    }
+
+    /** Rows wait in memory until something has them written, which is often a search. */
+    @Test
+    void theSearchThatMeetsTheFailedWriteAnswersFromWhatTheIndexHeld() {
+        var ids = seedMessages(2, "metwalrus");
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
+        assertEquals(ids, found("metwalrus"));
+        var later = seedMessages(1, "metwalrus");
+
+        LuceneFaults.outOfReach(CONVERSATION_MESSAGE, () -> assertEquals(ids, found("metwalrus")));
+        tick(10, SearchIndexRebuildTest::nothing);
+        awaitPhase(Phase.FINISHED);
+
+        assertEquals(List.of(ids.getFirst(), ids.getLast(), later.getFirst()), found("metwalrus"));
+    }
+
+    /** As many documents as rows, so the count a start takes cannot tell it of the edit. */
+    @Test
+    void aStopBeforeTheRepairLeavesItToTheNextStart() {
+        var ids = seedMessages(2, "stoppedwalrus");
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
+        LuceneIndexer.commit(CONVERSATION_MESSAGE);
+        LuceneFaults.failAWrite(CONVERSATION_MESSAGE, () -> edit(ids.getFirst(), "latertextwalrus"));
+
+        SearchIndexRebuild.closeIndex();
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
+
+        assertEquals(List.of(ids.getFirst()), found("latertextwalrus"));
+        assertEquals(List.of(ids.getLast()), found("stoppedwalrus"));
+        assertNull(ConfigService.get(REPAIR_DUE_KEY));
+    }
+
+    /** What a kill leaves: the index is not closed in order, so only what the repair noted as it began is known. */
+    @Test
+    void aKillAfterAFailedRepairLeavesItToTheNextStart() throws Exception {
+        var ids = seedMessages(2, "killedwalrus");
+        seedMemory("killedwalrus");
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
+        LuceneIndexer.commit(CONVERSATION_MESSAGE);
+        LuceneIndexer.commit(MEMORY);
+        LuceneFaults.failAWrite(MEMORY, () -> { });
+        LuceneFaults.failAWrite(CONVERSATION_MESSAGE, () -> edit(ids.getFirst(), "latertextwalrus"));
+        tick(10, failing(CONVERSATION_MESSAGE));
+        awaitPhase(Phase.FAILED);
+        assertEquals("CONVERSATION_MESSAGE,MEMORY", ConfigService.get(REPAIR_DUE_KEY));
+
+        LuceneIndexer.close();
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
+
+        assertEquals(List.of(ids.getFirst()), found("latertextwalrus"));
+        assertEquals(List.of(ids.getLast()), found("killedwalrus"));
+        assertEquals(1, repo.searchIds(MEMORY, "killedwalrus", 10).size());
+        assertNull(ConfigService.get(REPAIR_DUE_KEY));
+    }
+
+    @Test
+    void anIndexThatWaitsForItsNextRepairIsLeftToAStartToo() {
+        seedMessages(1, "waitingwalrus");
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
+        LuceneFaults.failAWrite(CONVERSATION_MESSAGE, () -> { });
+        tick(10, SearchIndexRebuildTest::nothing);
+        awaitPhase(Phase.FINISHED);
+        AwaitFixture.await().untilAsserted(() -> assertNull(ConfigService.get(REPAIR_DUE_KEY)));
+
+        LuceneFaults.failAWrite(CONVERSATION_MESSAGE, () -> { });
+        tick(10, SearchIndexRebuildTest::nothing);
+
+        AwaitFixture.await().untilAsserted(() -> assertEquals("CONVERSATION_MESSAGE", ConfigService.get(REPAIR_DUE_KEY)));
+    }
+
+    /** A start's rebuild that failed is completed too, and only then are the generations it was for recorded. */
+    @Test
+    void aStartsFailedRebuildIsCompletedWithoutARestart() throws Exception {
+        var task = seedTaskNamed("startwalrus task");
+        var ids = seedMessages(3, "startwalrus");
+        LuceneIndexer.wipeForTest();
+        startAndRebuild(10, failing(CONVERSATION_MESSAGE));
+        assertEquals(Phase.FAILED, SearchIndexRebuild.state().phase());
+        assertNull(ConfigService.get(ANALYZER_KEY));
+
+        tickAfter(Duration.ofSeconds(70), SearchIndexRebuildTest::nothing);
+        awaitPhase(Phase.FINISHED);
+
+        assertEquals(List.of(new Part(CONVERSATION_MESSAGE, 3, 3, true)), SearchIndexRebuild.state().scopes());
+        assertEquals(ids, found("startwalrus"));
+        assertEquals(List.of(task), repo.searchIds(TASK, "startwalrus", 10));
+        assertGenerationsStored();
+    }
+
+    @Test
+    void theMemoriesAStartCouldNotRebuildAreCompletedWithoutARestart() throws Exception {
+        seedMemory("latewalrus");
+        LuceneIndexer.wipeForTest();
+        startAndRebuild(10, System::nanoTime, failing(MEMORY));
+        assertEquals("No space left on device", SearchIndexRebuild.state().memoryError());
+
+        tick(10, SearchIndexRebuildTest::nothing);
+        awaitPhase(Phase.FINISHED);
+
+        assertNull(SearchIndexRebuild.state().memoryError());
+        assertEquals(1, repo.searchIds(MEMORY, "latewalrus", 10).size());
+    }
+
+    @Test
+    void aStopEndsARepairAndNoneStartsAfterIt() throws Exception {
+        seedMessages(6, "stopwalrus");
+        startAndRebuild(10, SearchIndexRebuildTest::nothing);
+        LuceneFaults.failAWrite(CONVERSATION_MESSAGE, () -> { });
+        var pages = new AtomicInteger();
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+
+        tick(2, (_, _) -> {
+            if (pages.incrementAndGet() == 1) {
+                reached.countDown();
+                awaitOpened(release);
+            }
+        });
+        assertTrue(reached.await(30, TimeUnit.SECONDS));
+        var closing = Thread.ofVirtual().start(SearchIndexRebuild::closeIndex);
+        AwaitFixture.await().until(() -> closing.getState() == Thread.State.TIMED_WAITING);
+        release.countDown();
+        assertTrue(closing.join(Duration.ofSeconds(30)));
+
+        assertEquals(1, pages.get());
+        assertFalse(LuceneIndexer.isOpen());
+        tick(2, (_, _) -> pages.incrementAndGet());
+        assertEquals(1, pages.get());
     }
 
     // ─── what an agent is told, and when a delete waits ───
@@ -718,6 +1027,27 @@ class SearchIndexRebuildTest extends UnitTest {
         SearchIndexRebuild.rebuildHereForTest();
     }
 
+    /** One run of the commit timer, which starts a repair on a thread of its own. */
+    private static void tick(int pageSize, ObjIntConsumer<Scope> onPage) {
+        SearchIndexRebuild.callWithBackfillPagesForTest(pageSize, onPage, () -> {
+            LuceneFaults.tick();
+            return null;
+        });
+    }
+
+    /** A tick that finds the clock {@code later} than it is. */
+    private static void tickAfter(Duration later, ObjIntConsumer<Scope> onPage) {
+        AppClock.runWith(Clock.offset(Clock.systemUTC(), later), () -> tick(10, onPage));
+    }
+
+    private static void edit(Long id, String content) {
+        Tx.run(() -> {
+            Message m = Message.findById(id);
+            m.content = content;
+            m.save();
+        });
+    }
+
     /** The start job a serving JVM runs, whose rebuild takes a thread of its own. */
     private static void startTheRebuildJob() throws Exception {
         new SearchIndexRebuildJob().startIn(SERVING);
@@ -734,6 +1064,8 @@ class SearchIndexRebuildTest extends UnitTest {
             throw new IllegalStateException(e);
         }
     }
+
+    private static final String REPAIR_DUE_KEY = "search.lucene.repairDue";
 
     private static void assertGenerationsStored() {
         assertEquals("kstem-1", ConfigService.get(ANALYZER_KEY));

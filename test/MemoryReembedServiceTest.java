@@ -14,6 +14,10 @@ import play.test.Fixtures;
 import play.test.UnitTest;
 import services.ConfigService;
 import services.Tx;
+import services.search.DirectLuceneMessageSearchRepository;
+import services.search.LuceneIndexer;
+import services.search.SearchIndexRebuild;
+import services.search.SearchIndexState;
 import tools.MemoryTool;
 
 import java.util.List;
@@ -21,6 +25,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -387,6 +393,55 @@ class MemoryReembedServiceTest extends UnitTest {
 
         assertFalse(MemoryReembedService.upToDate());
         assertEquals(0, MemoryReembedService.status().refused());
+    }
+
+    /** The repair writes the memories' text over their documents, so every vector is made again (JF-1849). */
+    @Test
+    void anIndexAFailedWriteClosedGetsEveryMemorysVectorBackWithoutARestart() throws Exception {
+        seed(TEA, BIKE);
+        new DirectLuceneMessageSearchRepository().init();
+        LuceneFaults.failAWrite(LuceneIndexer.Scope.MEMORY, () -> seed(DISK));
+
+        LuceneFaults.tick();
+        AwaitFixture.await().untilAsserted(() -> assertEquals(Set.of(TEA, BIKE, DISK), withAVector()));
+        AwaitFixture.await().until(MemoryReembedService::upToDate);
+
+        assertEquals(List.of(DISK), foundByWords("basement"));
+    }
+
+    /** The pass may have gone by memories whose vectors the repair then lost, so another follows it. */
+    @Test
+    void anIndexRepairedDuringAPassGetsItsVectorsOnceThatPassHasEnded() throws Exception {
+        seed(TEA, BIKE, DISK);
+        new DirectLuceneMessageSearchRepository().init();
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        onTry = text -> {
+            if (!text.equals(DISK) || release.getCount() == 0) return;
+            reached.countDown();
+            try {
+                assertTrue(release.await(30, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        assertNull(MemoryReembedService.start());
+        assertTrue(reached.await(30, TimeUnit.SECONDS));
+        LuceneFaults.failAWrite(LuceneIndexer.Scope.MEMORY, () -> { });
+        SearchIndexRebuild.callWithBackfillPagesForTest(10, (_, _) -> { }, () -> {
+            LuceneFaults.tick();
+            return null;
+        });
+        AwaitFixture.await().until(() -> SearchIndexRebuild.state().phase() == SearchIndexState.Phase.FINISHED);
+        assertTrue(MemoryReembedService.status().running());
+        release.countDown();
+        AwaitFixture.await().until(() -> !MemoryReembedService.status().running());
+        assertFalse(MemoryReembedService.upToDate());
+
+        LuceneFaults.tick();
+
+        AwaitFixture.await().until(MemoryReembedService::upToDate);
+        assertEquals(Set.of(TEA, BIKE, DISK), withAVector());
     }
 
     @Test

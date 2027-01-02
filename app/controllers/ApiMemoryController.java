@@ -135,17 +135,9 @@ public class ApiMemoryController extends Controller {
         renderJSON(gson.toJson(rows.stream().map(m -> toDto(m, agentNames, batch)).toList()));
     }
 
-    /**
-     * The bulkDelete(filter) query: memories matching the filter set, resolved and queried as
-     * {@link #list} does. Empty for an unknown agent name or an empty FTS hit set.
-     */
-    private static List<Memory> selectMemories(@Nullable String q, @Nullable String agent,
-                                               @Nullable String category, @Nullable String importance,
-                                               @Nullable String status, int limit, int offset) {
-        var resolved = resolveQuery(q, agent, category, importance);
-        // bulkDelete doesn't care about order — pass null sort → server default.
-        return resolved.empty() ? List.of()
-                : pagedQuery(resolved, status, null, null).page(offset, limit).rows();
+    /** The first {@code limit} memories {@link #list} shows for {@code resolved}, in the server's own order. */
+    private static List<Memory> firstOf(ResolvedQuery resolved, @Nullable String status, int limit) {
+        return resolved.empty() ? List.of() : pagedQuery(resolved, status, null, null).page(0, limit).rows();
     }
 
     /**
@@ -747,10 +739,15 @@ public class ApiMemoryController extends Controller {
             String category = stringField(f, KEY_CATEGORY);
             String importance = stringField(f, KEY_IMPORTANCE);
             String status = stringField(f, "status");
+            boolean byText = q != null && !q.isBlank();
+            if (byText) ApiSearchController.refuseDeleteFromUnsureIndex(LuceneIndexer.Scope.MEMORY);
+            var matching = resolveQuery(q, agent, category, importance);
+            // The search itself can be what a full disk fails.
+            if (byText) ApiSearchController.refuseDeleteFromUnsureIndex(LuceneIndexer.Scope.MEMORY);
             // Page-and-delete until the filter matches nothing: deleting
             // shrinks the result set, so offset stays 0 each round.
             List<Memory> batch;
-            while (!(batch = selectMemories(q, agent, category, importance, status, 500, 0)).isEmpty()) {
+            while (!(batch = firstOf(matching, status, 500)).isEmpty()) {
                 for (Memory m : batch) {
                     m.deleteWithLineage();
                     deleted++;

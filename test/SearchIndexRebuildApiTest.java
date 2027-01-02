@@ -3,6 +3,7 @@ import com.google.gson.JsonParser;
 import controllers.RequestPrincipal;
 import jobs.SearchIndexRebuildJob;
 import models.Conversation;
+import models.Memory;
 import models.Message;
 import models.MessageRole;
 import models.SubagentRun;
@@ -22,13 +23,18 @@ import services.Tx;
 import services.search.LuceneIndexer;
 import services.search.LuceneIndexer.Scope;
 import services.search.MessageSearch;
+import services.search.MessageSearchRepository;
 import services.search.MessageSearchTestHooks;
 import services.search.SearchIndexRebuild;
+import services.search.SearchIndexState;
+import utils.AppClock;
 import utils.GsonHolder;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -265,7 +271,144 @@ class SearchIndexRebuildApiTest extends FunctionalTest {
                 {"filter":{"q":"failedtoken"}}"""));
     }
 
+    /** The index still answers, with the text rows had when the write failed. */
+    @Test
+    void aDeleteByTextIsRefusedOnAnIndexThatMissedChangesUntilItIsRepaired() throws Exception {
+        long conversation = seedConversation("oldtexttoken", 1);
+        long run = seedSubagentRun("oldtexttoken");
+        start(10, (_, _) -> { });
+        SearchIndexRebuild.rebuildHereForTest();
+        LuceneFaults.failAWrite(Scope.CONVERSATION_MESSAGE, () -> Tx.run(() -> {
+            Message m = Message.find("conversation.id = ?1", conversation).first();
+            m.content = "newtext";
+            m.save();
+        }));
+        var delete = """
+                {"filter":{"q":"oldtexttoken"}}""";
+
+        assertMissedChanges(delete("/api/conversations", delete));
+        assertMissedChanges(delete("/api/subagent-runs", delete));
+
+        repair((_, _) -> {
+            throw new IllegalStateException("no space left");
+        });
+        awaitPhase(SearchIndexState.Phase.FAILED);
+        assertMissedChanges(delete("/api/conversations", delete));
+        assertTrue(Tx.run(() -> Conversation.findById(conversation) != null));
+
+        AppClock.runWith(Clock.offset(Clock.systemUTC(), Duration.ofSeconds(70)), () -> repair((_, _) -> { }));
+        awaitPhase(SearchIndexState.Phase.FINISHED);
+        assertDeleted(0, delete("/api/conversations", delete));
+        assertDeleted(1, delete("/api/subagent-runs", delete));
+        assertTrue(Tx.run(() -> Conversation.findById(conversation) != null && SubagentRun.findById(run) == null));
+    }
+
+    /** The list answers a search that fails with every run, and a delete that did so would take them all. */
+    @Test
+    void aDeleteOfSubagentRunsWhoseSearchFailsDeletesNothing() {
+        long run = seedSubagentRun("unsearchabletoken");
+        MessageSearchTestHooks.setRepository(new MessageSearchRepository() {
+            @Override
+            public void init() {
+                // Nothing to open.
+            }
+
+            @Override
+            public List<TaskRunMessage> search(String query, int limit) throws IOException {
+                throw new IOException("unreadable");
+            }
+
+            @Override
+            public List<Long> searchIds(Scope scope, String query, int limit) throws IOException {
+                throw new IOException("unreadable");
+            }
+
+            @Override
+            public String dialectName() {
+                return "lucene";
+            }
+        });
+
+        var refused = delete("/api/subagent-runs", """
+                {"filter":{"q":"anothertoken"}}""");
+
+        assertEquals(503, refused.status.intValue(), getContent(refused));
+        assertTrue(getContent(refused).contains("the scope of this delete cannot be resolved"), getContent(refused));
+        assertTrue(Tx.run(() -> SubagentRun.findById(run) != null));
+    }
+
+    /** The search a delete makes can be the first to have the waiting rows written. */
+    @Test
+    void aDeleteWhoseOwnSearchMeetsTheFailedWriteIsRefused() throws Exception {
+        long conversation = seedConversation("ownsearchtoken", 1);
+        long run = seedSubagentRun("ownsearchtoken");
+        start(10, (_, _) -> { });
+        SearchIndexRebuild.rebuildHereForTest();
+        GET("/api/conversations?q=ownsearchtoken");
+        var delete = """
+                {"filter":{"q":"ownsearchtoken"}}""";
+
+        seedConversation("waitingrowtoken", 1);
+        LuceneFaults.outOfReach(Scope.CONVERSATION_MESSAGE, () -> assertMissedChanges(delete("/api/conversations", delete)));
+        LuceneIndexer.reopenIfFailed(Scope.CONVERSATION_MESSAGE);
+        seedConversation("waitingrowtoken", 1);
+        LuceneFaults.outOfReach(Scope.CONVERSATION_MESSAGE, () -> assertMissedChanges(delete("/api/subagent-runs", delete)));
+
+        assertTrue(Tx.run(() -> Conversation.findById(conversation) != null && SubagentRun.findById(run) != null));
+    }
+
+    @Test
+    void aDeleteOfMemoriesByTextIsRefusedOnAnIndexThatMissedChangesAndWhileItIsRepaired() throws Exception {
+        Tx.run(() -> {
+            var memory = new Memory();
+            memory.agent = AgentService.create("rebuild-m-" + System.nanoTime(), "openrouter", "gpt-4.1");
+            memory.text = "memorytoken";
+            memory.category = "fact";
+            memory.importance = 0.5;
+            memory.save();
+        });
+        start(10, (_, _) -> { });
+        SearchIndexRebuild.rebuildHereForTest();
+        LuceneFaults.failAWrite(Scope.MEMORY, () -> { });
+        var byText = """
+                {"filter":{"q":"memorytoken"}}""";
+        assertMissedChanges(delete("/api/memories", byText));
+        var reading = new CountDownLatch(1);
+        var go = new CountDownLatch(1);
+
+        repair((_, _) -> {
+            reading.countDown();
+            awaitOpened(go);
+        });
+        awaitOpened(reading);
+        assertRefused(delete("/api/memories", byText));
+        go.countDown();
+        awaitPhase(SearchIndexState.Phase.FINISHED);
+
+        assertDeleted(1, delete("/api/memories", byText));
+    }
+
     // ─── fixtures ───
+
+    /** One run of the commit timer, which starts a repair on a thread of its own. */
+    private static void repair(ObjIntConsumer<Scope> onPage) {
+        SearchIndexRebuild.callWithBackfillPagesForTest(10, onPage, () -> {
+            LuceneFaults.tick();
+            return null;
+        });
+    }
+
+    private static void awaitPhase(SearchIndexState.Phase phase) {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(phase, SearchIndexRebuild.state().phase()));
+    }
+
+    private static void assertMissedChanges(Http.Response resp) {
+        assertEquals(503, resp.status.intValue(), getContent(resp));
+        var error = JsonParser.parseString(getContent(resp)).getAsJsonObject();
+        assertEquals("search_failed", error.get("code").getAsString());
+        assertEquals("The search index missed changes, so this delete could take rows that no longer match. JClaw rebuilds the "
+                + "index by itself; until then, select the rows to delete.", error.get("message").getAsString());
+    }
 
     private static final List<String> SEARCHES = List.of("/api/conversations", "/api/conversations/groups",
             "/api/subagent-runs", "/api/tasks", "/api/task-runs/search");

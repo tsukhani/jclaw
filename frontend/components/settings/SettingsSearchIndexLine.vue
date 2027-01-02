@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// The search index's rows in the Database panel's health card (JF-900). None when this start had nothing to rebuild. The
-// memory index is rebuilt before JClaw answers, so it has no progress to show, only a row of its own when that failed.
+// The search index's rows in the Database panel's health card (JF-900). None when there was nothing to rebuild. A start
+// rebuilds the memory index before JClaw answers, so that has no progress to show, only a row of its own when it failed.
 import { CheckCircleIcon, CheckIcon, XCircleIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { useIntervalFn, useNow } from '@vueuse/core'
 import { compactTime } from '~/utils/compact-time'
@@ -22,7 +22,12 @@ interface Row {
   id: string
   /** The parts the rebuild covers, under the row's text. */
   parts?: boolean
-  failure?: { heading: string, reason: string, effect: string, repair: string }
+  /** `remedy` runs up to the link that restarts JClaw, and `after` follows it. */
+  failure?: { heading: string, reason: string, effect: string, remedy: string, after: string }
+}
+const BY_ITSELF = {
+  remedy: 'Fix the cause, then JClaw rebuilds the index by itself within an hour. To do it now,',
+  after: '.',
 }
 const rows = computed<Row[]>(() => {
   const { phase, error, memoryError } = index.value
@@ -38,7 +43,7 @@ const rows = computed<Row[]>(() => {
         heading: 'Rebuild failed',
         reason: `at ${percent.value}%, in ${part}: ${error}`,
         effect: 'Text searches can miss matches.',
-        repair: 'it rebuilds the index as it starts.',
+        ...BY_ITSELF,
       },
     })
   }
@@ -49,7 +54,8 @@ const rows = computed<Row[]>(() => {
         heading: 'Rebuild failed:',
         reason: `the search index could not be opened: ${error}`,
         effect: 'Text searches find nothing, and agents can miss memories.',
-        repair: 'it opens the index as it starts.',
+        remedy: 'Fix the cause, then',
+        after: ': it opens the index as it starts.',
       },
     })
   }
@@ -60,7 +66,7 @@ const rows = computed<Row[]>(() => {
         heading: 'Rebuild failed',
         reason: `for memories, before JClaw answered: ${memoryError}`,
         effect: 'Memory searches, and what agents recall, can miss memories.',
-        repair: 'it rebuilds the index as it starts.',
+        ...BY_ITSELF,
       },
     })
   }
@@ -151,12 +157,12 @@ watch(index, (state, before) => {
         </span>
         <span class="text-fg-primary tabular-nums wrap-anywhere">{{ row.failure.reason }}</span>
         <span class="text-fg-muted">
-          {{ row.failure.effect }} Fix the cause, then
+          {{ row.failure.effect }} {{ row.failure.remedy }}
           <NuxtLink
             to="/settings?section=maintenance"
             class="font-medium text-emerald-700 dark:text-emerald-400 underline underline-offset-2 hover:decoration-2"
             :data-testid="`${row.id}-restart`"
-          >restart JClaw</NuxtLink>: {{ row.failure.repair }}
+          >restart JClaw</NuxtLink>{{ row.failure.after }}
         </span>
       </template>
 

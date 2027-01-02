@@ -23,11 +23,14 @@ import services.search.SearchIndexRebuild;
 import services.search.SearchIndexState;
 import tools.scrape.CrawlListener;
 import tools.scrape.ScrapeJobRequest;
+import utils.AppClock;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -414,6 +417,7 @@ class ScrapeIndexTest extends ScrapeIndexUnitTest {
     void aScrapeIndexedBeforeAFailedWriteIsStillFoundAfterIt() throws Exception {
         var agent = agent("si-unwritable-found");
         var earlier = searchable(scraped(agent, fetched(SITE + "a", "walrus")));
+        assertEquals(List.of(SITE + "a"), found("walrus", earlier));
 
         failToWrite(scraped(agent, fetched(SITE + "b", "walrus")));
 
@@ -424,12 +428,74 @@ class ScrapeIndexTest extends ScrapeIndexUnitTest {
     void aScrapeTurnedOffAfterAFailedWriteLeavesTheIndex() throws Exception {
         var agent = agent("si-unwritable-off");
         var scrape = searchable(scraped(agent, fetched(SITE + "a", "walrus")));
-        failToWrite(scraped(agent, fetched(SITE + "b", "walrus")));
+        var failed = scraped(agent, fetched(SITE + "b", "walrus"));
+        failToWrite(failed);
 
         assertTrue(ScrapeIndex.turnOff(scrape));
 
-        AwaitFixture.await().atMost(WAIT).untilAsserted(() -> assertEquals(List.of(), luceneHits("walrus", scrape)));
-        assertEquals(0, LuceneIndexer.docCount(Scope.SCRAPE_PAGE));
+        awaitStatus("v1, 1 pages, 0 left out", failed);
+        assertEquals(List.of(), luceneHits("walrus", scrape));
+        assertEquals(1, LuceneIndexer.docCount(Scope.SCRAPE_PAGE));
+    }
+
+    @Test
+    void aScrapeThatCouldNotBeIndexedIsOnceJClawHasRepairedTheIndex() throws Exception {
+        start();
+        var agent = agent("si-repaired");
+        var earlier = searchable(scraped(agent, fetched(SITE + "a", "walrus")));
+        var scrape = scraped(agent, fetched(SITE + "b", "walrus"));
+        failToWrite(scrape);
+
+        repair();
+
+        awaitStatus("v1, 1 pages, 0 left out", scrape);
+        assertEquals(List.of(SITE + "a", SITE + "b"), found("walrus", earlier, scrape).stream().sorted().toList());
+    }
+
+    /** The scrape indexed next opens the index again, so the repair finds nothing to do. */
+    @Test
+    void aScrapeThatCouldNotBeIndexedFollowsTheNextOneThatCan() throws Exception {
+        var agent = agent("si-follows");
+        var failed = scraped(agent, fetched(SITE + "a", "walrus"));
+        failToWrite(failed);
+
+        var next = searchable(scraped(agent, fetched(SITE + "b", "walrus")));
+
+        awaitStatus("v1, 1 pages, 0 left out", failed);
+        assertEquals(List.of(SITE + "a", SITE + "b"), found("walrus", failed, next).stream().sorted().toList());
+    }
+
+    /** Its documents are written and its row does not say so yet, so a repair would take them for nobody's. */
+    @Test
+    void aRepairWaitsForTheScrapeThatIsBeingIndexed() throws Exception {
+        var agent = agent("si-repair-waits");
+        var earlier = searchable(scraped(agent, fetched(SITE + "a", "walrus")));
+        var scrape = scraped(agent, fetched(SITE + "b", "walrus"));
+        LuceneIndexer.wipeForTest();
+        SearchIndexRebuild.callWithBackfillPagesForTest(10, (scope, _) -> {
+            if (scope == Scope.SCRAPE_PAGE) throw new IllegalStateException("a start's rebuild that fails");
+        }, () -> {
+            start();
+            return null;
+        });
+        assertEquals(SearchIndexState.Phase.FAILED, SearchIndexRebuild.state().phase());
+
+        whileTheWorkerIsHeldBy(scrape, () -> {
+            AppClock.runWith(Clock.offset(Clock.systemUTC(), Duration.ofSeconds(70)), ScrapeIndexTest::repair);
+            AwaitFixture.await().during(Duration.ofMillis(300))
+                    .until(() -> SearchIndexRebuild.state().phase() == SearchIndexState.Phase.REBUILDING);
+        });
+
+        await(() -> SearchIndexRebuild.state().phase() == SearchIndexState.Phase.FINISHED, "the repair ends");
+        awaitStatus("v1, 1 pages, 0 left out", scrape);
+        assertEquals(List.of(SITE + "a", SITE + "b"), found("walrus", earlier, scrape).stream().sorted().toList());
+    }
+
+    private static void repair() {
+        SearchIndexRebuild.callWithBackfillPagesForTest(10, (_, _) -> { }, () -> {
+            LuceneFaults.tick();
+            return null;
+        });
     }
 
     /** Has the index's folder out of reach while {@code scrape} is indexed, after which Lucene closes its writer for good. */

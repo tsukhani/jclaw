@@ -163,11 +163,11 @@ describe('Settings → Database — the search index', () => {
     expect(figures(panel)).toBe(`1 row in ${text} · 25 Dec, 2:32 pm`)
   })
 
-  it('says where a rebuild failed, why, and that a restart rebuilds', async () => {
+  it('says where a rebuild failed, why, and that JClaw tries again by itself', async () => {
     const panel = await open(failedAt('CONVERSATION_MESSAGE', 142_000))
     expect(words(panel)).toEqual([
       'search index', 'Rebuild failed', 'at 41%, in conversations: No space left on device',
-      'Text searches can miss matches. Fix the cause, then restart JClaw: it rebuilds the index as it starts.',
+      'Text searches can miss matches. Fix the cause, then JClaw rebuilds the index by itself within an hour. To do it now, restart JClaw.',
     ])
     expect(panel.get('[data-testid="db-search-index-restart"]').attributes('href')).toBe('/settings?section=maintenance')
     expect(parts(panel)).toEqual([
@@ -197,7 +197,7 @@ describe('Settings → Database — the search index', () => {
   it('gives the memory index a row of its own, whatever the others are at', async () => {
     const memories = [
       'search index', 'Rebuild failed', 'for memories, before JClaw answered: No space left on device',
-      'Memory searches, and what agents recall, can miss memories. Fix the cause, then restart JClaw: it rebuilds the index as it starts.',
+      'Memory searches, and what agents recall, can miss memories. Fix the cause, then JClaw rebuilds the index by itself within an hour. To do it now, restart JClaw.',
     ]
     const panel = await open(MEMORIES_FAILED)
     expect(row(panel).exists()).toBe(false)

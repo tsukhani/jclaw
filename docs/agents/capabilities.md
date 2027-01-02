@@ -124,7 +124,8 @@ command's shell may take to let go of fd 3 before what it started counts as left
 background process only as a fixture (JF-1386). `SearchIndexRebuild.callWithBackfillPagesForTest` sets how many rows a search index rebuild
 reads a query and reports each query's row count, so a test sees a rebuild page through a table of a few rows (JF-899),
 and holds or fails it at a page; its overload also gives the rebuild its clock. `prepare()` reads the binding on the
-start's thread and hands it to the rebuild's own, so one bound around the start reaches both (JF-900).
+start's thread and hands it to the rebuild's own, so one bound around the start reaches both (JF-900). A repair bound in
+it also skips the seconds it otherwise gives open transactions to end before it reads (JF-1849).
 `CompressionMetrics.callWithRebuildProbeForTest` reports each read of the compression rollup's reconcile, once its query
 has run and again once its groups are set right, so a test sees which kind and hours each read covered and can write
 beside it (JF-907).

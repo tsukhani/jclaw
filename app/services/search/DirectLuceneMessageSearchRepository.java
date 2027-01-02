@@ -15,6 +15,7 @@ import org.apache.lucene.search.Query;
 import org.apache.lucene.search.SearcherManager;
 import org.apache.lucene.search.TermInSetQuery;
 import org.apache.lucene.search.TermQuery;
+import org.apache.lucene.store.AlreadyClosedException;
 import org.apache.lucene.util.BytesRef;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
@@ -78,7 +79,7 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
         if (query == null || query.isBlank()) return List.of();
         var sm = LuceneIndexer.searcherManager(scope);
         if (sm == null) return List.of();
-        return collectMatchingIds(sm, query, limit);
+        return collectMatchingIds(scope, sm, query, limit);
     }
 
     /** {@inheritDoc} */
@@ -88,14 +89,13 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
         if (query == null || query.isBlank() || agentId == null || filter.passesNothing()) return List.of();
         var sm = LuceneIndexer.searcherManager(LuceneIndexer.Scope.MEMORY);
         if (sm == null) return List.of();
-        return normalizeByTop(collectScored(sm, query, agentId, filter, limit, false));
+        return normalizeByTop(collectScored(LuceneIndexer.Scope.MEMORY, sm, query, agentId, filter, limit, false));
     }
 
     /** {@inheritDoc} */
     @Override
     public List<Long> searchScrapePageIds(Collection<Long> scrapeIds, String query, int limit) throws IOException {
         if (query == null || query.isBlank() || scrapeIds.isEmpty()) return List.of();
-        LuceneIndexer.reopenIfFailed(LuceneIndexer.Scope.SCRAPE_PAGE);
         var sm = LuceneIndexer.searcherManager(LuceneIndexer.Scope.SCRAPE_PAGE);
         var content = buildContentQuery(query, true);
         if (sm == null || content == null) return List.of();
@@ -104,7 +104,7 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
                 .add(content, BooleanClause.Occur.MUST)
                 .add(new TermInSetQuery(LuceneIndexer.OWNER_FIELD, owners), BooleanClause.Occur.FILTER)
                 .build();
-        return topHits(sm, owned, limit, false).stream().map(ScoredId::id).toList();
+        return topHits(LuceneIndexer.Scope.SCRAPE_PAGE, sm, owned, limit, false).stream().map(ScoredId::id).toList();
     }
 
     /**
@@ -139,9 +139,9 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
         if (sm == null) return List.of();
         var q = new KnnFloatVectorQuery(LuceneIndexer.VECTOR_FIELD, queryVector, k,
                 filtered(new TermQuery(new Term(LuceneIndexer.OWNER_FIELD, agentId)), filter));
-        sm.maybeRefreshBlocking();
+        refresh(LuceneIndexer.Scope.MEMORY, sm);
         var out = new ArrayList<ScoredId>(k);
-        try (var leased = new LeasedSearcher(sm)) {
+        try (var leased = lease(LuceneIndexer.Scope.MEMORY, sm)) {
             var searcher = leased.get();
             var top = searcher.search(q, k);
             var storedFields = searcher.storedFields();
@@ -158,8 +158,8 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
         return out;
     }
 
-    private static List<Long> collectMatchingIds(SearcherManager sm, String query, int limit) throws IOException {
-        return collectScored(sm, query, null, IdFilter.NONE, limit, true).stream().map(ScoredId::id).toList();
+    private static List<Long> collectMatchingIds(LuceneIndexer.Scope scope, SearcherManager sm, String query, int limit) throws IOException {
+        return collectScored(scope, sm, query, null, IdFilter.NONE, limit, true).stream().map(ScoredId::id).toList();
     }
 
     private static Query filtered(Query query, IdFilter filter) {
@@ -248,9 +248,9 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
      * per-agent {@link LuceneIndexer.Scope#MEMORY} scope). A null
      * {@code agentKey} searches unfiltered. Only ids {@code filter} passes match.
      */
-    private static List<ScoredId> collectScored(SearcherManager sm, String query, @Nullable String agentKey,
-                                                IdFilter filter, int limit, boolean requireAll)
-            throws IOException {
+    private static List<ScoredId> collectScored(LuceneIndexer.Scope scope, SearcherManager sm, String query,
+                                                @Nullable String agentKey, IdFilter filter, int limit,
+                                                boolean requireAll) throws IOException {
         // Prefix-match each query token (see buildContentQuery) rather than the
         // free-form QueryParser: operators typing free text get partial-word matching,
         // and stray Lucene operator characters can't ParseException the query out from
@@ -269,17 +269,32 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
         // within a fraction of the best match's score, so a long user message
         // can't pull loosely-related memories into the prompt. The admin
         // q-search (agentKey == null) keeps every match.
-        return topHits(sm, filtered(q, filter), limit, agentKey != null);
+        return topHits(scope, sm, filtered(q, filter), limit, agentKey != null);
+    }
+
+    /**
+     * Writes wait in memory, so on a full disk this is often what fails first, after which Lucene closes the index
+     * (JF-1849). What {@code sm} held by then still answers, until {@link SearchIndexRebuild} has opened it again.
+     */
+    private static void refresh(LuceneIndexer.Scope scope, SearcherManager sm) throws IOException {
+        try {
+            // Blocking: maybeRefresh returns at once while another thread refreshes, and this search would then miss
+            // what was written just before it. Cheap when nothing changed.
+            sm.maybeRefreshBlocking();
+        } catch (AlreadyClosedException _) {
+            // Closed by a failure before this one, or replaced since, which lease() sees to.
+        } catch (IOException e) {
+            if (!LuceneIndexer.closedByAFailure(scope)) throw e;
+        }
     }
 
     /** @param floored whether hits scoring below {@link #recallMinScoreRatio} of the best one's are dropped */
-    private static List<ScoredId> topHits(SearcherManager sm, Query q, int limit, boolean floored) throws IOException {
-        // Blocking: maybeRefresh returns at once while another thread refreshes, and this search would then miss
-        // what was written just before it. Cheap when nothing changed.
-        sm.maybeRefreshBlocking();
+    private static List<ScoredId> topHits(LuceneIndexer.Scope scope, SearcherManager sm, Query q, int limit,
+                                          boolean floored) throws IOException {
+        refresh(scope, sm);
 
         var out = new ArrayList<ScoredId>(limit);
-        try (var leased = new LeasedSearcher(sm)) {
+        try (var leased = lease(scope, sm)) {
             var searcher = leased.get();
             var top = searcher.search(q, limit);
             var storedFields = searcher.storedFields();
@@ -381,6 +396,18 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
         @Override
         public void close() throws IOException {
             sm.release(searcher);
+        }
+    }
+
+    /** A lease of {@code sm}, or of its successor when {@code scope} was opened again since {@code sm} was looked up. */
+    @MustBeClosed
+    private static LeasedSearcher lease(LuceneIndexer.Scope scope, SearcherManager sm) throws IOException {
+        try {
+            return new LeasedSearcher(sm);
+        } catch (AlreadyClosedException e) {
+            var successor = LuceneIndexer.searcherManager(scope);
+            if (successor == null || successor == sm) throw e;
+            return new LeasedSearcher(successor);
         }
     }
 

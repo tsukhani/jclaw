@@ -237,28 +237,32 @@ public class ApiSubagentRunsController extends Controller {
     private static @Nullable List<Long> ftsSubagentRunIds(@Nullable String q) {
         if (q == null || q.isBlank()) return null;
         try {
-            var directIds = MessageSearch.searchIds(
-                    LuceneIndexer.Scope.SUBAGENT_RUN, q, 500);
-            var messageIds = MessageSearch.searchIds(
-                    LuceneIndexer.Scope.CONVERSATION_MESSAGE, q, 500);
-
-            Set<Long> union = new HashSet<>(directIds);
-            if (!messageIds.isEmpty()) {
-                @SuppressWarnings("unchecked")
-                var transcriptRunIds = (List<Long>) JPA.em()
-                        .createQuery("SELECT r.id FROM SubagentRun r WHERE r.childConversation.id IN "
-                                + "(SELECT m.conversation.id FROM Message m WHERE m.id IN :ids)")
-                        .setParameter("ids", messageIds)
-                        .getResultList();
-                union.addAll(transcriptRunIds);
-            }
-            return union.isEmpty() ? List.of() : List.copyOf(union);
+            return runIdsByText(q);
         } catch (IOException e) {
             EventLogger.warn("search", null, null,
                     "FTS lookup failed for subagent runs q='%s': %s"
                             .formatted(q, e.getMessage()));
             return null;
         }
+    }
+
+    private static List<Long> runIdsByText(String q) throws IOException {
+        var directIds = MessageSearch.searchIds(
+                LuceneIndexer.Scope.SUBAGENT_RUN, q, 500);
+        var messageIds = MessageSearch.searchIds(
+                LuceneIndexer.Scope.CONVERSATION_MESSAGE, q, 500);
+
+        Set<Long> union = new HashSet<>(directIds);
+        if (!messageIds.isEmpty()) {
+            @SuppressWarnings("unchecked")
+            var transcriptRunIds = (List<Long>) JPA.em()
+                    .createQuery("SELECT r.id FROM SubagentRun r WHERE r.childConversation.id IN "
+                            + "(SELECT m.conversation.id FROM Message m WHERE m.id IN :ids)")
+                    .setParameter("ids", messageIds)
+                    .getResultList();
+            union.addAll(transcriptRunIds);
+        }
+        return union.isEmpty() ? List.of() : List.copyOf(union);
     }
 
     private static @Nullable Instant parseSinceFilter(@Nullable String since) {
@@ -382,11 +386,24 @@ public class ApiSubagentRunsController extends Controller {
             String sinceRaw = stringField(f, "since");
             Instant sinceInstant = parseSinceFilter(sinceRaw);
             String q = stringField(f, "q");
-            if (q != null) ApiSearchController.refuseDeleteWhileRebuilding(SEARCHED);
+            List<Long> ftsRunIds = null;
+            if (q != null && !q.isBlank()) {
+                ApiSearchController.refuseDeleteFromUnsureIndex(SEARCHED);
+                try {
+                    ftsRunIds = runIdsByText(q);
+                } catch (IOException e) {
+                    // The list drops a text filter it cannot resolve. A delete that did would take every other run.
+                    ApiResponses.errorAndLog(e, 503, ApiResponses.SEARCH_FAILED,
+                            "Search is unavailable, so the scope of this delete cannot be resolved. Retry.");
+                    return;
+                }
+                // The search itself can be what the full disk fails.
+                ApiSearchController.refuseDeleteFromUnsureIndex(SEARCHED);
+            }
             var matchingIds = findMatchingRunIds(
                     scopedParentAgentId(longField(f, "parentAgentId")),
                     longField(f, "parentConversationId"),
-                    statusEnum, sinceInstant, q);
+                    statusEnum, sinceInstant, ftsRunIds);
             deleted = deleteRunsByIdChunked(matchingIds);
         } else {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Provide 'ids' or 'filter'.");
@@ -467,13 +484,12 @@ public class ApiSubagentRunsController extends Controller {
      */
     private static List<Long> findMatchingRunIds(@Nullable Long parentAgentId, @Nullable Long parentConversationId,
                                                  SubagentRun.@Nullable Status status, @Nullable Instant since,
-                                                 @Nullable String q) {
+                                                 @Nullable List<Long> ftsRunIds) {
         var filter = new JpqlFilter()
                 .eq("r.parentAgent.id", parentAgentId)
                 .eq("r.parentConversation.id", parentConversationId)
                 .eq("r." + STATUS, status)
                 .gte(COL_STARTED_AT, since);
-        var ftsRunIds = ftsSubagentRunIds(q);
         var where = filter.toWhereClause();
         if (ftsRunIds != null) {
             if (ftsRunIds.isEmpty()) return List.of();

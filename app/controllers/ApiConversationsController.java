@@ -1382,7 +1382,7 @@ public class ApiConversationsController extends Controller {
             }
             List<Long> ftsIds = null;
             if (q != null) {
-                ApiSearchController.refuseDeleteWhileRebuilding(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
+                ApiSearchController.refuseDeleteFromUnsureIndex(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
                 try {
                     ftsIds = searchConversationIds(q);
                 } catch (IOException e) {
@@ -1395,6 +1395,8 @@ public class ApiConversationsController extends Controller {
                                     + "resolved. Retry.");
                     return;
                 }
+                // The search itself can be what a full disk fails.
+                ApiSearchController.refuseDeleteFromUnsureIndex(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
             }
             int deleted = ConversationService.deleteByFilter(channel, agentId, name, peer,
                     starred, side, ConversationTags.Filter.of(tags), ftsIds);

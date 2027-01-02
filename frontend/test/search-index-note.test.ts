@@ -155,7 +155,8 @@ registerEndpoint('/api/tasks/stats', () => ({
 }))
 registerEndpoint('/api/task-runs/recent', () => [])
 registerEndpoint('/api/task-runs/search', (event: H3Event) => list(event, hit))
-registerEndpoint('/api/memories', (event: H3Event) => list(event, memory))
+registerEndpoint('/api/memories', { method: 'GET', handler: (event: H3Event) => list(event, memory) })
+registerEndpoint('/api/memories', { method: 'DELETE', handler: remove })
 
 beforeEach(() => {
   clearNuxtData()
@@ -224,7 +225,7 @@ async function confirmDeleteAll(page: Page) {
   word.dispatchEvent(new Event('input', { bubbles: true }))
   await flushPromises()
   Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
-    .find(b => b.textContent?.trim() === 'Delete 2')!.click()
+    .find(b => /^Delete (2|matching)$/.test(b.textContent?.trim() ?? ''))!.click()
 }
 const held = (page: Page) => deleteAll(page).attributes('disabled') !== undefined
 const rowCount = (page: Page) => page.text().match(/Showing \d+–\d+ of (\d+)/)?.[1]
@@ -673,7 +674,31 @@ describe('Search index note — Tasks and Reminders', () => {
   })
 })
 
-describe('Search index note — Memories, whose index is rebuilt before JClaw answers', () => {
+describe('Search index note — Memories', () => {
+  it('takes a refused delete while JClaw repairs the index as the other pages do', async () => {
+    const repairing: SearchIndexState = {
+      ...IDLE, phase: 'REBUILDING', scopes: [{ scope: 'MEMORY', rows: 120, indexed: 50, done: false }], startedAt: '2026-12-25T09:00:00Z',
+    }
+    const page = await open('Memories')
+    await search(page)
+    server.refuseDeletes = true
+    server.index = repairing
+
+    await confirmDeleteAll(page)
+
+    await shownAs(page, 'rebuilding')
+    expect(server.deletes).toEqual([{ filter: { q: 'invoice' } }])
+    expect(alerts(page)).toHaveLength(1)
+    expect(held(page)).toBe(true)
+
+    server.found = 5
+    await hear({ ...repairing, phase: 'FINISHED', scopes: [{ scope: 'MEMORY', rows: 120, indexed: 120, done: true }] })
+    await shownAs(page, 'finished')
+    expect(alerts(page)).toEqual([])
+    expect(page.findAll('[data-testid="memory-table"] tbody tr')).toHaveLength(5)
+    expect(held(page)).toBe(false)
+  })
+
   it('leaves the delete free after a failed rebuild, and holds it while the search runs again on the repaired index', async () => {
     server.index = MEMORIES_FAILED
     const page = await open('Memories')

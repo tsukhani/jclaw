@@ -3,11 +3,11 @@ export type SearchIndexScope = 'MEMORY' | 'TASK' | 'SUBAGENT_RUN' | 'TASK_RUN_ME
 
 export interface SearchIndexPart { scope: SearchIndexScope, rows: number, indexed: number, done: boolean }
 
-/** What this start did to the search index, as `GET /api/search/index` and the `search.index` event carry it (JF-900). */
+/** What JClaw last did to the search index since it started, as `GET /api/search/index` and the `search.index` event carry it (JF-900). */
 export interface SearchIndexState {
   /** UNKNOWN is the page's own, until it first hears from the server. */
   phase: 'UNKNOWN' | 'IDLE' | 'REBUILDING' | 'FINISHED' | 'FAILED' | 'NOT_OPENED'
-  /** The parts this rebuild covers, in its order. Never MEMORY, which is rebuilt before JClaw answers. */
+  /** The parts this rebuild covers, in its order. MEMORY only in a repair: a start rebuilds it before JClaw answers. */
   scopes: SearchIndexPart[]
   /** Also tells one rebuild from another. */
   startedAt: string | null
@@ -18,7 +18,7 @@ export interface SearchIndexState {
   secondsLeft: number | null
   /** The system's own words for a failed rebuild, or for an index that did not open. */
   error: string | null
-  /** The same for the memory index's rebuild, which `phase` says nothing of. */
+  /** The same for the memory index's rebuild at the start, which `phase` says nothing of. */
   memoryError: string | null
 }
 

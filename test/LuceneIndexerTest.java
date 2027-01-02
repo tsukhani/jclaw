@@ -4,6 +4,7 @@ import org.apache.lucene.store.AlreadyClosedException;
 import org.junit.jupiter.api.Test;
 import play.Play;
 import play.test.UnitTest;
+import services.EventLogger;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
 import services.search.MessageSearchRepository;
@@ -131,6 +132,51 @@ class LuceneIndexerTest extends UnitTest {
             assertEquals(List.of(), repo.searchIds(SCOPE, "lostwalrus", 10));
             LuceneIndexer.upsertOrThrow(SCOPE, 2L, "newwalrus", null);
             assertEquals(List.of(2L), repo.searchIds(SCOPE, "newwalrus", 10));
+        }
+    }
+
+    /** Lucene keeps the writer open when the segments are written and only the commit is not. */
+    @Test
+    void aCommitThatKeepsFailingIsLoggedOnce() throws Exception {
+        try (var _ = LuceneTestIndex.openLease()) {
+            var repo = new DirectLuceneMessageSearchRepository();
+            LuceneIndexer.upsertOrThrow(SCOPE, 1L, "commitwalrus", null);
+            assertEquals(List.of(1L), repo.searchIds(SCOPE, "commitwalrus", 10));
+
+            var logged = EventLogger.captureForTest(() -> {
+                LuceneFaults.outOfReach(SCOPE, () -> {
+                    LuceneFaults.tick();
+                    LuceneFaults.tick();
+                });
+                LuceneFaults.tick();
+                LuceneIndexer.upsert(SCOPE, 2L, "commitwalrus");
+                assertDoesNotThrow(() -> repo.searchIds(SCOPE, "commitwalrus", 10));
+                LuceneFaults.outOfReach(SCOPE, LuceneFaults::tick);
+            });
+
+            assertFalse(LuceneIndexer.closedByAFailure(SCOPE));
+            assertEquals(2, logged.stream().filter(line -> line.message().startsWith("Lucene periodic commit failed")).count(),
+                    "once for each time it began to fail");
+        }
+    }
+
+    /** A search looks its index up, and the repair puts another in its place before the search has hold of it. */
+    @Test
+    void aSearchWhoseIndexIsReplacedMeanwhileAnswersFromTheNewOne() throws Exception {
+        try (var _ = LuceneTestIndex.openLease()) {
+            LuceneIndexer.upsertOrThrow(SCOPE, 1L, "replacedwalrus", null);
+            LuceneIndexer.commitOrThrow(SCOPE);
+            var lookUp = LuceneIndexer.class.getDeclaredMethod("searcherManager", LuceneIndexer.Scope.class);
+            lookUp.setAccessible(true);
+            var before = (SearcherManager) lookUp.invoke(null, SCOPE);
+            LuceneFaults.failAWrite(SCOPE, () -> { });
+            LuceneIndexer.reopenIfFailed(SCOPE);
+
+            var search = DirectLuceneMessageSearchRepository.class.getDeclaredMethod("collectMatchingIds",
+                    LuceneIndexer.Scope.class, SearcherManager.class, String.class, int.class);
+            search.setAccessible(true);
+
+            assertEquals(List.of(1L), search.invoke(null, SCOPE, before, "replacedwalrus", 10));
         }
     }
 

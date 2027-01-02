@@ -238,6 +238,7 @@ public final class ConfigKeyCatalog {
             search.*.priority
             search.lucene.analyzerGeneration
             search.lucene.messageTextGeneration
+            search.lucene.repairDue
             search.perplexity.recencyFilter
             shell.allowlist
             shell.backgroundLifetimeHours

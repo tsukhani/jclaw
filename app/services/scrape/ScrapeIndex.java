@@ -143,6 +143,17 @@ public final class ScrapeIndex {
                 .start(() -> jobIds.forEach(ScrapeIndex::follow)));
     }
 
+    /** @return false, with {@code work} not run, while a scrape is being indexed */
+    public static boolean runWhileIdle(Runnable work) {
+        if (!ONE_AT_A_TIME.tryLock()) return false;
+        try {
+            work.run();
+            return true;
+        } finally {
+            ONE_AT_A_TIME.unlock();
+        }
+    }
+
     /** Makes the index hold what the scrape's row asks for, whatever it held before. */
     private static void follow(Long jobId) {
         ONE_AT_A_TIME.lock();
@@ -183,7 +194,14 @@ public final class ScrapeIndex {
     /** @return false when the scrape's row asks for something else by now */
     private static boolean carryOut(Long jobId, Due due) throws IOException {
         if (!LuceneIndexer.isOpen()) return leftToTheNextStart(due);
-        LuceneIndexer.reopenIfFailed(Scope.SCRAPE_PAGE);
+        boolean reopened = LuceneIndexer.reopenIfFailed(Scope.SCRAPE_PAGE);
+        boolean matches = write(jobId, due);
+        // The commit timer finds the index open, so what could not be indexed while it was closed is taken up here.
+        if (reopened) resume();
+        return matches;
+    }
+
+    private static boolean write(Long jobId, Due due) throws IOException {
         var owner = String.valueOf(jobId);
         LuceneIndexer.removeByOwnerOrThrow(Scope.SCRAPE_PAGE, owner);
         var version = due.version();

@@ -13,12 +13,15 @@ import org.apache.lucene.document.Field;
 import org.apache.lucene.document.KnnFloatVectorField;
 import org.apache.lucene.document.StringField;
 import org.apache.lucene.document.TextField;
+import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
+import org.apache.lucene.index.MultiBits;
 import org.apache.lucene.index.Term;
 import org.apache.lucene.index.VectorSimilarityFunction;
 import org.apache.lucene.search.SearcherFactory;
 import org.apache.lucene.search.SearcherManager;
+import org.apache.lucene.store.AlreadyClosedException;
 import org.apache.lucene.store.FSDirectory;
 import org.jspecify.annotations.Nullable;
 import play.Play;
@@ -34,6 +37,7 @@ import java.util.Collections;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -292,7 +296,7 @@ public final class LuceneIndexer {
             return t;
         });
         commitScheduler.scheduleWithFixedDelay(
-                LuceneIndexer::commitAll, interval, interval, TimeUnit.SECONDS);
+                LuceneIndexer::commitAndRepair, interval, interval, TimeUnit.SECONDS);
     }
 
     /**
@@ -324,6 +328,14 @@ public final class LuceneIndexer {
         }
     }
 
+    /** Why the last periodic commit of a scope failed, so that the same failure is not logged at every tick. */
+    private static final Map<Scope, String> failedCommits = new ConcurrentHashMap<>();
+
+    private static void commitAndRepair() {
+        commitAll();
+        SearchIndexRebuild.repairIfNeeded();
+    }
+
     /**
      * Fsync every open scope's writer. Runs on the commit-scheduler daemon
      * thread and (synchronously) from {@link #closeQuietly()} before close.
@@ -334,10 +346,15 @@ public final class LuceneIndexer {
         for (var entry : writers.entrySet()) {
             try {
                 commit(entry.getValue());
+                failedCommits.remove(entry.getKey());
+            } catch (AlreadyClosedException _) {
+                // See upsert.
             } catch (IOException | RuntimeException e) {
+                var reason = String.valueOf(e.getMessage());
+                // Lucene keeps an index open whose segments were written and whose commit was not, as on a full disk.
+                if (reason.equals(failedCommits.put(entry.getKey(), reason))) continue;
                 EventLogger.warn(CATEGORY, null, null,
-                        "Lucene periodic commit failed: scope=%s: %s"
-                                .formatted(entry.getKey().name(), e.getMessage()));
+                        "Lucene periodic commit failed: scope=%s: %s".formatted(entry.getKey().name(), reason));
             }
         }
     }
@@ -376,9 +393,36 @@ public final class LuceneIndexer {
      *
      * @throws IOException when it still does not open
      */
-    public static void reopenIfFailed(Scope scope) throws IOException {
+    public static boolean reopenIfFailed(Scope scope) throws IOException {
         var writer = writers.get(scope);
-        if (writer != null && !writer.isOpen()) reopen(scope, writer);
+        if (writer == null || writer.isOpen()) return false;
+        reopen(scope, writer);
+        return true;
+    }
+
+    /** Deletes the files of {@code scope}, whose index must be closed. */
+    static void empty(Scope scope) {
+        try (var files = Files.list(indexPath(scope))) {
+            for (var file : files.toList()) Files.delete(file);
+        } catch (IOException e) {
+            EventLogger.warn(CATEGORY, null, null, "The search index of %s missed changes, and the next start does not know: %s"
+                    .formatted(scope, e));
+        }
+    }
+
+    public static boolean closedByAFailure(Scope scope) {
+        var writer = writers.get(scope);
+        return writer != null && writer.getTragicException() != null;
+    }
+
+    /** The scopes Lucene has closed after a failed write, each with that failure. */
+    static Map<Scope, Throwable> closedByAFailure() {
+        var closed = new EnumMap<Scope, Throwable>(Scope.class);
+        writers.forEach((scope, writer) -> {
+            var failure = writer.getTragicException();
+            if (failure != null) closed.put(scope, failure);
+        });
+        return closed;
     }
 
     private static synchronized void reopen(Scope scope, IndexWriter failed) throws IOException {
@@ -520,6 +564,9 @@ public final class LuceneIndexer {
             // comes from the periodic commit cadence plus close(), not an fsync
             // on every entity hook — see the COMMIT_INTERVAL_PROPERTY rationale.
             return true;
+        } catch (AlreadyClosedException _) {
+            // Every write after the one that failed ends here, so SearchIndexRebuild says it once and fills the gap.
+            return false;
         } catch (IOException | RuntimeException e) {
             EventLogger.warn(CATEGORY, null, null,
                     "Lucene upsert failed: scope=%s id=%d: %s"
@@ -611,6 +658,26 @@ public final class LuceneIndexer {
         }));
     }
 
+    /**
+     * Drops the documents of rows that are gone: those with an id {@code rows} lacks, unless the id was written since
+     * {@link #beginRebuild}.
+     *
+     * @throws IOException when a read or a delete fails, or the index is closed
+     */
+    static void removeAllBut(Scope scope, Set<Long> rows) throws IOException {
+        var writer = openWriter(scope);
+        try (var reader = DirectoryReader.open(writer)) {
+            var fields = reader.storedFields();
+            var live = MultiBits.getLiveDocs(reader);
+            for (int doc = 0; doc < reader.maxDoc(); doc++) {
+                if (live != null && !live.get(doc)) continue;
+                long id = Long.parseLong(fields.document(doc).get(ID_FIELD));
+                if (!rows.contains(id)) writeUnlessWrittenLive(scope, id, () -> writer.deleteDocuments(idTerm(id)));
+            }
+        }
+        commit(writer);
+    }
+
     private static void writeUnlessWrittenLive(Scope scope, long id, IndexWrite write) throws IOException {
         var written = writtenLive.get(scope);
         if (written == null) {
@@ -668,6 +735,8 @@ public final class LuceneIndexer {
         try {
             writeLive(scope, id, () -> writer.deleteDocuments(idTerm(id)));
             // No per-write commit — same cadence-based durability as upsert.
+        } catch (AlreadyClosedException _) {
+            // See upsert.
         } catch (IOException | RuntimeException e) {
             EventLogger.warn(CATEGORY, null, null,
                     "Lucene remove failed: scope=%s id=%d: %s"
@@ -723,6 +792,8 @@ public final class LuceneIndexer {
         if (ownerKey == null || !writers.containsKey(scope)) return;
         try {
             removeByOwnerOrThrow(scope, ownerKey);
+        } catch (AlreadyClosedException _) {
+            // See upsert.
         } catch (IOException | RuntimeException e) {
             EventLogger.warn(CATEGORY, null, null,
                     "Lucene removeByOwner failed: scope=%s owner=%s: %s"
@@ -768,6 +839,8 @@ public final class LuceneIndexer {
         if (writer == null) return;
         try {
             commit(writer);
+        } catch (AlreadyClosedException _) {
+            // See upsert.
         } catch (IOException | RuntimeException e) {
             EventLogger.warn(CATEGORY, null, null,
                     "Lucene commit failed: scope=%s: %s"
@@ -791,6 +864,8 @@ public final class LuceneIndexer {
         try {
             writer.deleteAll();
             commit(writer);
+        } catch (AlreadyClosedException _) {
+            // See upsert.
         } catch (IOException | RuntimeException e) {
             EventLogger.warn(CATEGORY, null, null,
                     "Lucene clear failed: scope=%s: %s".formatted(scope.name(), e.getMessage()));
