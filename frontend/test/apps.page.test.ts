@@ -148,7 +148,7 @@ describe('Apps page', () => {
     expect(arg.query.compose).toContain('update the existing hosted app "Proposal Generator"')
     expect(arg.query.compose).toContain('public/apps/proposal-generator/')
     expect(arg.query.compose).toContain('Add a dark-mode toggle.')
-    expect(arg.query.compose).toContain('bump the version')
+    expect(arg.query.compose).toContain('Edit the app\'s own files, change nothing else, and bump the version in its app.json')
   })
 
   it('create form shows an agent selector populated from /api/agents plus a none option', async () => {

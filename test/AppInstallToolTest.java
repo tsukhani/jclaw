@@ -1,3 +1,4 @@
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
 import org.junit.jupiter.api.AfterEach;
@@ -11,6 +12,8 @@ import tools.AppInstallTool;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -141,41 +144,134 @@ class AppInstallToolTest extends UnitTest {
     }
 
     @Test
-    void installPrefersWorkspaceRootOverCodingBuild() throws IOException {
+    void installTakesTheHarnessBuildWrittenAfterTheCopyAtTheWorkspaceRoot() throws IOException {
         var slug = slug();
-        buildInWorkspace(slug, manifest("RootWins", "9.9.9")); // workspace-root <slug>/
-        var codingApp = workspace.resolve("coding").resolve("s").resolve(slug);
-        Files.createDirectories(codingApp);
-        Files.writeString(codingApp.resolve("index.html"), "<html></html>");
-        Files.writeString(codingApp.resolve("app.json"), manifest("CodingLoses", "1.0.0"));
-        var res = run("{\"action\":\"install\",\"slug\":\"" + slug + "\"}");
-        var o = JsonParser.parseString(res).getAsJsonObject();
-        assertEquals(slug, o.get("source").getAsString(), "workspace-root build preferred: " + res);
+        writtenAt(NOON, buildInWorkspace(slug, manifest("Demo", "1.0.0")));
+        writtenAt(NOON.plusSeconds(1), buildInWorkspace("coding/run/" + slug, manifest("Demo", "1.1.0")));
+        writtenAt(NOON.minusSeconds(60), buildInWorkspace("coding/older/" + slug, manifest("Demo", "0.9.0")));
+
+        var o = answer(install(slug));
+        assertEquals("coding/run/" + slug, o.get("source").getAsString());
+        assertEquals("1.1.0", o.get("version").getAsString());
+        assertEquals("1.1.0", installedVersion(slug));
     }
 
     @Test
-    void stageCopiesInstalledAppIntoWorkspace() throws IOException {
+    void installTakesTheDirectBuildWrittenAfterAHarnessBuild() throws IOException {
         var slug = slug();
-        buildInWorkspace(slug, manifest("Demo", "1.0.0"));
-        run("{\"action\":\"install\",\"slug\":\"" + slug + "\"}");
-        deleteDir(workspace.resolve(slug)); // remove the workspace copy first
-        var res = run("{\"action\":\"stage\",\"slug\":\"" + slug + "\"}");
-        var o = JsonParser.parseString(res).getAsJsonObject();
-        assertTrue(o.get("staged").getAsBoolean(), "staged: " + res);
-        assertFalse(o.get("alreadyPresent").getAsBoolean(), "fresh stage: " + res);
-        assertTrue(Files.isRegularFile(workspace.resolve(slug).resolve("index.html")),
-                "app copied into workspace");
+        writtenAt(NOON, buildInWorkspace("coding/run/" + slug, manifest("Demo", "1.0.0")));
+        writtenAt(NOON.plusSeconds(1), buildInWorkspace(slug, manifest("Demo", "1.1.0")));
+
+        assertEquals(slug, answer(install(slug)).get("source").getAsString());
+        assertEquals("1.1.0", installedVersion(slug));
     }
 
     @Test
-    void stageKeepsExistingWorkspaceCopy() throws IOException {
+    void aFileEditedInPlaceMakesItsBuildTheNewest() throws IOException {
+        var slug = slug();
+        var edited = writtenAt(NOON.minusSeconds(60), buildInWorkspace("coding/run/" + slug, manifest("Demo", "1.1.0")));
+        writtenAt(NOON, buildInWorkspace(slug, manifest("Demo", "1.0.0")));
+        Files.setLastModifiedTime(edited.resolve("index.html"), FileTime.from(NOON.plusSeconds(1)));
+
+        assertEquals("coding/run/" + slug, answer(install(slug)).get("source").getAsString());
+    }
+
+    @Test
+    void installRefusesTheInstalledAppsOwnFilesAndLeavesThemInPlace() throws IOException {
         var slug = slug();
         buildInWorkspace(slug, manifest("Demo", "1.0.0"));
-        run("{\"action\":\"install\",\"slug\":\"" + slug + "\"}");
-        // Workspace copy still present -> stage keeps it, reporting alreadyPresent.
-        var res = run("{\"action\":\"stage\",\"slug\":\"" + slug + "\"}");
-        assertTrue(JsonParser.parseString(res).getAsJsonObject().get("alreadyPresent").getAsBoolean(),
-                "existing workspace copy kept: " + res);
+        answer(install(slug));
+        run("{\"action\":\"stage\",\"slug\":\"" + slug + "\"}");
+
+        assertEquals("Error: 'coding/" + slug + "/" + slug + "' holds the files already installed at /apps/" + slug
+                + "/ (version 1.0.0), so there is nothing to install. An update's new files are somewhere else, or were"
+                + " never written: look under coding/*/" + slug + "/ and pass that directory as 'source'.",
+                run("{\"action\":\"install\",\"slug\":\"" + slug + "\",\"source\":\"coding/" + slug + "/" + slug + "\"}"));
+        assertEquals("1.0.0", installedVersion(slug));
+    }
+
+    @Test
+    void installSaysWhichVersionItReplacedAndWhenTheVersionWasNotBumped() throws IOException {
+        var slug = slug();
+        var app = buildInWorkspace(slug, manifest("Demo", "1.0.0"));
+        var first = answer(install(slug));
+        assertEquals("1.0.0", first.get("version").getAsString());
+        assertFalse(first.has("replaced") || first.has("note"), first.toString());
+
+        Files.writeString(app.resolve("index.html"), "<html><body>changed</body></html>");
+        var unbumped = answer(install(slug));
+        assertEquals("1.0.0", unbumped.get("replaced").getAsString());
+        assertEquals("These files differ from the ones they replaced but carry the same version: bump app.json's version"
+                + " and install again.", unbumped.get("note").getAsString());
+
+        Files.writeString(app.resolve("app.json"), manifest("Demo", "1.0.1"));
+        var bumped = answer(install(slug));
+        assertEquals("1.0.1 for 1.0.0", bumped.get("version").getAsString() + " for " + bumped.get("replaced").getAsString());
+        assertFalse(bumped.has("note"), bumped.toString());
+    }
+
+    @Test
+    void validateNamesTheBuildItChecked() throws IOException {
+        var slug = slug();
+        buildInWorkspace("coding/run/" + slug, manifest("Demo", "1.1.0"));
+        assertEquals("{\"valid\":true,\"issues\":[],\"source\":\"coding/run/" + slug + "\",\"version\":\"1.1.0\"}",
+                run("{\"action\":\"validate\",\"slug\":\"" + slug + "\"}"));
+    }
+
+    @Test
+    void stageCopiesTheInstalledAppToWhereACodingRunInItsFolderWorks() throws IOException {
+        var slug = slug();
+        var built = buildInWorkspace(slug, manifest("Demo", "1.0.0"));
+        Files.writeString(built.resolve("icon.svg"), "<svg/>");
+        answer(install(slug));
+
+        var o = answer(run("{\"action\":\"stage\",\"slug\":\"" + slug + "\"}"));
+        assertEquals("coding/" + slug + "/" + slug, o.get("workspacePath").getAsString());
+        assertFalse(o.get("alreadyPresent").getAsBoolean(), "fresh stage: " + o);
+        var staged = workspace.resolve("coding").resolve(slug).resolve(slug);
+        for (var file : List.of("app.json", "index.html", "icon.svg")) {
+            assertEquals(Files.readString(built.resolve(file)), Files.readString(staged.resolve(file)), file);
+        }
+    }
+
+    @Test
+    void stageKeepsAnEditedCopyUnlessToldToOverwriteIt() throws IOException {
+        var slug = slug();
+        buildInWorkspace(slug, manifest("Demo", "1.0.0"));
+        answer(install(slug));
+        run("{\"action\":\"stage\",\"slug\":\"" + slug + "\"}");
+        var manifest = workspace.resolve("coding").resolve(slug).resolve(slug).resolve("app.json");
+        Files.writeString(manifest, manifest("Demo", "1.1.0"));
+
+        assertTrue(answer(run("{\"action\":\"stage\",\"slug\":\"" + slug + "\"}")).get("alreadyPresent").getAsBoolean());
+        assertEquals(manifest("Demo", "1.1.0"), Files.readString(manifest));
+
+        assertFalse(answer(run("{\"action\":\"stage\",\"slug\":\"" + slug + "\",\"overwrite\":true}"))
+                .get("alreadyPresent").getAsBoolean());
+        assertEquals(manifest("Demo", "1.0.0"), Files.readString(manifest));
+    }
+
+    private static final Instant NOON = Instant.parse("2026-12-01T12:00:00Z");
+
+    private String install(String slug) {
+        return run("{\"action\":\"install\",\"slug\":\"" + slug + "\"}");
+    }
+
+    private static JsonObject answer(String result) {
+        assertTrue(result.startsWith("{"), result);
+        return JsonParser.parseString(result).getAsJsonObject();
+    }
+
+    private static String installedVersion(String slug) throws IOException {
+        return JsonParser.parseString(Files.readString(Play.getFile("public/apps/" + slug).toPath().resolve("app.json")))
+                .getAsJsonObject().get("version").getAsString();
+    }
+
+    private static Path writtenAt(Instant when, Path app) throws IOException {
+        try (Stream<Path> files = Files.walk(app)) {
+            for (var p : files.toList()) Files.setLastModifiedTime(p, FileTime.from(when));
+        }
+        return app;
     }
 
     // ============ JCLAW-773: install routes through DangerousActionGate ============

@@ -14,6 +14,7 @@ import utils.JsonArgs;
 import utils.WorkspacePathGuard;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -23,7 +24,10 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -41,7 +45,7 @@ import java.util.stream.Stream;
  *
  * <p>One {@code action}:
  * <ul>
- *   <li>{@code stage} — {@code public/apps/<slug>/} → workspace (for updates; idempotent);</li>
+ *   <li>{@code stage} — {@code public/apps/<slug>/} → a coding-run folder in the workspace (for updates; idempotent);</li>
  *   <li>{@code validate} — check a built workspace app is well-formed, writing nothing;</li>
  *   <li>{@code install} — validate, then workspace → {@code public/apps/<slug>/} (clean replace).</li>
  * </ul>
@@ -82,7 +86,7 @@ public class AppInstallTool implements ToolRegistry.Tool {
     @Override public List<ToolAction> actions() {
         return List.of(
                 new ToolAction(ACTION_STAGE,
-                        "Copy an installed app from public/apps/<slug>/ into your workspace to edit it (for updates)."),
+                        "Copy an installed app from public/apps/<slug>/ into a coding-run folder in your workspace to edit it (for updates)."),
                 new ToolAction(ACTION_VALIDATE,
                         "Check that a built app in your workspace is well-formed (app.json + index.html, valid slug) without installing."),
                 new ToolAction(ACTION_INSTALL,
@@ -94,16 +98,18 @@ public class AppInstallTool implements ToolRegistry.Tool {
                 Manage the files of a hosted app (the Apps page's static sites under public/apps/<slug>/). \
                 Your filesystem tools are confined to your workspace and cannot read or write public/apps/ — \
                 this tool bridges the two, so build apps in your workspace, then install them here. One `action`:
-                - `stage`: copy an already-installed app from public/apps/<slug>/ into your workspace (default \
-                dir `<slug>`) so you can edit it for an update. Idempotent — an existing workspace copy is kept \
-                unless `overwrite` is true.
+                - `stage`: copy an already-installed app from public/apps/<slug>/ into your workspace, by default \
+                at `coding/<slug>/<slug>/`, so it can be edited for an update. A runtime=acp spawn with \
+                `folder: "<slug>"` then works beside those files. An existing copy is kept unless `overwrite` is true.
                 - `validate`: check that the built app is well-formed — a parseable app.json with name and \
                 version, an index.html, and a valid slug — without writing anything. The app is auto-located \
-                (see install), so just pass the slug.
+                (see install), so just pass the slug; the answer names the `source` and `version` it found.
                 - `install`: validate, then publish the built app to public/apps/<slug>/, replacing any \
-                existing app at that slug. The source is auto-located — the workspace-root `<slug>/` (direct \
-                build) or the newest `coding/<session>/<slug>/` (a runtime=acp harness build lands there) — so \
-                just pass the slug; set `source` only to override. Returns the /apps/<slug>/ url.""";
+                existing app at that slug. The source is auto-located — whichever was written last of the \
+                workspace-root `<slug>/` (direct build) and each `coding/<session>/<slug>/` (a runtime=acp harness \
+                build lands there) — so just pass the slug; set `source` only to override. Refused when those files \
+                are the installed app's own, unchanged. Returns the /apps/<slug>/ url, the `version` installed and \
+                the one it `replaced`.""";
     }
 
     @Override public Map<String, Object> parameters() {
@@ -118,10 +124,10 @@ public class AppInstallTool implements ToolRegistry.Tool {
                 "App id under public/apps/. Lowercase letters, digits, and hyphens only."));
         props.put(PARAM_SOURCE, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
                 SchemaKeys.DESCRIPTION,
-                "Optional override for validate/install: workspace-relative directory holding the built app. Omit to auto-locate it (workspace-root <slug>/, or the newest coding/<session>/<slug>/ from a harness build)."));
+                "Optional override for validate/install: workspace-relative directory holding the built app. Omit to auto-locate it (whichever was written last of the workspace-root <slug>/ and each coding/<session>/<slug>/ from a harness build)."));
         props.put(PARAM_DEST, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
                 SchemaKeys.DESCRIPTION,
-                "For stage: workspace-relative directory to copy the app into. Defaults to the slug."));
+                "For stage: workspace-relative directory to copy the app into. Defaults to coding/<slug>/<slug>."));
         props.put(PARAM_OVERWRITE, Map.of(SchemaKeys.TYPE, SchemaKeys.BOOLEAN,
                 SchemaKeys.DESCRIPTION,
                 "For stage: overwrite an existing workspace copy (default false — an existing copy is kept)."));
@@ -175,13 +181,12 @@ public class AppInstallTool implements ToolRegistry.Tool {
     private static String validate(JsonObject args, String slug, Agent agent) {
         Path src = resolveBuildSource(args, slug, agent);
         if (src == null || !Files.isDirectory(src)) {
-            return jsonValid(false, List.of("no built app found for slug '" + slug
-                    + "' at the workspace root or under coding/ — build it first."));
+            return jsonValid(List.of("no built app found for slug '" + slug
+                    + "' at the workspace root or under coding/ — build it first."), null, null);
         }
         var refusal = sourceRefusal(agent, src);
-        if (refusal != null) return jsonValid(false, List.of(refusal));
-        var issues = validateBuiltApp(src);
-        return jsonValid(issues.isEmpty(), issues);
+        if (refusal != null) return jsonValid(List.of(refusal), null, null);
+        return jsonValid(validateBuiltApp(src), shown(agent, src), versionOf(src));
     }
 
     private static String install(JsonObject args, String slug, Agent agent) {
@@ -198,6 +203,11 @@ public class AppInstallTool implements ToolRegistry.Tool {
         Path target = resolvePublicApp(slug);
         if (target == null) return err("slug '" + slug + "' resolves outside public/apps/.");
         try {
+            var replaced = versionOf(target);
+            if (sameFiles(src, target)) {
+                return err("'%s' holds the files already installed at /apps/%s/ (version %s), so there is nothing to install. An update's new files are somewhere else, or were never written: look under coding/*/%s/ and pass that directory as 'source'."
+                        .formatted(shown(agent, src), slug, replaced, slug));
+            }
             deleteTree(target);            // clean replace so an update drops removed files
             // Creates public/apps/<slug> AND its parent public/apps/ when absent —
             // public/apps/ is gitignored runtime data that need not exist on a fresh checkout.
@@ -209,6 +219,13 @@ public class AppInstallTool implements ToolRegistry.Tool {
             payload.put("url", "/apps/" + slug + "/");
             payload.put("files", files);
             payload.put("source", workspaceRelative(agent, src));   // where the app was found
+            var version = versionOf(src);
+            payload.put("version", version);
+            if (replaced != null) payload.put("replaced", replaced);
+            if (Objects.equals(version, replaced)) {
+                payload.put("note", "These files differ from the ones they replaced but carry the same version:"
+                        + " bump app.json's version and install again.");
+            }
             return GsonHolder.GSON.toJson(payload, Map.class);
         } catch (IOException e) {
             return err("install failed: " + e.getMessage());
@@ -220,7 +237,7 @@ public class AppInstallTool implements ToolRegistry.Tool {
         if (appDir == null || !Files.isDirectory(appDir) || !isBuiltApp(appDir)) {
             return err("no installed app at public/apps/" + slug + "/.");
         }
-        Path dest = resolveWorkspaceDir(args, PARAM_DEST, slug, agent);
+        Path dest = resolveWorkspaceDir(stageDest(args, slug), agent);
         if (dest == null) return err("dest escapes your workspace.");
         if (WorkspacePathGuard.reachesSkillCredentials(WorkspaceFiles.workspacePath(agent.name), dest)) {
             return err("dest '" + shown(agent, dest) + "' would replace a skill's credentials or saved state;"
@@ -234,12 +251,12 @@ public class AppInstallTool implements ToolRegistry.Tool {
         boolean present = Files.isDirectory(dest);
         try {
             if (present && !overwrite) {
-                return jsonStaged(slug, args, true);
+                return jsonStaged(slug, stageDest(args, slug), true);
             }
             if (present) deleteTree(dest);
             Files.createDirectories(dest);
             copyTree(appDir, dest);
-            return jsonStaged(slug, args, false);
+            return jsonStaged(slug, stageDest(args, slug), false);
         } catch (IOException e) {
             return err("stage failed: " + e.getMessage());
         }
@@ -257,11 +274,15 @@ public class AppInstallTool implements ToolRegistry.Tool {
         return Play.getFile("public/apps").toPath();
     }
 
-    /** Resolve a workspace-relative dir param (falling back to the slug) inside
-     *  the agent's workspace. Null when the arg escapes the workspace. */
-    private static @Nullable Path resolveWorkspaceDir(JsonObject args, String param, String slug, Agent agent) {
-        var dir = JsonArgs.optString(args, param);
-        if (dir == null || dir.isBlank()) dir = slug;
+    /** Where {@code stage} copies to: unless {@code dest} says, the app's place in the coding run folder named for it, so
+     *  a run that works in that folder edits the app's own files (JF-1848). */
+    private static String stageDest(JsonObject args, String slug) {
+        var dest = JsonArgs.optString(args, PARAM_DEST);
+        return dest == null || dest.isBlank() ? "coding/" + slug + "/" + slug : dest;
+    }
+
+    /** Resolve a workspace-relative dir inside the agent's workspace. Null when it escapes the workspace. */
+    private static @Nullable Path resolveWorkspaceDir(String dir, Agent agent) {
         var workspace = WorkspaceFiles.workspacePath(agent.name);
         try {
             return WorkspaceFiles.acquireInWorkspace(workspace, dir);
@@ -272,11 +293,12 @@ public class AppInstallTool implements ToolRegistry.Tool {
 
     /** Resolve the built-app source for validate/install. An explicit {@code source}
      *  arg is honored verbatim (containment-checked). Otherwise auto-locate the built
-     *  app so the agent only has to pass the slug, however it was built: the
-     *  workspace-root {@code <slug>/} first (direct build), else the newest
+     *  app so the agent only has to pass the slug, however it was built: whichever was
+     *  written last of the workspace-root {@code <slug>/} (direct build) and each
      *  {@code coding/<session>/<slug>/} — a {@code runtime=acp} harness runs in a
      *  per-session {@code coding/} workdir (JCLAW-666), so its output lands there,
-     *  not at the workspace root. Returns {@code null} when nothing valid is found. */
+     *  not at the workspace root. Neither place wins outright: an old copy at the root hid
+     *  every later harness build (JF-1848). Returns {@code null} when nothing valid is found. */
     private static @Nullable Path resolveBuildSource(JsonObject args, String slug, Agent agent) {
         var workspace = WorkspaceFiles.workspacePath(agent.name);
         var explicit = JsonArgs.optString(args, PARAM_SOURCE);
@@ -293,31 +315,65 @@ public class AppInstallTool implements ToolRegistry.Tool {
         } catch (SecurityException _) {
             return null;
         }
-        if (Files.isDirectory(root) && isBuiltApp(root)) return root;
-        return newestCodingBuild(workspace, slug);
+        var builds = new ArrayList<>(codingBuilds(workspace, slug));
+        if (Files.isDirectory(root) && isBuiltApp(root)) builds.add(root);
+        return builds.stream().max(Comparator.comparingLong(AppInstallTool::lastWritten)).orElse(null);
     }
 
-    /** Newest {@code coding/<session>/<slug>/} that is a well-formed built app, or
-     *  {@code null}. Bridges the harness path: a {@code runtime=acp} build lands
-     *  under its per-session coding workdir, not the workspace root where the
-     *  default source looks. */
-    private static @Nullable Path newestCodingBuild(Path workspace, String slug) {
+    /** Every {@code coding/<session>/<slug>/} that is a well-formed built app. */
+    private static List<Path> codingBuilds(Path workspace, String slug) {
         Path codingRoot;
         try {
             codingRoot = WorkspaceFiles.acquireInWorkspace(workspace, "coding");
         } catch (SecurityException _) {
-            return null;
+            return List.of();
         }
-        if (!Files.isDirectory(codingRoot)) return null;
+        if (!Files.isDirectory(codingRoot)) return List.of();
         try (Stream<Path> sessions = Files.list(codingRoot)) {
             return sessions
                     .filter(Files::isDirectory)
                     .map(session -> session.resolve(slug))
                     .filter(p -> Files.isDirectory(p) && isBuiltApp(p))
-                    .max(Comparator.comparingLong(AppInstallTool::mtime))
-                    .orElse(null);
+                    .toList();
         } catch (IOException _) {
+            return List.of();
+        }
+    }
+
+    /** When the newest file under {@code dir} was written: a file edited in place leaves its directory's own time alone. */
+    private static long lastWritten(Path dir) {
+        try (Stream<Path> walk = Files.walk(dir)) {
+            return walk.filter(Files::isRegularFile).mapToLong(AppInstallTool::mtime).max().orElse(0L);
+        } catch (IOException | UncheckedIOException _) {
+            return 0L;
+        }
+    }
+
+    /** The version {@code dir}'s app.json names, or null where it has none that can be read. */
+    private static @Nullable String versionOf(Path dir) {
+        try {
+            var m = JsonParser.parseString(Files.readString(dir.resolve("app.json"))).getAsJsonObject();
+            return hasNonBlank(m, "version") ? m.get("version").getAsString() : null;
+        } catch (IOException | RuntimeException _) {
             return null;
+        }
+    }
+
+    /** Whether {@code a} and {@code b} hold the same files with the same contents; false where either is missing. */
+    private static boolean sameFiles(Path a, Path b) throws IOException {
+        if (!Files.isDirectory(a) || !Files.isDirectory(b)) return false;
+        var files = filesUnder(a);
+        if (!files.equals(filesUnder(b))) return false;
+        for (var file : files) {
+            if (Files.mismatch(a.resolve(file), b.resolve(file)) >= 0) return false;
+        }
+        return true;
+    }
+
+    private static Set<String> filesUnder(Path dir) throws IOException {
+        try (Stream<Path> walk = Files.walk(dir)) {
+            return walk.filter(Files::isRegularFile).map(p -> dir.relativize(p).toString())
+                    .collect(Collectors.toUnmodifiableSet());
         }
     }
 
@@ -446,16 +502,16 @@ public class AppInstallTool implements ToolRegistry.Tool {
         }
     }
 
-    private static String jsonValid(boolean valid, List<String> issues) {
+    private static String jsonValid(List<String> issues, @Nullable String source, @Nullable String version) {
         var payload = new LinkedHashMap<String, Object>();
-        payload.put("valid", valid);
+        payload.put("valid", issues.isEmpty());
         payload.put("issues", issues);
+        if (source != null) payload.put("source", source);
+        if (version != null) payload.put("version", version);
         return GsonHolder.GSON.toJson(payload, Map.class);
     }
 
-    private static String jsonStaged(String slug, JsonObject args, boolean alreadyPresent) {
-        var dest = JsonArgs.optString(args, PARAM_DEST);
-        if (dest == null || dest.isBlank()) dest = slug;
+    private static String jsonStaged(String slug, String dest, boolean alreadyPresent) {
         var payload = new LinkedHashMap<String, Object>();
         payload.put("staged", true);
         payload.put("slug", slug);

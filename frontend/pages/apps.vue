@@ -135,8 +135,8 @@ function submitUpdate() {
   if (priceChanged) {
     lines.push(`Set the pricing label: write app.json "price" = "${updatePrice.value}".`, '')
   }
-  lines.push('Apply the changes in place and bump the version in public/apps/'
-    + `${app.id}/app.json (patch for small fixes, minor for new features, major for breaking changes).`)
+  lines.push('Edit the app\'s own files, change nothing else, and bump the version in its app.json '
+    + '(patch for small fixes, minor for new features, major for breaking changes).')
   navigateTo({ path: '/chat', query: { compose: lines.join('\n') } })
 }
 

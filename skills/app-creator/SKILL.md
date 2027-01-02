@@ -3,7 +3,7 @@ name: app-creator
 description: >-
   Builds a hosted mini-app (index.html + app.json + a generated SVG icon) in your workspace and installs it to public/apps/{slug}/ via the app_install tool — delegates the build to the ACP coding harness (pi/claude/codex via runtime=acp) by default, falling back to a direct build only when no harness is available. The app then appears on the JClaw Apps page.
 metadata:
-  version: "1.3.2"
+  version: "1.3.3"
   author: Tarun Sukhani
   jclaw-icon: "🧩"
   jclaw-tools: exec subagent_spawn subagent_yield conversation_history filesystem app_install
@@ -61,8 +61,9 @@ For the Nuxt shape, instead instruct: build a Nuxt 4 app with `ssr: false` and `
 - **The spawn returned a `reply` instead of `status: "RUNNING"`:** this chat cannot run it in the background, and the build has already ended. Skip the yield and go on to section 4.
 - **The operator writes while the build runs:** answer, and leave the build alone. For its progress, read `conversation_history` with `runId: "<run_id>"`. Never spawn a second build, and do not yield again: you are still woken when it ends.
 - **The run ended `KILLED`:** the operator stopped it. Say so and ask before you start another.
+- **The run ended `TIMEOUT` or `FAILED`:** say so, with its reason. Do not install what it left behind, which may be half an app. Offer to go on from there: a new spawn with `folder` set to the last part of that run's folder finds the files already written.
 
-**Where the harness writes — and how to install it.** A `runtime=acp` harness runs in its OWN per-session directory under `coding/<name>/` in your workspace (JCLAW-666), **not** your workspace root — so it writes the app to `coding/<name>/<slug>/`. You don't need to track that: after the harness finishes, just call `app_install` `action: "validate"` then `action: "install"` with `slug: "<slug>"`. It **auto-locates** the built app — the workspace-root `<slug>/` (direct build) or the newest `coding/<session>/<slug>/` (harness build) — and copies it to `public/apps/<slug>/`. (The install result echoes the `source` it used.)
+**Where the harness writes — and how to install it.** A `runtime=acp` harness runs in its OWN per-session directory under `coding/<name>/` in your workspace (JCLAW-666), **not** your workspace root — so it writes the app to `coding/<name>/<slug>/`. You don't need to track that: after the harness finishes, just call `app_install` `action: "validate"` then `action: "install"` with `slug: "<slug>"`. It **auto-locates** the built app — whichever was written last of the workspace-root `<slug>/` (direct build) and each `coding/<session>/<slug>/` (harness build) — and copies it to `public/apps/<slug>/`. (The install result names the `source` and `version` it used.)
 
 `runtime=acp` runs the operator-configured harness (`subagent.acp.command`). **Only if a `runtime=acp` spawn reports that no harness is configured** do you fall through to the direct path below — and do NOT ask the operator to configure one unless they want the harness.
 
@@ -97,7 +98,7 @@ Write `<slug>/app.json` in your workspace (it travels into `public/apps/<slug>/`
 With the app built in your workspace `<slug>/`, publish it with the **`app_install`** tool:
 
 1. *(Optional but recommended)* `app_install` with `action: "validate"`, `slug: "<slug>"` — confirms `<slug>/` is well-formed (parseable `app.json` with name + version, `index.html` present). Fix any reported issues before installing.
-2. `app_install` with `action: "install"`, `slug: "<slug>"` — copies your workspace `<slug>/` to `public/apps/<slug>/`, replacing any existing app at that slug, and returns the `/apps/<slug>/` url. (`source` defaults to `<slug>`; pass it only if you built under a different workspace dir.)
+2. `app_install` with `action: "install"`, `slug: "<slug>"` — copies the built app to `public/apps/<slug>/`, replacing any existing app at that slug, and returns the `/apps/<slug>/` url with the `version` installed. (It finds the newest build by itself; pass `source` only if you built under another workspace dir.)
 
 Never try to write `public/apps/` with your filesystem or exec tools — it is outside your workspace and will be rejected. `app_install` is the only path in.
 
@@ -109,10 +110,13 @@ Tell the operator it's installed: it now appears on the **Apps** page and launch
 
 When the operator asks to **update** an existing app — the Apps page's per-card update affordance sends a request naming the app, its slug, and the current version — edit it **in place** and bump its version; do NOT create a new app:
 
-1. **Stage it into your workspace.** Call `app_install` with `action: "stage"`, `slug: "<slug>"` — it copies `public/apps/<slug>/` into your workspace `<slug>/` (idempotent; pass `overwrite: true` to refresh an existing workspace copy). Now read `<slug>/app.json` (current `name`, `version`, `creator`, `price`, `icon`, `agent`) and `<slug>/index.html` so you change the right app and keep its identity.
-2. **Apply the changes** in your workspace `<slug>/`, keeping the SAME shape it already uses (a self-contained `index.html`, or a Nuxt rebuild with the same `app.baseURL: '/apps/<slug>/'`). Preserve the slug, name, creator, price, and `icon.svg` unless the operator asked to change them. If the request sets, changes, or removes the **designated agent**, write (or delete) the `agent` field in `<slug>/app.json` to match the named id. Delegate the edits to the harness (`runtime=acp`) with the staged files as context — the same harness-first posture as a new build, in the background with `async: true` and a `subagent_yield`, as in section 2; edit directly only when no harness is available.
-3. **Bump the version** in `<slug>/app.json`: **patch** for small fixes, **minor** for new features, **major** for breaking changes or a redesign.
-4. **Install** the updated app: `app_install` with `action: "install"`, `slug: "<slug>"` (validate first if unsure). The bumped version shows on the app's card immediately (the Apps page re-reads `app.json` via `GET /api/apps`).
+1. **Stage the live app where the harness will work.** Call `app_install` with `action: "stage"`, `slug: "<slug>"`, `overwrite: true`. It copies `public/apps/<slug>/` to `coding/<slug>/<slug>/` in your workspace, replacing any older copy there. Read `coding/<slug>/<slug>/app.json` for the current `name`, `version` and `agent`.
+2. **Delegate the change to the harness in that folder.** Call `subagent_spawn` with `runtime: "acp"`, `async: true` and **`folder: "<slug>"`**, then `subagent_yield`, as in section 2. Without `folder` the harness starts in an empty folder and can only rebuild the app from your description. Do not paste the app's files into the task: they are there. Tell it:
+
+> The folder `<slug>/` in your current working directory holds a working static web app. Read its files, then edit them in place to make this change: `<the operator's request>`. Change only what that needs, and leave every other file, the icon and the rest of `app.json` exactly as they are. Set `version` in `<slug>/app.json` to `<the new version>`.
+
+   Choose the new version yourself: **patch** for small fixes, **minor** for new features, **major** for breaking changes or a redesign. If the request sets, changes or removes the **designated agent** or the price, name the `agent` or `price` value to write or delete in `app.json` too. Keep the app's shape: a self-contained `index.html`, or for a Nuxt app the same `app.baseURL: '/apps/<slug>/'`. Only when no harness is available, edit the staged files yourself.
+3. **Install** with `app_install` `action: "install"`, `slug: "<slug>"`. Check its answer: `version` is the new one and `replaced` is the old one. If it refuses because the files are the ones already installed, the change was never written to them, so look at what the harness did and do not report the update as done. The Apps page shows the new version at once.
 
 ## Guardrails
 
