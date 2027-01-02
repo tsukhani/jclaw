@@ -1,5 +1,5 @@
 /** A part of the search index, each filled from one table. */
-export type SearchIndexScope = 'MEMORY' | 'TASK' | 'SUBAGENT_RUN' | 'TASK_RUN_MESSAGE' | 'CONVERSATION_MESSAGE'
+export type SearchIndexScope = 'MEMORY' | 'TASK' | 'SUBAGENT_RUN' | 'TASK_RUN_MESSAGE' | 'CONVERSATION_MESSAGE' | 'SCRAPE_PAGE'
 
 export interface SearchIndexPart { scope: SearchIndexScope, rows: number, indexed: number, done: boolean }
 
@@ -32,6 +32,7 @@ export const SEARCH_SCOPE_LABEL: Record<SearchIndexScope, string> = {
   SUBAGENT_RUN: 'Subagent runs',
   TASK_RUN_MESSAGE: 'Task transcripts',
   CONVERSATION_MESSAGE: 'Conversations',
+  SCRAPE_PAGE: 'Scraped pages',
 }
 
 /** Rounded down and never 100, which the FINISHED phase alone says. */

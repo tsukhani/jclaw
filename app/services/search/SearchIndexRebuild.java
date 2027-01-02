@@ -8,6 +8,7 @@ import services.ConversationService;
 import services.EventLogger;
 import services.NotificationBus;
 import services.Tx;
+import services.scrape.ScrapePageText;
 import utils.AppClock;
 import utils.JvmShutdown;
 
@@ -45,11 +46,11 @@ public final class SearchIndexRebuild {
 
     /**
      * Where one part's rows come from: {@code pageJpql} selects a row's id first, then the fields it indexes, for the
-     * ids below {@code :before} from the newest down; {@code content} and {@code agent} turn one such row into the
+     * ids below {@code :before} from the newest down; {@code content} and {@code owner} turn one such row into the
      * indexed text and the owner key.
      */
     private record Source(LuceneIndexer.Scope scope, String pageJpql, String countJpql,
-                          Function<Object[], @Nullable String> content, @Nullable Function<Object[], String> agent) {
+                          Function<Object[], @Nullable String> content, @Nullable Function<Object[], String> owner) {
         /** Most scopes carry no per-owner filter field. */
         Source(LuceneIndexer.Scope scope, String pageJpql, String countJpql,
                Function<Object[], @Nullable String> content) {
@@ -67,6 +68,10 @@ public final class SearchIndexRebuild {
             "SELECT COUNT(m) FROM Memory m WHERE m.supersededAt IS NULL",
             row -> (String) row[1], row -> String.valueOf(row[2]));
 
+    /** The pages {@code services.scrape.ScrapeIndex} has indexed: a scrape it has still to index has no version here. */
+    private static final String INDEXED_PAGES = " FROM ScrapeJobPage p JOIN ScrapeJobIndex i ON i.job = p.job"
+            + " AND i.version = p.runNumber WHERE p.file IS NOT NULL";
+
     /** The parts rebuilt after JClaw answers, small ones first, so all but the message search are whole again soonest. */
     private static final List<Source> AFTER_START = List.of(
             new Source(LuceneIndexer.Scope.TASK,
@@ -81,6 +86,12 @@ public final class SearchIndexRebuild {
                     "SELECT m.id, m.content FROM TaskRunMessage m WHERE m.id < :before ORDER BY m.id DESC",
                     "SELECT COUNT(m) FROM TaskRunMessage m",
                     row -> (String) row[1]),
+            new Source(LuceneIndexer.Scope.SCRAPE_PAGE,
+                    "SELECT p.id, p.job.id, p.job.agent.name, p.file" + INDEXED_PAGES
+                            + " AND p.id < :before ORDER BY p.id DESC",
+                    "SELECT COUNT(p)" + INDEXED_PAGES,
+                    row -> ScrapePageText.ofIndexed((String) row[2], (String) row[3]),
+                    row -> String.valueOf(row[1])),
             new Source(LuceneIndexer.Scope.CONVERSATION_MESSAGE,
                     "SELECT m.id, m.content, m.messageKind, m.metadata FROM Message m"
                             + " WHERE m.id < :before ORDER BY m.id DESC",
@@ -293,7 +304,7 @@ public final class SearchIndexRebuild {
                 if (stopping.getAsBoolean()) return false;
                 before = (Long) row[0];
                 LuceneIndexer.upsertUnlessWrittenLive(source.scope(), before, source.content().apply(row),
-                        source.agent() != null ? source.agent().apply(row) : null);
+                        source.owner() != null ? source.owner().apply(row) : null);
             }
             total += page.size();
             progress.accept(total);

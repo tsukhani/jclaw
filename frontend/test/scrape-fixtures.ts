@@ -1,6 +1,8 @@
 import { registerEndpoint } from '@nuxt/test-utils/runtime'
 import { createError, getQuery, readBody, setResponseStatus, type H3Event } from 'h3'
-import type { ScrapeJob, ScrapeJobOptions, ScrapeJobState, ScrapeVersion, ScrapeVersionMove } from '~/types/api'
+import type {
+  ScrapeJob, ScrapeJobIndex, ScrapeJobOptions, ScrapeJobState, ScrapeSearchResult, ScrapeVersion, ScrapeVersionMove,
+} from '~/types/api'
 
 /** JF-1829: one scrape with its versions, answered as the server answers, for the tests that open its page. */
 
@@ -34,6 +36,23 @@ export interface ScrapeServer {
   versionsFail: boolean
   /** Set to answer no move before it resolves. */
   held: Promise<void> | null
+  /** How far the index of the latest version is; null while it is off. A test moves it on as the server's worker does. */
+  index: ScrapeJobIndex | null
+  /** What a search answers, by its words; anything else finds nothing. */
+  found: Record<string, Partial<ScrapeSearchResult>>
+  /** The words of each search asked for, in order. */
+  searches: string[]
+  /** Set to let every search fail. */
+  searchFails: boolean
+  /** Set to answer no read of the scrape, or no search, before it resolves; what it answers is as of the request. */
+  readHeld: Promise<void> | null
+  searchHeld: Promise<void> | null
+}
+
+export const INDEXING: ScrapeJobIndex = { state: 'INDEXING', version: null, pages: 0, leftOut: 0, error: null }
+
+export function indexed(version: number, pages: number, leftOut = 0): ScrapeJobIndex {
+  return { state: 'INDEXED', version, pages, leftOut, error: null }
 }
 
 export function scrapeJob(server: ScrapeServer): ScrapeJob {
@@ -41,7 +60,7 @@ export function scrapeJob(server: ScrapeServer): ScrapeJob {
   return {
     ...run, id: server.id, agentId: 1, agentName: 'main', conversationId: null, url: 'https://docs.example.test/', interruptions: 0,
     createdAt: '2027-01-01T09:00:00Z', runNumber: number, versionCount: server.versions.length,
-    latest: server.versions.length ? { ...server.versions[0]!, latest: true } : null,
+    latest: server.versions.length ? { ...server.versions[0]!, latest: true } : null, index: server.index,
   }
 }
 
@@ -57,7 +76,10 @@ export function endRun(server: ScrapeServer, state: ScrapeVersion['state'], extr
 
 /** Serves `/api/scrape-jobs/{id}` and what is under it, each page named after its version and index. */
 export function serveScrape(versions: ScrapeVersion[], run: Run = versions.toSorted((a, b) => b.number - a.number)[0]!, id = 7): ScrapeServer {
-  const server: ScrapeServer = { id, versions, run, writes: [], listings: [], refusal: null, versionsFail: false, held: null }
+  const server: ScrapeServer = {
+    id, versions, run, writes: [], listings: [], refusal: null, versionsFail: false, held: null, index: null, found: {}, searches: [], searchFails: false,
+    readHeld: null, searchHeld: null,
+  }
   const at = `/api/scrape-jobs/${id}`
 
   /** The refusal set for this write, sent as its answer; null for one to carry out. */
@@ -69,7 +91,11 @@ export function serveScrape(versions: ScrapeVersion[], run: Run = versions.toSor
     return { type: 'error', code: refusal.code, message: refusal.message, template: null }
   }
 
-  registerEndpoint(at, () => scrapeJob(server))
+  registerEndpoint(at, async () => {
+    const answer = scrapeJob(server)
+    await server.readHeld
+    return answer
+  })
   registerEndpoint(at, { method: 'DELETE', handler: () => {
     server.writes.push([`DELETE ${at}`, null])
     return {}
@@ -95,6 +121,27 @@ export function serveScrape(versions: ScrapeVersion[], run: Run = versions.toSor
     server.run = { ...scrapeVersion(number), state: 'PENDING', pagesRead: 0, pagesFetched: 0, combinedFile: null, completedAt: null }
     return scrapeJob(server)
   } })
+  const switched = (method: 'POST' | 'DELETE', index: ScrapeJobIndex | null) => registerEndpoint(`${at}/index`, { method, handler: (event: H3Event) => {
+    server.writes.push([`${method} ${at}/index`, null])
+    const refusal = refused(event)
+    if (refusal) return refusal
+    server.index = index
+    return scrapeJob(server)
+  } })
+  switched('POST', INDEXING)
+  switched('DELETE', null)
+  registerEndpoint(`${at}/search`, async (event: H3Event) => {
+    const words = String(getQuery(event).q)
+    server.searches.push(words)
+    if (server.searchFails) throw createError({ statusCode: 500, statusMessage: 'search' })
+    if (server.index?.state !== 'INDEXED') {
+      setResponseStatus(event, 409)
+      return { type: 'error', code: 'conflict', message: `Scrape job ${id} is not indexed yet.`, template: null }
+    }
+    const answer = { version: server.index.version, hits: [], filesGone: 0, more: false, ...server.found[words] }
+    await server.searchHeld
+    return answer
+  })
   for (const number of [1, 2, 3, 4, 5]) {
     registerEndpoint(`${at}/versions/${number}/move`, { method: 'POST', handler: async (event: H3Event) => {
       const body = await readBody(event) as ScrapeVersionMove

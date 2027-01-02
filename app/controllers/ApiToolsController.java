@@ -180,8 +180,9 @@ public class ApiToolsController extends Controller {
         // opting out by default — generate_image (JCLAW-228), generate_video (JCLAW-235),
         // generate_audio (JCLAW-876), printer (JCLAW-911) — so the agent editor showed a ticked
         // box for a tool the agent could not call (found during JCLAW-911 UAT). One source of
-        // truth also covers tools added to the default-off list later.
-        var disabled = ToolRegistry.loadDisabledTools(agent);
+        // truth also covers tools added to the default-off list later. Of the switches alone: a tool that is on and has
+        // nothing to do for the agent yet would otherwise show as off, and switching it on would change nothing.
+        var disabled = ToolRegistry.computeDisabledTools(agent);
         var result = catalog().stream()
                 .map(t -> new AgentToolEntry(t.name(), t.group(), !disabled.contains(t.name()),
                         t.shortDescription()))

@@ -3,6 +3,7 @@ package services.search;
 import models.TaskRunMessage;
 
 import java.io.IOException;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -118,6 +119,14 @@ public interface MessageSearchRepository {
      */
     default List<ScoredId> searchMemoryIds(String agentId, String query, int limit, IdFilter filter)
             throws IOException {
+        return List.of();
+    }
+
+    /**
+     * The pages of {@code scrapeIds} that hold every word of {@code query}, the best match first (JF-1830). A page is
+     * found while it is indexed: whether its scrape may still be searched is for the caller to check against the database.
+     */
+    default List<Long> searchScrapePageIds(Collection<Long> scrapeIds, String query, int limit) throws IOException {
         return List.of();
     }
 

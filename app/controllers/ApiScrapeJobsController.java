@@ -10,12 +10,14 @@ import io.swagger.v3.oas.annotations.parameters.RequestBody;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import models.Agent;
 import models.ScrapeJob;
+import models.ScrapeJobIndex;
 import models.ScrapeJobPage;
 import models.ScrapeJobVersion;
 import org.jspecify.annotations.Nullable;
 import play.mvc.Controller;
 import play.mvc.With;
 import services.scrape.ScrapeAddress;
+import services.scrape.ScrapeIndex;
 import services.scrape.ScrapeJobFiles;
 import services.scrape.ScrapeJobService;
 import services.scrape.ScrapeVersions;
@@ -59,6 +61,7 @@ public class ApiScrapeJobsController extends Controller {
     private static final String AGENT_ID = "agentId";
     private static final String STATE = "state";
     private static final String URL = "url";
+    private static final String SEARCH_REASON = "an agent searches the scrapes it owns through scrape_search, and main no others'";
 
     /**
      * The run going on, or the last one, beside the latest version, which is what the scrape's page and its download
@@ -74,6 +77,7 @@ public class ApiScrapeJobsController extends Controller {
      * @param askedAt        when this run was asked for
      * @param runNumber      the number its version has or will have; not the count of versions, since a run that
      *                       read nothing leaves none and keeps its number
+     * @param index          how far the search of its pages is; null while the operator has it off
      */
     public record ScrapeJobView(Long id, Long agentId, String agentName, @Nullable Long conversationId,
                                 String url, String state, int pagesRead, int pagesFetched, int pagesDiscovered,
@@ -82,7 +86,7 @@ public class ApiScrapeJobsController extends Controller {
                                 long runtimeSeconds, int interruptions, @Nullable List<String> egress,
                                 String createdAt, String askedAt, @Nullable String startedAt,
                                 @Nullable String completedAt, int runNumber, long versionCount,
-                                @Nullable ScrapeVersionView latest) {
+                                @Nullable ScrapeVersionView latest, @Nullable ScrapeIndexView index) {
 
         static ScrapeJobView of(ScrapeJob job) {
             return of(List.of(job)).getFirst();
@@ -92,10 +96,13 @@ public class ApiScrapeJobsController extends Controller {
             var ids = jobs.stream().map(job -> job.id).toList();
             var latest = ScrapeVersions.latestOf(ids);
             var counts = ScrapeVersions.countsOf(ids);
-            return jobs.stream().map(job -> of(job, latest.get(job.id), counts.getOrDefault(job.id, 0L))).toList();
+            var indexes = ScrapeIndex.ofScrapes(ids);
+            return jobs.stream().map(job -> of(job, latest.get(job.id), counts.getOrDefault(job.id, 0L), indexes.get(job.id)))
+                    .toList();
         }
 
-        private static ScrapeJobView of(ScrapeJob job, @Nullable ScrapeJobVersion latest, long versionCount) {
+        private static ScrapeJobView of(ScrapeJob job, @Nullable ScrapeJobVersion latest, long versionCount,
+                                        @Nullable ScrapeJobIndex index) {
             return new ScrapeJobView(job.id, job.agent.id, job.agent.name,
                     job.conversation == null ? null : job.conversation.id,
                     job.url, job.state.name(), job.pagesRead, job.pagesFetched, job.pagesDiscovered,
@@ -105,9 +112,48 @@ public class ApiScrapeJobsController extends Controller {
                     job.runtimeMillis / 1000, job.interruptions, job.egressRoutes(),
                     job.createdAt.toString(), job.runAskedAt().toString(), iso(job.startedAt), iso(job.completedAt),
                     job.runNumber, versionCount,
-                    latest == null ? null : ScrapeVersionView.of(job.agent.name, latest));
+                    latest == null ? null : ScrapeVersionView.of(job.agent.name, latest),
+                    index == null ? null : ScrapeIndexView.of(index));
         }
     }
+
+    public enum IndexState {
+        /** The latest version is waiting its turn or being read, and no search of the scrape finds anything. */
+        INDEXING,
+        INDEXED,
+        /** It could not be indexed; the next start tries again, and so does asking for it again. */
+        FAILED
+    }
+
+    /**
+     * @param version the version a search reads, the latest; null unless {@code INDEXED}
+     * @param pages   the pages of it a search reads
+     * @param leftOut its pages whose file was gone from the workspace, or could not be read, when it was indexed
+     * @param error   why it could not be indexed
+     */
+    public record ScrapeIndexView(IndexState state, @Nullable Integer version, int pages, int leftOut, @Nullable String error) {
+
+        static ScrapeIndexView of(ScrapeJobIndex index) {
+            if (index.version != null) {
+                return new ScrapeIndexView(IndexState.INDEXED, index.version, index.pages, index.leftOut, null);
+            }
+            return new ScrapeIndexView(index.error == null ? IndexState.INDEXING : IndexState.FAILED, null, 0, 0, index.error);
+        }
+    }
+
+    /**
+     * @param pageIndex the page's place in the order the run read them, as the page listing has it
+     * @param snippet   the page's text around the first word that matches
+     */
+    public record ScrapeSearchHit(Long pageId, int pageIndex, String url, String snippet) {}
+
+    /**
+     * @param version   the version searched, the latest
+     * @param hits      the best match first
+     * @param filesGone pages that matched and are left out, because their file was deleted since they were indexed
+     * @param more      whether pages beyond {@code hits} match too
+     */
+    public record ScrapeSearchResult(int version, List<ScrapeSearchHit> hits, int filesGone, boolean more) {}
 
     /**
      * @param number       counts the scrape's runs from 1; it stays the same wherever the version is moved
@@ -435,6 +481,61 @@ public class ApiScrapeJobsController extends Controller {
                     "Version %d is the only version of scrape job %d; delete the scrape instead.".formatted(number, id));
             case DELETED -> renderVersions(job);
         }
+    }
+
+    /** POST /api/scrape-jobs/{id}/index — Make searchable, and Try again. */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ScrapeJobView.class)))
+    @Operation(summary = "Index the pages of a scrape's latest version, now and whenever another version becomes the latest")
+    @AgentAccess(value = OPERATOR_ONLY, reason = SEARCH_REASON)
+    public static void startIndexing(Long id) {
+        var job = requireJob(id);
+        switch (ScrapeIndex.turnOn(job.id)) {
+            case NOT_FOUND -> {
+                notFound();
+                throw ApiResponses.unreachable();
+            }
+            case NO_VERSION -> ApiResponses.error(409, ApiResponses.CONFLICT,
+                    "Scrape job %d has no version yet, so there are no pages to index.".formatted(id));
+            case ON -> renderJSON(GSON.toJson(ScrapeJobView.of(job)));
+        }
+    }
+
+    /** DELETE /api/scrape-jobs/{id}/index — its pages and their files stay. */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ScrapeJobView.class)))
+    @Operation(summary = "Take a scrape's pages out of the search index; the pages themselves stay")
+    @AgentAccess(value = OPERATOR_ONLY, reason = SEARCH_REASON)
+    public static void stopIndexing(Long id) {
+        var job = requireJob(id);
+        if (!ScrapeIndex.turnOff(job.id)) {
+            notFound();
+            throw ApiResponses.unreachable();
+        }
+        renderJSON(GSON.toJson(ScrapeJobView.of(job)));
+    }
+
+    /** GET /api/scrape-jobs/{id}/search?q=words — the pages of the latest version that hold every word. */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ScrapeSearchResult.class)))
+    @Operation(summary = "Search the pages of an indexed scrape's latest version, the best match first")
+    @AgentAccess(value = OPERATOR_ONLY, reason = SEARCH_REASON)
+    public static void search(Long id, String q, Integer limit) {
+        var job = requireJob(id);
+        var index = ScrapeIndex.of(job.id);
+        if (index == null || index.version == null) {
+            ApiResponses.error(409, ApiResponses.CONFLICT,
+                    (index == null ? "Scrape job %d is not indexed." : "Scrape job %d is not indexed yet.").formatted(id));
+            throw ApiResponses.unreachable();
+        }
+        ScrapeIndex.Found found;
+        try {
+            found = ScrapeIndex.search(List.of(job.id), q == null ? "" : q,
+                    limit == null || limit <= 0 ? DEFAULT_LIMIT : Math.min(limit, MAX_LIMIT));
+        } catch (IOException e) {
+            ApiResponses.error(500, ApiResponses.IO_ERROR, "The search index could not be read: " + e.getMessage());
+            throw ApiResponses.unreachable();
+        }
+        renderJSON(GSON.toJson(new ScrapeSearchResult(index.version, found.hits().stream()
+                .map(hit -> new ScrapeSearchHit(hit.pageId(), hit.pageIndex(), hit.url(), hit.snippet())).toList(),
+                found.filesGone(), found.more())));
     }
 
     private static int requireNumber(@Nullable Integer number) {

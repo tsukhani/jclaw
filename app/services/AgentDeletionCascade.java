@@ -19,6 +19,7 @@ import models.TelegramTopicBinding;
 import models.WhatsAppBinding;
 import org.hibernate.query.NativeQuery;
 import play.db.jpa.JPA;
+import services.scrape.ScrapeIndex;
 import services.search.LuceneIndexer;
 import services.secrets.SecretGrants;
 import tools.HarnessSandbox;
@@ -82,7 +83,8 @@ public final class AgentDeletionCascade {
      *       cascade of the memory rows themselves cannot reach, so deletion is
      *       routed through {@link MemoryStoreFactory};</li>
      *   <li>the Lucene docs of the subtree's tasks and task-run messages, and of the messages and subagent runs of each
-     *       conversation the delete takes, whose {@code @PostRemove} the cascade never fires;</li>
+     *       conversation the delete takes, whose {@code @PostRemove} the cascade never fires, and of the pages of the
+     *       subtree's searchable scrapes;</li>
      *   <li>{@link DangerousActionGate}'s in-process grant cache, which the gate ORs
      *       against the cascaded {@code tool_approval_grant} rows;</li>
      *   <li>each agent's knowledge graph, once the delete commits;</li>
@@ -176,6 +178,7 @@ public final class AgentDeletionCascade {
         // @PostRemove, so their Lucene docs would orphan — the
         // same problem MEMORY avoids above by routing through MemoryStoreFactory.
         evictLuceneDocs(em, subtreeIds, deletedConversationIds);
+        ScrapeIndex.agentsDeleted(subtreeIds);
         em.flush();
         em.clear();
         // Re-fetch the root as a managed entity; its delete cascades the whole

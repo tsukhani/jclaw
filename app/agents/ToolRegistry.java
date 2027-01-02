@@ -35,6 +35,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Registry of available tools. Tools are registered at startup and made available
@@ -254,6 +255,11 @@ public class ToolRegistry {
          *  this tool to be usable. The admin UI gates the "Enable" toggle on
          *  this. {@code null} means no runtime dependency. */
         default @Nullable String requiresConfig() { return null; }
+
+        /** Whether this tool has anything to work on for {@code agent} now. While it has not, the agent's prompt and its
+         *  tool list leave the tool out, whatever its switch says ({@code scrape_search}, JF-1830). The answer is cached
+         *  with the agent's switches, so what changes it calls {@link #invalidateDisabledToolsCache}. */
+        default boolean offeredTo(Agent agent) { return true; }
 
         /** Safe to invoke concurrently from multiple virtual threads on behalf
          *  of the SAME agent in a SINGLE round?
@@ -941,9 +947,15 @@ public class ToolRegistry {
         if (agent.id == null) {
             // Unsaved agents have no configs, so nothing is disabled but jclaw_api, the hand-off and the shell,
             // which an agent other than main must be granted.
-            return agent.isMain() ? Set.of() : Set.of(JCLAW_API_TOOL, AGENT_SPAWN_TOOL, EXEC_TOOL);
+            return withThoseNotOffered(agent, agent.isMain() ? Set.of() : Set.of(JCLAW_API_TOOL, AGENT_SPAWN_TOOL, EXEC_TOOL));
         }
-        return DISABLED_TOOLS_CACHE.get(agent.id, _ -> computeDisabledTools(agent));
+        return DISABLED_TOOLS_CACHE.get(agent.id, _ -> withThoseNotOffered(agent, computeDisabledTools(agent)));
+    }
+
+    private static Set<String> withThoseNotOffered(Agent agent, Set<String> switchedOff) {
+        return Stream.concat(switchedOff.stream(),
+                        tools.values().stream().filter(tool -> !tool.offeredTo(agent)).map(Tool::name))
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     /** JCLAW-228: {@code generate_image} is default-OFF for every agent (opt-in per agent). */
@@ -1021,11 +1033,16 @@ public class ToolRegistry {
      * The tools that read or write a path the model names in the agent's workspace. Main's workspace is the
      * operator's (persona files, payslips, papers), so a guest's turn of main is offered none of them: one read
      * {@code USER.md} after JF-1060 had left it out of the prompt (JF-1065). Another agent's workspace is its own.
+     * {@code scrape_search} names no path, and returns the text of files there (JF-1830).
      */
     private static final Set<String> MAIN_WORKSPACE_FILE_TOOLS = Set.of("filesystem", "documents", PRINTER_TOOL,
-            "app_install");
+            "app_install", "scrape_search");
 
-    private static Set<String> computeDisabledTools(Agent agent) {
+    /**
+     * The tools {@code agent}'s switches and their defaults turn off, read afresh: what the operator sees and changes.
+     * {@link #loadDisabledTools} adds those with nothing to do for the agent, which no switch turned off.
+     */
+    public static Set<String> computeDisabledTools(Agent agent) {
         var configs = AgentToolConfig.findByAgent(agent);
         var explicitState = new HashMap<String, Boolean>();
         // handle() derives an MCP row's name from the server it points at (JCLAW-983), so a

@@ -195,5 +195,6 @@ public final class ScrapeVersions {
     static void latestChanged(ScrapeJob job, @Nullable ScrapeJobVersion latest) {
         var now = latest == null ? "it has no version any more" : "version %d is the latest".formatted(latest.number);
         EventLogger.info(ScrapeJobService.EVENT_CATEGORY, job.agent.name, null, "Scrape job %d: %s".formatted(job.id, now));
+        ScrapeIndex.latestChanged(job, latest);
     }
 }

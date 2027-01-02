@@ -98,6 +98,10 @@ DELETE  /api/scrape-jobs/{id}                    ApiScrapeJobsController.delete
 GET     /api/scrape-jobs/{id}/versions           ApiScrapeJobsController.versions
 POST    /api/scrape-jobs/{id}/versions/{number}/move  ApiScrapeJobsController.moveVersion
 DELETE  /api/scrape-jobs/{id}/versions/{number}  ApiScrapeJobsController.deleteVersion
+# The search over a scrape's latest version, which the operator switches on for it (JF-1830)
+POST    /api/scrape-jobs/{id}/index              ApiScrapeJobsController.startIndexing
+DELETE  /api/scrape-jobs/{id}/index              ApiScrapeJobsController.stopIndexing
+GET     /api/scrape-jobs/{id}/search             ApiScrapeJobsController.search
 GET     /api/processes                           ApiProcessesController.list
 POST    /api/processes/{pid}/stop                ApiProcessesController.stop
 

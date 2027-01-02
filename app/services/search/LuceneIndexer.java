@@ -38,6 +38,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * JVM-wide owner of the Lucene 10 IndexWriter + SearcherManager instances
@@ -81,7 +83,8 @@ public final class LuceneIndexer {
     /**
      * The set of indexed entities JClaw maintains. Adding a new scope
      * requires (a) the corresponding entity's {@code @PostPersist} /
-     * {@code @PostUpdate} / {@code @PostRemove} hooks and (b) an entry in
+     * {@code @PostUpdate} / {@code @PostRemove} hooks, or another writer that
+     * its constant names, and (b) an entry in
      * {@code SearchIndexRebuild}'s list of parts.
      */
     public enum Scope {
@@ -95,10 +98,16 @@ public final class LuceneIndexer {
         /** SubagentRun virtual doc: label + outcome for the admin
          *  subagent-runs search. */
         SUBAGENT_RUN("subagent_run"),
-        /** Memory.text — per-agent memories. The only scope that carries an
-         *  {@link #AGENT_FIELD} so search can be filtered to one agent
+        /** Memory.text — per-agent memories. It carries an
+         *  {@link #OWNER_FIELD} so search can be filtered to one agent
          *  (memories never cross agents). */
         MEMORY("memory"),
+        /**
+         * The pages of each scrape the operator made searchable, its latest version's alone, owned by the scrape
+         * ({@link #OWNER_FIELD}). Written and removed by {@code services.scrape.ScrapeIndex} and by no entity hook: a
+         * page's text is a file in its agent's workspace, and which version is searched changes with no page written.
+         */
+        SCRAPE_PAGE("scrape_page"),
         /**
          * External importable-skills catalog (the skills.sh / mastra-ai
          * GitHub-scraped snapshot) backing the Skills page's "browse &amp;
@@ -184,8 +193,9 @@ public final class LuceneIndexer {
      */
     static final String ANALYZER_GENERATION = "kstem-1";
     /** Exact-match filter field, set only on scopes that need per-owner
-     *  filtering (currently {@link Scope#MEMORY}, keyed by agent id). */
-    static final String AGENT_FIELD = "agent";
+     *  filtering: {@link Scope#MEMORY}, keyed by agent id, and {@link Scope#SCRAPE_PAGE},
+     *  keyed by scrape id. Every memory index on disk has the name it was given for the first. */
+    static final String OWNER_FIELD = "agent";
     /** KNN embedding field (JCLAW-555), set only on {@link Scope#MEMORY} docs
      *  whose owning row has an embedding. Cosine similarity to match the
      *  pgvector {@code <=>} operator on the Postgres side. */
@@ -205,11 +215,20 @@ public final class LuceneIndexer {
     private static volatile Map<Scope, SearcherManager> searchers = Map.of();
 
     /**
+     * Read by each commit and written by a close: closing a writer while another thread commits it throws, which leaves
+     * it and every scope after it open.
+     */
+    private static final ReadWriteLock COMMITS = new ReentrantReadWriteLock();
+
+    /**
      * For each scope being rebuilt, the ids an entity hook or a delete has written or evicted since the start decided
      * on the rebuild. Their documents are newer than any page the rebuild read, so it leaves them alone: a hook runs at
      * flush, before its transaction commits, so a page can still hold a row whose document is already gone (JF-900).
      */
     private static final Map<Scope, ConcurrentHashMap<Long, Boolean>> writtenLive = new ConcurrentHashMap<>();
+
+    /** As {@link #writtenLive}, the owners {@link #removeByOwner} cleared: a page can still hold rows of theirs. */
+    private static final Map<Scope, ConcurrentHashMap<String, Boolean>> clearedLive = new ConcurrentHashMap<>();
 
     /**
      * Seconds between periodic background commits. Search visibility comes
@@ -314,7 +333,7 @@ public final class LuceneIndexer {
     private static void commitAll() {
         for (var entry : writers.entrySet()) {
             try {
-                entry.getValue().commit();
+                commit(entry.getValue());
             } catch (IOException | RuntimeException e) {
                 EventLogger.warn(CATEGORY, null, null,
                         "Lucene periodic commit failed: scope=%s: %s"
@@ -376,6 +395,24 @@ public final class LuceneIndexer {
      */
     private static void closeMaps(Map<Scope, SearcherManager> searcherMap,
                                   Map<Scope, IndexWriter> writerMap) {
+        COMMITS.writeLock().lock();
+        try {
+            closeEach(searcherMap, writerMap);
+        } finally {
+            COMMITS.writeLock().unlock();
+        }
+    }
+
+    private static void commit(IndexWriter writer) throws IOException {
+        COMMITS.readLock().lock();
+        try {
+            writer.commit();
+        } finally {
+            COMMITS.readLock().unlock();
+        }
+    }
+
+    private static void closeEach(Map<Scope, SearcherManager> searcherMap, Map<Scope, IndexWriter> writerMap) {
         for (var entry : searcherMap.entrySet()) {
             try {
                 entry.getValue().close();
@@ -416,13 +453,12 @@ public final class LuceneIndexer {
 
     /**
      * As {@link #upsert(Scope, long, String)} but also indexes an exact-match
-     * {@link #AGENT_FIELD} when {@code agentKey} is non-null, so the scope can
+     * {@link #OWNER_FIELD} when {@code ownerKey} is non-null, so the scope can
      * be searched filtered to a single owner (the {@link Scope#MEMORY} scope
-     * keys this on the agent id). A null {@code agentKey} writes no agent field,
-     * matching every other scope.
+     * keys this on the agent id). A null {@code ownerKey} writes no owner field.
      */
-    public static void upsert(Scope scope, long id, @Nullable String content, @Nullable String agentKey) {
-        upsert(scope, id, content, agentKey, null);
+    public static void upsert(Scope scope, long id, @Nullable String content, @Nullable String ownerKey) {
+        upsert(scope, id, content, ownerKey, null);
     }
 
     /**
@@ -430,7 +466,7 @@ public final class LuceneIndexer {
      * {@link #VECTOR_FIELD} KNN embedding when {@code vector} is non-null
      * (JCLAW-555: the Lucene HNSW backend for non-Postgres dialects). Because
      * {@code updateDocument} replaces the whole document, callers re-upserting
-     * with a vector must repeat {@code content} and {@code agentKey}.
+     * with a vector must repeat {@code content} and {@code ownerKey}.
      *
      * <p>Catches {@link RuntimeException} in addition to {@link IOException}:
      * a malformed vector (zero magnitude under cosine, dimension mismatch
@@ -441,12 +477,12 @@ public final class LuceneIndexer {
      *
      * @return whether the document was written; false when the index is closed or the write failed, which is logged
      */
-    public static boolean upsert(Scope scope, long id, @Nullable String content, @Nullable String agentKey,
+    public static boolean upsert(Scope scope, long id, @Nullable String content, @Nullable String ownerKey,
                                  float @Nullable [] vector) {
         var writer = writers.get(scope);
         if (writer == null) return false;
         try {
-            writeLive(scope, id, () -> writer.updateDocument(idTerm(id), document(id, content, agentKey, vector)));
+            writeLive(scope, id, () -> writer.updateDocument(idTerm(id), document(id, content, ownerKey, vector)));
             // No per-write commit: the write is searchable via the writer-NRT
             // SearcherManager's maybeRefresh (called on every query). Durability
             // comes from the periodic commit cadence plus close(), not an fsync
@@ -464,12 +500,12 @@ public final class LuceneIndexer {
         return new Term(ID_FIELD, String.valueOf(id));
     }
 
-    private static Document document(long id, @Nullable String content, @Nullable String agentKey,
+    private static Document document(long id, @Nullable String content, @Nullable String ownerKey,
                                      float @Nullable [] vector) {
         var doc = new Document();
         doc.add(new StringField(ID_FIELD, String.valueOf(id), Field.Store.YES));
         doc.add(new TextField(CONTENT_FIELD, content != null ? content : "", Field.Store.NO));
-        if (agentKey != null) doc.add(new StringField(AGENT_FIELD, agentKey, Field.Store.NO));
+        if (ownerKey != null) doc.add(new StringField(OWNER_FIELD, ownerKey, Field.Store.NO));
         if (vector != null) {
             doc.add(new KnnFloatVectorField(VECTOR_FIELD, vector, VectorSimilarityFunction.COSINE));
         }
@@ -487,10 +523,12 @@ public final class LuceneIndexer {
     /** From here until {@link #endRebuild}, {@link #upsertUnlessWrittenLive} skips every id written in between. */
     static void beginRebuild(Scope scope) {
         writtenLive.put(scope, new ConcurrentHashMap<>());
+        clearedLive.put(scope, new ConcurrentHashMap<>());
     }
 
     static void endRebuild(Scope scope) {
         writtenLive.remove(scope);
+        clearedLive.remove(scope);
     }
 
     /**
@@ -511,14 +549,26 @@ public final class LuceneIndexer {
     }
 
     /**
-     * Index a row the rebuild read, unless the id was written since {@link #beginRebuild}.
+     * Index a row the rebuild read, unless the id was written, or its owner cleared, since {@link #beginRebuild}.
      *
      * @throws IOException when the write fails, or the index is closed
      */
-    static void upsertUnlessWrittenLive(Scope scope, long id, @Nullable String content, @Nullable String agentKey)
+    static void upsertUnlessWrittenLive(Scope scope, long id, @Nullable String content, @Nullable String ownerKey)
             throws IOException {
         var writer = openWriter(scope);
-        IndexWrite write = () -> writer.updateDocument(idTerm(id), document(id, content, agentKey, null));
+        IndexWrite write = () -> writer.updateDocument(idTerm(id), document(id, content, ownerKey, null));
+        var cleared = clearedLive.get(scope);
+        if (ownerKey == null || cleared == null) {
+            writeUnlessWrittenLive(scope, id, write);
+            return;
+        }
+        unwrapping(() -> cleared.compute(ownerKey, (_, gone) -> {
+            if (gone == null) runUnchecked(() -> writeUnlessWrittenLive(scope, id, write));
+            return gone;
+        }));
+    }
+
+    private static void writeUnlessWrittenLive(Scope scope, long id, IndexWrite write) throws IOException {
         var written = writtenLive.get(scope);
         if (written == null) {
             write.run();
@@ -530,9 +580,12 @@ public final class LuceneIndexer {
         }));
     }
 
-    /** {@link #commit(Scope)} for the rebuild: a full disk must fail it, not end it as if every row were kept. */
-    static void commitOrThrow(Scope scope) throws IOException {
-        openWriter(scope).commit();
+    /**
+     * {@link #commit(Scope)} for whoever then says that what it wrote is kept: a full disk must fail a rebuild, not end
+     * it as if every row were there.
+     */
+    public static void commitOrThrow(Scope scope) throws IOException {
+        commit(openWriter(scope));
     }
 
     private static IndexWriter openWriter(Scope scope) throws IOException {
@@ -612,29 +665,43 @@ public final class LuceneIndexer {
     }
 
     /**
-     * JCLAW-820: evict every document owned by {@code agentKey} in one
+     * JCLAW-820: evict every document owned by {@code ownerKey} in one
      * {@link IndexWriter#deleteDocuments(Term...)} against the exact-match
-     * {@link #AGENT_FIELD} — a single race-free delete, not a per-id loop
+     * {@link #OWNER_FIELD} — a single race-free delete, not a per-id loop
      * (the JCLAW-673 evict pattern applied to a whole owner at once). Used by
      * {@code JpaMemoryStore.deleteAll} whose bulk JPQL DELETE bypasses the
      * {@code @PostRemove} hook, so the agent's {@link Scope#MEMORY} docs would
-     * otherwise orphan. Commits so the eviction is durable and immediately
+     * otherwise orphan, and by {@code services.scrape.ScrapeIndex} for a scrape's
+     * pages. Commits so the eviction is durable and immediately
      * reflected (a rare service-path bulk op, not the per-write hot path).
      * No-op for a null key or a closed scope; failures are logged, never
      * propagated — same no-throw contract as {@link #remove}.
      */
-    public static void removeByAgent(Scope scope, String agentKey) {
-        if (agentKey == null) return;
+    public static void removeByOwner(Scope scope, String ownerKey) {
+        if (ownerKey == null) return;
         var writer = writers.get(scope);
         if (writer == null) return;
         try {
-            writer.deleteDocuments(new Term(AGENT_FIELD, agentKey));
-            writer.commit();
+            clearLive(scope, ownerKey, () -> writer.deleteDocuments(new Term(OWNER_FIELD, ownerKey)));
+            commit(writer);
         } catch (IOException | RuntimeException e) {
             EventLogger.warn(CATEGORY, null, null,
-                    "Lucene removeByAgent failed: scope=%s agent=%s: %s"
-                            .formatted(scope.name(), agentKey, e.getMessage()));
+                    "Lucene removeByOwner failed: scope=%s owner=%s: %s"
+                            .formatted(scope.name(), ownerKey, e.getMessage()));
         }
+    }
+
+    /** {@code delete}, remembered while {@code scope} is being rebuilt, as {@link #writeLive} remembers a write. */
+    private static void clearLive(Scope scope, String ownerKey, IndexWrite delete) throws IOException {
+        var cleared = clearedLive.get(scope);
+        if (cleared == null) {
+            delete.run();
+            return;
+        }
+        unwrapping(() -> cleared.compute(ownerKey, (_, _) -> {
+            runUnchecked(delete);
+            return Boolean.TRUE;
+        }));
     }
 
     /** Internal accessor for a scope's SearcherManager. */
@@ -650,7 +717,7 @@ public final class LuceneIndexer {
         var writer = writers.get(scope);
         if (writer == null) return;
         try {
-            writer.commit();
+            commit(writer);
         } catch (IOException | RuntimeException e) {
             EventLogger.warn(CATEGORY, null, null,
                     "Lucene commit failed: scope=%s: %s"
@@ -673,7 +740,7 @@ public final class LuceneIndexer {
         if (writer == null) return;
         try {
             writer.deleteAll();
-            writer.commit();
+            commit(writer);
         } catch (IOException | RuntimeException e) {
             EventLogger.warn(CATEGORY, null, null,
                     "Lucene clear failed: scope=%s: %s".formatted(scope.name(), e.getMessage()));

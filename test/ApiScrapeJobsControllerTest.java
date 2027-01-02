@@ -1,3 +1,4 @@
+import com.google.errorprone.annotations.MustBeClosed;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -17,6 +18,8 @@ import services.AgentService;
 import services.Tx;
 import services.scrape.ScrapeJobFiles;
 import services.scrape.ScrapeRung;
+import services.search.DirectLuceneMessageSearchRepository;
+import services.search.MessageSearchTestHooks;
 import tools.scrape.DataImpulsePlans;
 import tools.scrape.ScrapeJobRequest;
 import tools.scrape.WebScrapeSettings;
@@ -77,6 +80,7 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
     @AfterEach
     void cleanUp() throws IOException {
         clearCookies();
+        MessageSearchTestHooks.setRepository(null);
         for (var name : agentNames) {
             Tx.run(() -> {
                 var agent = Agent.findByName(name);
@@ -597,7 +601,133 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
         assertEquals(0L, (long) Tx.run(() -> ScrapeJobPage.count("job.id = ?1", ownJobId)));
     }
 
+    // --- the search of a scrape's pages (JF-1830) -------------------------------------------
+
+    @Test
+    void theOperatorMakesAScrapeSearchableSearchesItAndSwitchesItOff() {
+        login();
+        try (var _ = searchIndex()) {
+            assertTrue(json(GET(path(ownJobId, ""))).get("index").isJsonNull());
+
+            assertIsOk(POST(path(ownJobId, "/index"), "application/json", ""));
+            awaitIndex(ownJobId, "{\"state\":\"INDEXED\",\"version\":1,\"pages\":3,\"leftOut\":0,\"error\":null}");
+
+            var second = pageId(ownJobId, 1, 2);
+            assertEquals("""
+                    {"version":1,"hits":[{"pageId":%d,"pageIndex":2,"url":"https://site.test/2","snippet":"# Page 2"}],\
+                    "filesGone":0,"more":false}""".formatted(second), searched(ownJobId, "q=page+2"));
+            assertEquals("{\"version\":1,\"hits\":[],\"filesGone\":0,\"more\":false}", searched(ownJobId, "q=walrus"));
+            assertEquals("{\"version\":1,\"hits\":[],\"filesGone\":0,\"more\":false}", searched(ownJobId, ""));
+
+            assertTrue(json(DELETE(path(ownJobId, "/index"))).get("index").isJsonNull());
+            var off = GET(path(ownJobId, "/search?q=page"));
+            assertStatus(409, off);
+            assertEquals("Scrape job %d is not indexed.".formatted(ownJobId), json(off).get("message").getAsString());
+            assertEquals(3, pageUrls(ownJobId, "").size(), "its pages stay");
+        }
+    }
+
+    @Test
+    void aSearchReturnsNoMorePagesThanAskedForAndSaysWhetherMoreMatch() {
+        login();
+        try (var _ = searchIndex()) {
+            assertIsOk(POST(path(ownJobId, "/index"), "application/json", ""));
+            awaitIndex(ownJobId, "{\"state\":\"INDEXED\",\"version\":1,\"pages\":3,\"leftOut\":0,\"error\":null}");
+
+            assertEquals(List.of(2, true), countAndMore("q=page&limit=2"));
+            assertEquals(List.of(3, false), countAndMore("q=page&limit=3"));
+            assertEquals(List.of(3, false), countAndMore("q=page&limit=0"));
+            assertEquals(List.of(3, false), countAndMore("q=page&limit=100000"));
+        }
+    }
+
+    @Test
+    void aScrapeWithoutAVersionIsNotMadeSearchableAndOneBeingIndexedIsNotSearchedYet() {
+        login();
+        var empty = Tx.run(() -> {
+            var job = new ScrapeJob();
+            job.agent = Agent.findById(callerId);
+            job.url = "https://empty.site.test/";
+            job.options = "{\"url\":\"https://empty.site.test/\"}";
+            job.state = ScrapeJob.State.FAILED;
+            job.save();
+            return job.id;
+        });
+
+        var refused = POST(path(empty, "/index"), "application/json", "");
+        assertStatus(409, refused);
+        assertEquals("Scrape job %d has no version yet, so there are no pages to index.".formatted(empty),
+                json(refused).get("message").getAsString());
+        assertStatus(404, POST(path(-1L, "/index"), "application/json", ""));
+        assertStatus(404, DELETE(path(-1L, "/index")));
+        assertStatus(404, GET(path(-1L, "/search?q=page")));
+
+        // The index stays closed in this test, so what was asked for waits.
+        var indexing = POST(path(ownJobId, "/index"), "application/json", "");
+        assertIsOk(indexing);
+        assertEquals("{\"state\":\"INDEXING\",\"version\":null,\"pages\":0,\"leftOut\":0,\"error\":null}",
+                json(indexing).get("index").toString());
+        var early = GET(path(ownJobId, "/search?q=page"));
+        assertStatus(409, early);
+        assertEquals("Scrape job %d is not indexed yet.".formatted(ownJobId), json(early).get("message").getAsString());
+    }
+
+    @Test
+    void noAgentReachesTheSearchOfAScrapeThroughTheApiItsOwnerAndMainIncluded() {
+        var main = Tx.run(ConversationTagToolTest::mainAgent);
+        try (var _ = searchIndex()) {
+            login();
+            assertIsOk(POST(path(ownJobId, "/index"), "application/json", ""));
+            awaitIndex(ownJobId, "{\"state\":\"INDEXED\",\"version\":1,\"pages\":3,\"leftOut\":0,\"error\":null}");
+            clearCookies();
+
+            for (var agent : List.of(callerId, alienId, main.id)) {
+                for (var refused : List.of(
+                        asAgent(() -> GET(agentRequest(agent), path(ownJobId, "/search?q=page"))),
+                        asAgent(() -> POST(agentRequest(agent), path(ownJobId, "/index"), "application/json", "")),
+                        asAgent(() -> DELETE(agentRequest(agent), path(ownJobId, "/index"))))) {
+                    assertStatus(403, refused);
+                    assertTrue(getContent(refused).contains("operator_only"), getContent(refused));
+                }
+            }
+            login();
+            assertEquals(List.of(3, false), countAndMore("q=page"), "a refused switch switches nothing off");
+        }
+    }
+
     // --- helpers ----------------------------------------------------------------------------
+
+    private static String path(Long id, String rest) {
+        return "/api/scrape-jobs/" + id + rest;
+    }
+
+    /** This test JVM's own index, open until the lease closes. */
+    @MustBeClosed
+    private static LuceneTestIndex.Lease searchIndex() {
+        MessageSearchTestHooks.setRepository(new DirectLuceneMessageSearchRepository());
+        return LuceneTestIndex.openLease();
+    }
+
+    private static void awaitIndex(Long id, String wanted) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(20)).untilAsserted(() ->
+                assertEquals(wanted, json(GET(path(id, ""))).get("index").toString()));
+    }
+
+    private static String searched(Long id, String query) {
+        var response = GET(path(id, "/search?" + query));
+        assertIsOk(response);
+        return getContent(response);
+    }
+
+    private List<Object> countAndMore(String query) {
+        var found = JsonParser.parseString(searched(ownJobId, query)).getAsJsonObject();
+        return List.of(found.getAsJsonArray("hits").size(), found.get("more").getAsBoolean());
+    }
+
+    private static Long pageId(Long id, int version, int index) {
+        return Tx.run(() -> ((ScrapeJobPage) ScrapeJobPage.find("job.id = ?1 AND runNumber = ?2 AND pageIndex = ?3", id,
+                version, index).first()).id);
+    }
 
     private static Agent agentNamed(String name) {
         var agent = new Agent();

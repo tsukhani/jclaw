@@ -81,6 +81,7 @@ public final class ScrapeAddressUpgrade {
         others.forEach(ScrapeAddressUpgrade::endUnfinished);
         var order = new ArrayList<ScrapeJobVersion>();
         for (var job : jobs) ScrapeVersions.insert(order, versionsOf(job));
+        ScrapeIndex.merging(others, kept);
         if (!others.isEmpty()) merge(others, kept, order);
         ScrapeVersions.place(order);
         others.stream().filter(job -> hadOne.contains(job.id)).forEach(job -> ScrapeVersions.latestChanged(job, null));

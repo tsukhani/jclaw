@@ -7,6 +7,7 @@ import play.db.jpa.JPA;
 import services.EventLogger;
 
 import java.io.IOException;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -128,6 +129,13 @@ public final class MessageSearch {
         var current = repo;
         if (current == null) return List.of();
         return current.searchMemoryIds(agentId, query, limit, filter);
+    }
+
+    /** {@link MessageSearchRepository#searchScrapePageIds}, with the same pre-init no-throw contract as {@link #searchIds}. */
+    public static List<Long> searchScrapePageIds(Collection<Long> scrapeIds, String query, int limit) throws IOException {
+        var current = repo;
+        if (current == null) return List.of();
+        return current.searchScrapePageIds(scrapeIds, query, limit);
     }
 
     /**

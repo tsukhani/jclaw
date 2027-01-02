@@ -16,6 +16,7 @@ To see what a tool can do, open its card on the Tools page and click **Functions
 |---|---|
 | `web_search` | Searches the web. Needs a [search provider](/guide#settings-providers). |
 | `web_fetch`, `web_scrape` | Read one web page, or a page and the pages it links to. |
+| `scrape_search` | Searches the pages of the agent's [scrapes](/guide#scrapes-search-a-scrape). An agent has it only while one of them is indexed. |
 | `filesystem` | Reads and changes text files in the agent's workspace, and in [folders you add](/guide#tools-folders). |
 | `documents` | Reads PDF, Word, Excel, PowerPoint and EPUB files. Writes PDF, Word and HTML. |
 | `app_install` | Checks and installs [apps](/guide#apps) the agent built. |
@@ -61,7 +62,7 @@ These are off for every agent, the Main Agent included.
 Anyone who can message an agent can ask it to use its tools. JClaw keeps some of them back:
 
 - **In a chat that other people read**, no agent gets `exec`, `jclaw_api`, `agent_spawn`, `conversation_link` or the Chrome tools.
-- **When someone else messages the Main Agent**, it also does not get `filesystem`, `documents`, `printer` or `app_install`.
+- **When someone else messages the Main Agent**, it also does not get `filesystem`, `documents`, `printer`, `app_install` or `scrape_search`.
 
 The other tools you gave the agent stay available, some with a smaller reach. For an agent that talks to other people, switch off what it does not need.
 

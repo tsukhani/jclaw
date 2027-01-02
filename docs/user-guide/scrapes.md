@@ -88,6 +88,23 @@ The viewer loads nothing from the website, so the site cannot see that you are r
 
 If someone removed those files from the workspace, the page says that the files of this version are gone. To get the text back, run the scrape again.
 
+## Search a scrape
+
+To find a word in a scrape's pages, index them first. Open the scrape and press **Index for search**. JClaw reads the pages of the latest version from the workspace, which takes a few seconds. It indexes nothing until you ask.
+
+Then enter your words in the search box. You get the pages that hold all of them, with the text around the first match. Select a page to open it.
+
+The search finds words, not meaning. It also finds other forms of a word, such as the plural, and longer words that begin with yours.
+
+- **The agent can search too.** The agent that owns the scrape gets the `scrape_search` tool from its next turn on. Ask it, for example: "What do the pages you scraped say about refunds?" No other agent can search them, not even the Main Agent.
+- **The search follows the latest version.** When a run finishes, or you move another version to the top, JClaw indexes that version instead.
+- **A page whose file is gone is left out.** The scrape's page says how many there are.
+- **Remove index** ends the search. The pages and their files stay.
+
+People who can message a custom agent can ask it to search these pages. The Main Agent searches its scrapes only for you.
+
+If a version cannot be indexed, you see the reason. Fix it, then press **Try again**.
+
 ## Use a proxy
 
 A proxy hides your own address from the website. Set one up in [Settings: Providers](/guide#settings-providers). A scrape reads that setting when it starts, so a later change applies to the next scrape.

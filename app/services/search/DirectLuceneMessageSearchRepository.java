@@ -23,6 +23,7 @@ import services.Tx;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
@@ -90,11 +91,26 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
         return normalizeByTop(collectScored(sm, query, agentId, filter, limit, false));
     }
 
+    /** {@inheritDoc} */
+    @Override
+    public List<Long> searchScrapePageIds(Collection<Long> scrapeIds, String query, int limit) throws IOException {
+        if (query == null || query.isBlank() || scrapeIds.isEmpty()) return List.of();
+        var sm = LuceneIndexer.searcherManager(LuceneIndexer.Scope.SCRAPE_PAGE);
+        var content = buildContentQuery(query, true);
+        if (sm == null || content == null) return List.of();
+        var owners = scrapeIds.stream().map(id -> new BytesRef(String.valueOf(id))).toList();
+        var owned = new BooleanQuery.Builder()
+                .add(content, BooleanClause.Occur.MUST)
+                .add(new TermInSetQuery(LuceneIndexer.OWNER_FIELD, owners), BooleanClause.Occur.FILTER)
+                .build();
+        return topHits(sm, owned, limit, false).stream().map(ScoredId::id).toList();
+    }
+
     /**
      * JCLAW-555: KNN recall leg for the Lucene HNSW vector backend (H2 / any
      * non-Postgres dialect). Returns up to {@code k} memory ids nearest to
      * {@code queryVector} by cosine similarity, restricted to {@code agentId}'s
-     * documents via the exact-match {@link LuceneIndexer#AGENT_FIELD} pre-filter
+     * documents via the exact-match {@link LuceneIndexer#OWNER_FIELD} pre-filter
      * (memories never cross agents). Docs without a
      * {@link LuceneIndexer#VECTOR_FIELD} simply aren't in the KNN graph — rows
      * whose embedding generation failed degrade to FTS-only matching.
@@ -121,7 +137,7 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
         var sm = LuceneIndexer.searcherManager(LuceneIndexer.Scope.MEMORY);
         if (sm == null) return List.of();
         var q = new KnnFloatVectorQuery(LuceneIndexer.VECTOR_FIELD, queryVector, k,
-                filtered(new TermQuery(new Term(LuceneIndexer.AGENT_FIELD, agentId)), filter));
+                filtered(new TermQuery(new Term(LuceneIndexer.OWNER_FIELD, agentId)), filter));
         sm.maybeRefresh();
         var out = new ArrayList<ScoredId>(k);
         try (var leased = new LeasedSearcher(sm)) {
@@ -227,7 +243,7 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
     /**
      * As collectMatchingIds, but when {@code agentKey} is non-null the parsed
      * content query is AND-ed with an exact-match term on
-     * {@link LuceneIndexer#AGENT_FIELD}, so only that owner's docs match (the
+     * {@link LuceneIndexer#OWNER_FIELD}, so only that owner's docs match (the
      * per-agent {@link LuceneIndexer.Scope#MEMORY} scope). A null
      * {@code agentKey} searches unfiltered. Only ids {@code filter} passes match.
      */
@@ -244,12 +260,19 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
         if (agentKey != null) {
             q = new BooleanQuery.Builder()
                     .add(content, BooleanClause.Occur.MUST)
-                    .add(new TermQuery(new Term(LuceneIndexer.AGENT_FIELD, agentKey)),
+                    .add(new TermQuery(new Term(LuceneIndexer.OWNER_FIELD, agentKey)),
                             BooleanClause.Occur.MUST)
                     .build();
         }
-        q = filtered(q, filter);
+        // JCLAW-532: on agent-scoped recall (agentKey != null) keep only hits
+        // within a fraction of the best match's score, so a long user message
+        // can't pull loosely-related memories into the prompt. The admin
+        // q-search (agentKey == null) keeps every match.
+        return topHits(sm, filtered(q, filter), limit, agentKey != null);
+    }
 
+    /** @param floored whether hits scoring below {@link #recallMinScoreRatio} of the best one's are dropped */
+    private static List<ScoredId> topHits(SearcherManager sm, Query q, int limit, boolean floored) throws IOException {
         // Refresh the reader so writes from the same Tx (post-commit) are
         // visible. maybeRefresh is cheap when nothing changed.
         sm.maybeRefresh();
@@ -259,14 +282,10 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
             var searcher = leased.get();
             var top = searcher.search(q, limit);
             var storedFields = searcher.storedFields();
-            // JCLAW-532: on agent-scoped recall (agentKey != null) keep only hits
-            // within a fraction of the best match's score, so a long user message
-            // can't pull loosely-related memories into the prompt. The admin
-            // q-search (agentKey == null) keeps every match.
             var sds = top.scoreDocs;
             var scores = new float[sds.length];
             IntStream.range(0, sds.length).forEach(i -> scores[i] = sds[i].score);
-            int keep = (agentKey != null) ? recallFloorCount(scores, recallMinScoreRatio()) : sds.length;
+            int keep = floored ? recallFloorCount(scores, recallMinScoreRatio()) : sds.length;
             for (int i = 0; i < keep; i++) {
                 var doc = storedFields.document(sds[i].doc);
                 var raw = doc.get(LuceneIndexer.ID_FIELD);

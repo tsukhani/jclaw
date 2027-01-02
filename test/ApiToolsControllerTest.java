@@ -359,8 +359,21 @@ class ApiToolsControllerTest extends FunctionalTest {
         var other = new Agent();
         other.name = "tools-jclaw-api-unsaved";
 
-        assertEquals(Set.of(), ToolRegistry.loadDisabledTools(main));
-        assertEquals(Set.of("jclaw_api", "agent_spawn", "exec"), ToolRegistry.loadDisabledTools(other));
+        // Neither has an indexed scrape (JF-1830).
+        assertEquals(Set.of("scrape_search"), ToolRegistry.loadDisabledTools(main));
+        assertEquals(Set.of("jclaw_api", "agent_spawn", "exec", "scrape_search"), ToolRegistry.loadDisabledTools(other));
+    }
+
+    @Test
+    void scrapeSearchShowsAsSwitchedOnWhileTheAgentHasNoIndexedScrapeToOfferItFor() {
+        login();
+        var id = createAgent("tools-scrape-search");
+
+        assertTrue(Tx.run(() -> ToolRegistry.loadDisabledTools(Agent.findById(id))).contains("scrape_search"));
+        assertTrue(enabledInList(id, "scrape_search"), "its switch is on, so an index is all it waits for");
+
+        assertIsOk(PUT("/api/agents/" + id + "/tools/scrape_search", "application/json", "{\"enabled\":false}"));
+        assertFalse(enabledInList(id, "scrape_search"));
     }
 
     @Test

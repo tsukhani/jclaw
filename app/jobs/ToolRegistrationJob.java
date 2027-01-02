@@ -33,6 +33,7 @@ import tools.MemoryTool;
 import tools.MessageTool;
 import tools.PlaywrightBrowserTool;
 import tools.PrinterTool;
+import tools.ScrapeSearchTool;
 import tools.ShellExecTool;
 import tools.SkillReadTool;
 import tools.SubagentSpawnTool;
@@ -93,6 +94,8 @@ public class ToolRegistrationJob extends Job<Void> {
         // JCLAW-1083: multi-page sibling of web_fetch — same extraction chain,
         // plus a frontier and a budget.
         toolList.add(new WebScrapeTool());
+        // JF-1830: words in the pages a background scrape read; offered only to an agent with an indexed scrape.
+        toolList.add(new ScrapeSearchTool());
         toolList.add(new WebSearchTool());
         // JCLAW-911: printer — mDNS discovery + JVM-native printing (IPP, raw
         // socket, LPD). Registered unconditionally so it appears on the Tools

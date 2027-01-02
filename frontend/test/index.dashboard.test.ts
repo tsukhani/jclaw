@@ -112,7 +112,7 @@ describe('Dashboard — Recent Activity scrapes view (JCLAW-1273)', () => {
           options: { url: 'https://docs.example.test/', maxPages: 500, maxDepth: 2, maxMinutes: 60, sameHostOnly: true,
             respectRobots: true, seedFromSitemap: true, language: 'en', format: 'markdown', metadata: false },
           runtimeSeconds: 40, interruptions: 0, egress: null, createdAt: '2026-09-22T10:00:00Z', startedAt: null, completedAt: null,
-          askedAt: '2026-09-25T10:00:00Z', runNumber: 2, versionCount: 1, latest: null,
+          askedAt: '2026-09-25T10:00:00Z', runNumber: 2, versionCount: 1, latest: null, index: null,
         }]
       })
       const c = await mountSuspended(Index, { global: { stubs: TICKING_STUBS } })

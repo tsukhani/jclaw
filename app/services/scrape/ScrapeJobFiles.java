@@ -146,7 +146,8 @@ public final class ScrapeJobFiles {
         }
     }
 
-    private static @Nullable String read(String agentName, String path) throws IOException {
+    /** The text of a page's file; null when it is gone. */
+    static @Nullable String read(String agentName, String path) throws IOException {
         var file = existing(agentName, path);
         return file == null ? null : Files.readString(file);
     }

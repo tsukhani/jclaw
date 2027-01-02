@@ -14,7 +14,7 @@ import java.util.Map;
 /**
  * JCLAW-820: {@code deleteAll} evicts the agent's MEMORY-scope Lucene docs. The
  * bulk JPQL DELETE bypasses {@code @PostRemove}, so without the explicit
- * {@link LuceneIndexer#removeByAgent} pass the agent's FTS + HNSW vector docs
+ * {@link LuceneIndexer#removeByOwner} pass the agent's FTS + HNSW vector docs
  * orphan. Runs on the real Lucene index (opened and wiped through LuceneTestIndex, JCLAW-428)
  * with vector memory on and canned embeddings, mirroring
  * {@code JpaMemoryStoreVectorTest}.
@@ -84,7 +84,7 @@ class JpaMemoryStoreDeleteAllEvictionTest extends UnitTest {
         // (FTS + HNSW vector) become unrecallable while the other agent's survive.
         // Assert that by recall rather than exact Lucene doc counts, which straddle
         // two indexes (FTS + vector) with independent NRT-commit visibility and are
-        // an implementation detail, not the contract. If removeByAgent over-deleted
+        // an implementation detail, not the contract. If removeByOwner over-deleted
         // across agents, the second assertion below catches it.
         assertTrue(Tx.run(() -> store.search(mine, NONSENSE_QUERY, 5)).isEmpty(),
                 "deleteAll must evict the deleted agent's orphaned MEMORY docs");
@@ -125,7 +125,7 @@ class JpaMemoryStoreDeleteAllEvictionTest extends UnitTest {
 
     @Test
     void aRolledBackDeleteLeavesTheDocumentsIntact() {
-        // JCLAW-1014: removeByAgent used to delete AND fsync inline, so an agent-delete that
+        // JCLAW-1014: removeByOwner used to delete AND fsync inline, so an agent-delete that
         // threw after this point left the rows alive in the DB with their documents gone —
         // unsearchable until the next boot's backfill.
         var suffix = String.valueOf(System.nanoTime());

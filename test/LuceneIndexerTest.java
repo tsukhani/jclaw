@@ -3,6 +3,11 @@ import play.test.UnitTest;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
 
+import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 /**
  * Direct {@link LuceneIndexer} unit test for JCLAW-406: {@link LuceneIndexer#upsert} and
  * {@link LuceneIndexer#remove} no longer {@code commit()} (fsync) per write, and search must still see
@@ -87,5 +92,34 @@ class LuceneIndexerTest extends UnitTest {
             assertEquals(1, repo.searchIds(SCOPE, "shutdownsurvivortoken", 10).size(),
                     "close() must commit the in-RAM segment, not abandon it");
         }
+    }
+
+    @Test
+    void aCloseWhileEveryScopeIsCommittedClosesThemAll() throws Exception {
+        try (var _ = LuceneTestIndex.openLease()) {
+            for (int round = 0; round < 20; round++) closeWhileCommitting();
+        }
+    }
+
+    private static void closeWhileCommitting() throws Exception {
+        LuceneIndexer.open();
+        var scopes = LuceneIndexer.Scope.values();
+        var closed = new AtomicBoolean();
+        var committed = new CountDownLatch(scopes.length);
+        var committers = Arrays.stream(scopes).map(scope -> Thread.ofVirtual().start(() -> {
+            for (long id = 1; !closed.get(); id++) {
+                LuceneIndexer.upsert(scope, id, "racing");
+                LuceneIndexer.commit(scope);
+                committed.countDown();
+            }
+        })).toList();
+        assertTrue(committed.await(30, TimeUnit.SECONDS));
+        try {
+            LuceneIndexer.close();
+        } finally {
+            closed.set(true);
+            for (var committer : committers) committer.join();
+        }
+        assertFalse(LuceneIndexer.isOpen());
     }
 }

@@ -10,13 +10,17 @@ import services.Tx;
 import services.scrape.ScrapeAddress;
 import services.scrape.ScrapeAddressUpgrade;
 import services.scrape.ScrapeAddressUpgrade.Result;
+import services.scrape.ScrapeIndex;
 import services.scrape.ScrapeJobFiles;
 import services.scrape.ScrapeJobService;
 import services.scrape.ScrapeJobService.AgainResult;
 import services.scrape.ScrapeRung;
 import services.scrape.ScrapeVersions;
+import services.search.DirectLuceneMessageSearchRepository;
+import services.search.MessageSearchTestHooks;
 import utils.AppClock;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -230,6 +234,29 @@ class ScrapeAddressUpgradeTest extends ScrapeJobUnitTest {
         assertEquals("3 SUCCEEDED 1 scrapes/%1$d/v3 null".formatted(id), versions(id).getFirst());
         assertEquals("# New", read(agent, "scrapes/%d/v3/0001.md".formatted(id)));
         assertEquals("# Old 1", read(agent, "scrapes/%d/0001.md".formatted(id)));
+    }
+
+    /** Going back to an earlier JClaw for a while adds a scrape without a hash beside an indexed one. */
+    @Test
+    void theSearchOfAMergedScrapeGoesOnInTheOneItWentInto() throws IOException {
+        var agent = agent("su-search");
+        MessageSearchTestHooks.setRepository(new DirectLuceneMessageSearchRepository());
+        try (var _ = LuceneTestIndex.openLease()) {
+            var merged = submit(agent, null, SITE, crawler(null, fetched(SITE, "walrus")), NO_TURN);
+            awaitEnd(merged);
+            ScrapeIndexUnitTest.searchable(merged);
+            var kept = old(agent, SITE, ScrapeJob.State.SUCCEEDED, 2);
+
+            assertEquals(new Result(1, 1), ScrapeAddressUpgrade.run());
+
+            ScrapeIndexUnitTest.awaitStatus("v2, 2 pages, 0 left out", kept);
+            assertEquals("off", ScrapeIndexUnitTest.status(merged));
+            ScrapeIndexUnitTest.awaitDocuments(2);
+            assertEquals(List.of("# Old 1", "# Old 2"), ScrapeIndex.search(List.of(kept), "old", 10).hits().stream()
+                    .map(ScrapeIndex.Hit::snippet).sorted().toList());
+        } finally {
+            MessageSearchTestHooks.setRepository(null);
+        }
     }
 
     /** What the upgrade logs of the latest version of {@code ids}. */

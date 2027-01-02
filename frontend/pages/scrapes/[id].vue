@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { ArrowDownTrayIcon, ArrowTopRightOnSquareIcon } from '@heroicons/vue/24/outline'
-import type { ApiErrorDetails, ScrapeJob, ScrapeJobPage, ScrapeJobPageContent, ScrapeRun, ScrapeVersion } from '~/types/api'
+import type {
+  ApiErrorDetails, ScrapeJob, ScrapeJobPage, ScrapeJobPageContent, ScrapeRun, ScrapeSearchHit, ScrapeVersion,
+} from '~/types/api'
 import { endOfRun, isActive, isBesideVersions, isEnded, lastRun, scrapeSite } from '~/utils/scrape-job'
 import ScrapeJobActions from '~/components/scrapes/ScrapeJobActions.vue'
 import ScrapePageViewer from '~/components/scrapes/ScrapePageViewer.vue'
 import ScrapeRunBeside from '~/components/scrapes/ScrapeRunBeside.vue'
 import ScrapeRunDetails from '~/components/scrapes/ScrapeRunDetails.vue'
+import ScrapeSearch from '~/components/scrapes/ScrapeSearch.vue'
 import ScrapeVersionList from '~/components/scrapes/ScrapeVersionList.vue'
 
 /**
@@ -15,6 +18,8 @@ import ScrapeVersionList from '~/components/scrapes/ScrapeVersionList.vue'
  */
 
 const POLL_MS = 3000
+/** Shorter while a version is being indexed, which takes moments. */
+const INDEX_POLL_MS = 1000
 /** Pages asked for per request, so a long job's list arrives in pieces rather than in one reply. */
 const PAGE_BATCH = 200
 
@@ -43,9 +48,19 @@ async function show(current: ScrapeJob) {
   job.value = current
 }
 
+let changes = 0
+function showChanged(changed: ScrapeJob) {
+  changes += 1
+  return show(changed)
+}
+
 async function loadJob() {
+  const before = changes
   try {
-    await show(await $fetch<ScrapeJob>(`/api/scrape-jobs/${id}`))
+    const loaded = await $fetch<ScrapeJob>(`/api/scrape-jobs/${id}`)
+    // Read before an action changed the scrape, and answered after.
+    if (before !== changes) return
+    await show(loaded)
     jobError.value = null
   }
   catch (e) {
@@ -124,7 +139,7 @@ function startPagesOf(version: number) {
   contentLoading.value = false
 }
 
-async function select(page: ScrapeJobPage) {
+async function select(page: Pick<ScrapeJobPage, 'id' | 'hasContent'>) {
   if (!page.hasContent) return
   selectedId.value = page.id
   const request = contentLoads.begin()
@@ -147,6 +162,20 @@ async function select(page: ScrapeJobPage) {
   }
 }
 
+const contentSection = ref<HTMLElement | null>(null)
+
+/** The page a search found, in the list of the version searched, which another one's can stand in place of. */
+async function openHit(hit: ScrapeSearchHit, version: number) {
+  if (shown.value?.number !== version) {
+    await (version === latest.value?.number ? openLatest() : navigateTo({ path: route.path, query: { version } }, { replace: true }))
+    // The list of another version starts with no page selected.
+    await nextTick()
+  }
+  await select({ id: hit.pageId, hasContent: true })
+  // The page's text is further down, out of sight on a small screen.
+  contentSection.value?.focus()
+}
+
 async function reload() {
   await loadJob()
   await loadNewPages()
@@ -158,12 +187,18 @@ const { pause, resume, stop, runAgain, remove, actionError, busy } = useScrapeJo
     return
   }
   const again = updated.runNumber !== job.value?.runNumber
-  await show(updated)
+  await showChanged(updated)
   if (again) say(`The scrape runs again, as version ${updated.runNumber}.`)
   await loadNewPages()
 }, reload)
 
 const { confirm } = useConfirm()
+
+async function moveVersion(number: number, where: Parameters<typeof move>[1]) {
+  await move(number, where)
+  // The index follows the latest version.
+  if (job.value?.index) await loadJob()
+}
 
 async function removeVersion(version: ScrapeVersion) {
   const next = version.number === latest.value?.number ? versions.value[1] : undefined
@@ -186,15 +221,22 @@ watch(job, (current) => {
 }, { immediate: true })
 
 let timer: ReturnType<typeof setInterval> | undefined
+let indexTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
   timer = setInterval(async () => {
     if (!job.value || !isActive(job.value.state) || document.hidden) return
     await reload()
     if (job.value && isEnded(job.value.state)) say(endOfRun(job.value))
   }, POLL_MS)
+  // The poll above sees the index too while a run goes on.
+  indexTimer = setInterval(() => {
+    if (job.value?.index?.state !== 'INDEXING' || isActive(job.value.state) || document.hidden) return
+    void loadJob()
+  }, INDEX_POLL_MS)
 })
 onUnmounted(() => {
   clearInterval(timer)
+  clearInterval(indexTimer)
   breadcrumbExtra.value = null
 })
 
@@ -324,7 +366,7 @@ watch(() => shown.value?.number, () => loadNewPages())
           v-if="versions.length"
           :versions="versions"
           :shown="shown.number"
-          @move="move"
+          @move="moveVersion"
           @delete="removeVersion"
         />
         <ScrapeRunDetails
@@ -334,6 +376,16 @@ watch(() => shown.value?.number, () => loadNewPages())
           :latest="shown.number === latest?.number"
         />
       </div>
+
+      <ScrapeSearch
+        v-if="latest"
+        :job="job"
+        :latest="latest"
+        @changed="showChanged"
+        @outdated="loadJob"
+        @open="openHit"
+        @say="say"
+      />
 
       <ApiErrorAlert
         :error="pagesError"
@@ -391,6 +443,8 @@ watch(() => shown.value?.number, () => loadNewPages())
           </ol>
         </section>
         <section
+          ref="contentSection"
+          tabindex="-1"
           class="bg-surface-elevated border border-border min-w-0 p-4"
           aria-label="Page content"
           aria-live="polite"

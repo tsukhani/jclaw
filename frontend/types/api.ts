@@ -530,6 +530,38 @@ export interface ScrapeJob {
   versionCount: number
   /** Null while no run has left a version: a first run that has not ended, or runs that read no page. */
   latest: ScrapeVersion | null
+  /** Null while the operator has not asked for its pages to be searchable. */
+  index: ScrapeJobIndex | null
+}
+
+/** How far the index of a scrape's latest version is (JF-1830). */
+export interface ScrapeJobIndex {
+  state: 'INDEXING' | 'INDEXED' | 'FAILED'
+  /** The version a search reads; null unless INDEXED. */
+  version: number | null
+  pages: number
+  /** Pages of it whose file was gone, or could not be read, when it was indexed. */
+  leftOut: number
+  error: string | null
+}
+
+export interface ScrapeSearchHit {
+  pageId: number
+  /** The page's place in the list of pages. */
+  pageIndex: number
+  url: string
+  /** The page's text around the first word that matches. */
+  snippet: string
+}
+
+/** What {@code GET /api/scrape-jobs/{id}/search} finds, the best match first. */
+export interface ScrapeSearchResult {
+  version: number
+  hits: ScrapeSearchHit[]
+  /** Pages that matched and whose file was deleted since they were indexed. */
+  filesGone: number
+  /** More pages match than are listed. */
+  more: boolean
 }
 
 /** What the New scrape form says of the scrape that has its address already. */
