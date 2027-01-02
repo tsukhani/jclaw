@@ -288,26 +288,28 @@ class SubagentAcpHarnessSmokeTest extends TransactionalUnitTest {
         }
     }
 
+    /** The spawn's turn and the run itself each watch this limit; a third request would end the client alone. */
     @Test
-    void aBatchRunStoppedAtTheTotalLimitHasItsContainerEnded() throws Exception {
+    void aBatchRunStoppedAtTheTotalLimitAsksItsContainerTwiceAtMost() throws Exception {
         try (var docker = new ContainerClientFixture()) {
             ConfigService.set(SubagentSpawnTool.MAX_WALLCLOCK_KEY, "2");
-            var run = containerRun("batch", String.join(" ", docker.command(1)) + "\n");
+            var run = containerRun("batch", String.join(" ", docker.command(0)) + "\n");
 
             assertNotEquals(SubagentRun.Status.COMPLETED, run.get(30, TimeUnit.SECONDS).status);
-            assertEnded(docker, "started", "asked");
+            assertEnded(docker, "started", "asked", "asked");
         }
     }
 
+    /** It prints little past the cap, so that what nobody reads any more does not fill the pipe the client shares. */
     @Test
-    void aStreamedRunStoppedAtTheOutputCapHasItsContainerEnded() throws Exception {
+    void aStreamedRunStoppedAtTheOutputCapIsReadUntilItsContainerHasEnded() throws Exception {
         try (var docker = new ContainerClientFixture()) {
-            var run = containerRun("json", String.join(" ", docker.command(1)) + " &\n"
-                    + "while [ ! -s " + docker.log + " ]; do sleep 0.05; done\n" + prints(1_000_000, 'o') + " | fold\nwait\n");
+            var run = containerRun("json", String.join(" ", docker.printingCommand(2)) + " &\n"
+                    + "while [ ! -s " + docker.log + " ]; do sleep 0.05; done\n" + prints(400_000, 'o') + " | fold\nwait\n");
 
             assertEquals("FAILED: ACP harness printed more than 400,000 bytes and was killed.",
                     outcome(run.get(30, TimeUnit.SECONDS)));
-            assertEnded(docker, "started", "asked");
+            assertEnded(docker, "started", "asked", "asked");
         }
     }
 
@@ -334,7 +336,7 @@ class SubagentAcpHarnessSmokeTest extends TransactionalUnitTest {
     @ValueSource(strings = {"acp", "batch", "json"})
     void jclawsOwnStopEndsARunWithItsContainerAndLeavesItForTheNextBootToMark(String mode) throws Exception {
         try (var docker = new ContainerClientFixture()) {
-            var client = String.join(" ", docker.command(1));
+            var client = String.join(" ", docker.command(2));
             var run = "acp".equals(mode) ? acpRun("p-acp-shutdown", ACP_TASK, STARTS_A_CONTAINER, "stays " + client)
                     : containerRun(mode, client + "\n");
             awaitLog(docker, "started");
@@ -343,8 +345,8 @@ class SubagentAcpHarnessSmokeTest extends TransactionalUnitTest {
             EventLogger.markShuttingDown();
             SubagentRegistry.endHarnesses();
 
-            assertEquals(List.of("started", "asked"), docker.logged(), "returned once the container had ended");
-            assertEnded(docker, "started", "asked");
+            assertEquals(List.of("started", "asked", "asked"), docker.logged(), "returned ahead of the container's end");
+            assertEnded(docker, "started", "asked", "asked");
             assertThrows(TimeoutException.class, () -> run.get(500, TimeUnit.MILLISECONDS));
             assertEquals(SubagentRun.Status.RUNNING, Tx.run(() -> ((SubagentRun) SubagentRun.findById(id)).status));
             SubagentRegistry.kill(id, "the test is over");

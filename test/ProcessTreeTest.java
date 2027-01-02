@@ -114,6 +114,40 @@ class ProcessTreeTest extends UnitTest {
         }
     }
 
+    /** A batch run's total limit is watched in two places, which stop it at the same moment. */
+    @Test
+    void aSecondStopOfAProgramBeingStoppedWaitsForTheFirstAndAsksNobodyAgain() throws Exception {
+        try (var docker = new ContainerClientFixture()) {
+            var program = startedWithClient(":", docker, 0);
+            var first = ProcessTree.stop(program.toHandle());
+
+            ProcessTree.stop(program.toHandle()).get(10, TimeUnit.SECONDS);
+
+            assertTrue(first.isDone(), "returned ahead of the first stop");
+            assertEquals(List.of("started", "asked", "asked"), docker.logged());
+            assertNoneLeft(docker);
+            assertEquals(128 + 9, program.waitFor());
+        }
+    }
+
+    /** Let go as soon as its own client had ended, a program could start the container again. */
+    @Test
+    void aProgramWhoseClientHasEndedStaysPausedWhileAnotherClientRunsOn() throws Exception {
+        try (var first = new ContainerClientFixture(); var second = new ContainerClientFixture()) {
+            var program = new ProcessBuilder("/bin/sh", "-c", String.join(" ", second.command(2)) + " > /dev/null & "
+                    + String.join(" ", first.command(1)) + " > /dev/null; echo went on; sleep 4796").start();
+            awaitStarted(first);
+            awaitStarted(second);
+
+            ProcessTree.stop(program.toHandle()).get(10, TimeUnit.SECONDS);
+
+            assertEquals(128 + 9, program.waitFor());
+            assertEquals("", program.inputReader().readAllAsString());
+            assertEquals(List.of("started", "asked"), first.logged());
+            assertEquals(List.of("started", "asked", "asked"), second.logged());
+        }
+    }
+
     @Test
     void nothingAProgramWasStartingIsLeftWhileItsContainerEnds() throws Exception {
         for (int i = 0; i < 10; i++) {

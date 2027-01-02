@@ -906,7 +906,10 @@ final class SubagentAcpRunner {
         return f;
     }
 
-    /** Waits: a container's client can share this output, and one that finds it closed may end before it tells Docker. */
+    /**
+     * Waits: a container's client can share this output. One stopped as its container starts is asked again, but ends at
+     * the container's first line once nobody reads it: without the wait, that left 16 containers of 50 (JF-1804).
+     */
     private static void stopWhileRead(Process proc) {
         ProcessTree.stop(proc.toHandle()).join();
     }

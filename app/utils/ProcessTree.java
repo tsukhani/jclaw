@@ -3,11 +3,12 @@ package utils;
 import java.time.Duration;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -26,7 +27,8 @@ public final class ProcessTree {
     /** Docker drops a request that comes between a container's creation and its start; on a third, its client ends alone. */
     private static final Duration ASKED_AGAIN_AFTER = Duration.ofMillis(300);
 
-    private static final Set<CompletableFuture<Void>> STOPS = ConcurrentHashMap.newKeySet();
+    /** The stops under way, by what each was given: a second one of the same would ask its clients a third time. */
+    private static final Map<List<ProcessHandle>, CompletableFuture<Void>> STOPS = new ConcurrentHashMap<>();
 
     private ProcessTree() {}
 
@@ -44,14 +46,11 @@ public final class ProcessTree {
      * again, or end with something it started on no list, and a client nobody reads any more can end before it has told
      * the service.
      *
-     * @return completes once all are gone, which they are on return when none is a client
+     * @return completes once all are gone, which they are on return when none is a client; the stop of {@code root} under
+     *         way, if there is one
      */
     public static CompletableFuture<Void> stop(ProcessHandle root) {
-        var tree = paused(root, ProcessPause::pause);
-        var clients = tree.stream().filter(ProcessTree::isContainerClient).toList();
-        if (!clients.isEmpty()) return endContainers(clients, tree);
-        tree.forEach(ProcessHandle::destroyForcibly);
-        return CompletableFuture.completedFuture(null);
+        return stopOnce(List.of(root), () -> paused(root, ProcessPause::pause));
     }
 
     /** The clients of containers among {@code root} and all it started; none once {@code root} has ended. */
@@ -62,21 +61,39 @@ public final class ProcessTree {
 
     /** Has the containers of those of {@code clients} still running ended, and returns as {@link #stop} does. */
     public static CompletableFuture<Void> endContainers(List<ProcessHandle> clients) {
-        var running = clients.stream().filter(ProcessTree::isContainerClient).toList();
-        return running.isEmpty() ? CompletableFuture.completedFuture(null) : endContainers(running, running);
+        return stopOnce(clients, () -> clients.stream().filter(ProcessTree::isContainerClient).toList());
     }
 
     /** Returns once every {@link #stop} under way is done: what one has paused would stay so if JClaw exited before. */
     public static void awaitStops() {
-        CompletableFuture.allOf(STOPS.toArray(CompletableFuture[]::new)).join();
+        CompletableFuture.allOf(STOPS.values().toArray(CompletableFuture[]::new)).join();
     }
 
-    private static CompletableFuture<Void> endContainers(List<ProcessHandle> clients, List<ProcessHandle> tree) {
+    private static CompletableFuture<Void> stopOnce(List<ProcessHandle> given, Supplier<List<ProcessHandle>> processes) {
+        var stop = new CompletableFuture<Void>();
+        var underWay = STOPS.putIfAbsent(given, stop);
+        if (underWay != null) return underWay;
+        stop.whenComplete((_, _) -> STOPS.remove(given));
+        try {
+            var tree = processes.get();
+            var clients = tree.stream().filter(ProcessTree::isContainerClient).toList();
+            if (clients.isEmpty()) {
+                tree.forEach(ProcessHandle::destroyForcibly);
+                stop.complete(null);
+            } else {
+                endContainers(clients, tree, stop);
+            }
+        } catch (RuntimeException e) {
+            stop.completeExceptionally(e);
+            throw e;
+        }
+        return stop;
+    }
+
+    private static void endContainers(List<ProcessHandle> clients, List<ProcessHandle> tree, CompletableFuture<Void> stop) {
         clients.forEach(ProcessHandle::destroy);
         // With what they started: a client reaches a Docker on another host through an ssh of its own.
         ProcessPause.resume(clients.stream().flatMap(ProcessTree::withDescendants).toList());
-        var stop = new CompletableFuture<Void>();
-        STOPS.add(stop);
         Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false).name("container-stop").start(() -> {
             try {
                 BooleanSupplier running = () -> clients.stream().anyMatch(ProcessTree::isContainerClient);
@@ -85,11 +102,9 @@ public final class ProcessTree {
                 waitWhile(running, CONTAINER_GRACE.minus(ASKED_AGAIN_AFTER));
                 tree.forEach(ProcessTree::kill);
             } finally {
-                STOPS.remove(stop);
                 stop.complete(null);
             }
         });
-        return stop;
     }
 
     /** False once it has ended: Linux lists it until its paused parent goes on, but without its command. */
