@@ -201,6 +201,30 @@ class SlackConnectionRetryTest extends FunctionalTest {
         socket.awaitOpen(1);
     }
 
+    /** As when no thread can be started for the new connection: the SDK's looks end at an Error too. */
+    @Test
+    void aConnectedBotWhoseReconnectEndsInAnErrorIsConnectedAgainAndItsCardSaysWhyItWasOffline() throws Exception {
+        retries.hold();
+        var id = connected("slack-dropped-error");
+        socket.failNextReconnectWith(appToken, new OutOfMemoryError("unable to create native thread"));
+
+        dropAndReconnect(socket.address());
+        endTheLostConnection();
+
+        assertEquals(List.of(0L, 50L), retries.waits());
+        assertEquals(Set.of(), SlackSocketModeRunner.activeBindingIds());
+        var offline = onlyBinding().getAsJsonObject("offline");
+        assertEquals("unable to create native thread", offline.get("reason").getAsString());
+        assertTrue(offline.get("retrying").getAsBoolean());
+
+        retries.fire();
+        socket.awaitConnected(2);
+        assertEquals(Set.of(id), SlackSocketModeRunner.activeBindingIds());
+        assertEquals(JsonNull.INSTANCE, onlyBinding().get("offline"));
+        assertEquals(3, opens());
+        socket.awaitOpen(1);
+    }
+
     @Test
     void theCardSaysADroppedBotIsOfflineUntilItIsConnectedAgain() {
         retries.hold();

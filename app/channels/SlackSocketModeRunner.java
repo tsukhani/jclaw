@@ -21,6 +21,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -69,7 +71,7 @@ public final class SlackSocketModeRunner {
      */
     private static final class Client extends SocketModeClientJavaWSImpl {
 
-        /** Completes with the exception that ended the SDK's reconnecting. */
+        /** Completes with what ended the SDK's reconnecting. */
         final CompletableFuture<Throwable> gaveUp = new CompletableFuture<>();
         private boolean closed;
 
@@ -79,13 +81,12 @@ public final class SlackSocketModeRunner {
 
         @Override
         public long maintainCurrentSession() {
-            try {
-                return super.maintainCurrentSession();
-            } catch (RuntimeException e) {
-                gaveUp.complete(e);
-                // Thrown on, so the SDK does stop: JClaw's connection must not come beside one of the SDK's.
-                throw e;
-            }
+            // Run here, on the SDK's thread. An Error, such as a thread that could not be started, ends its looks too.
+            var look = new FutureTask<>(super::maintainCurrentSession);
+            look.run();
+            if (look.state() == Future.State.FAILED) gaveUp.complete(look.exceptionNow());
+            // Throws after a failure, so the SDK does stop: JClaw's connection must not come beside one of the SDK's.
+            return look.resultNow();
         }
 
         /** The SDK also reconnects when Slack asks it to, on another thread, which a close does not wait for. */

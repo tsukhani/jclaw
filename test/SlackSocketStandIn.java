@@ -1,6 +1,7 @@
 import channels.SlackChannel;
 import com.slack.api.Slack;
 import com.slack.api.SlackConfig;
+import com.slack.api.util.http.listener.HttpResponseListener;
 import com.slack.api.util.thread.DaemonThreadExecutorServiceProvider;
 import com.slack.api.util.thread.ExecutorServiceProvider;
 import org.java_websocket.WebSocket;
@@ -23,6 +24,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -76,6 +78,19 @@ public final class SlackSocketStandIn extends WebSocketServer implements AutoClo
         sdkConfig(appToken).setProxyUrl("http://127.0.0.1:" + proxy.getLocalPort());
         Thread.ofVirtual().start(() -> relayOnce(proxy, let));
         return let;
+    }
+
+    /** Throws {@code error} in the SDK once, as it reads the next address {@code appToken} is sent to. */
+    public void failNextReconnectWith(String appToken, Error error) throws ReflectiveOperationException {
+        var due = new AtomicBoolean(true);
+        sdkConfig(appToken).getHttpClientResponseHandlers().add(new HttpResponseListener() {
+            @Override
+            public void accept(State state) {
+                // The SDK may ask auth.test for the token's team first.
+                var opens = state.getResponse().request().url().encodedPath().endsWith("/apps.connections.open");
+                if (opens && due.getAndSet(false)) throw error;
+            }
+        });
     }
 
     /** Lets the SDK look at its connection once. */
