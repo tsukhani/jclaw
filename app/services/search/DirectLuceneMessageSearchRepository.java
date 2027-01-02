@@ -139,7 +139,7 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
         if (sm == null) return List.of();
         var q = new KnnFloatVectorQuery(LuceneIndexer.VECTOR_FIELD, queryVector, k,
                 filtered(new TermQuery(new Term(LuceneIndexer.OWNER_FIELD, agentId)), filter));
-        sm.maybeRefresh();
+        sm.maybeRefreshBlocking();
         var out = new ArrayList<ScoredId>(k);
         try (var leased = new LeasedSearcher(sm)) {
             var searcher = leased.get();
@@ -274,9 +274,9 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
 
     /** @param floored whether hits scoring below {@link #recallMinScoreRatio} of the best one's are dropped */
     private static List<ScoredId> topHits(SearcherManager sm, Query q, int limit, boolean floored) throws IOException {
-        // Refresh the reader so writes from the same Tx (post-commit) are
-        // visible. maybeRefresh is cheap when nothing changed.
-        sm.maybeRefresh();
+        // Blocking: maybeRefresh returns at once while another thread refreshes, and this search would then miss
+        // what was written just before it. Cheap when nothing changed.
+        sm.maybeRefreshBlocking();
 
         var out = new ArrayList<ScoredId>(limit);
         try (var leased = new LeasedSearcher(sm)) {

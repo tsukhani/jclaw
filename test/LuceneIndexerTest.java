@@ -1,17 +1,24 @@
+import org.apache.lucene.search.ReferenceManager;
+import org.apache.lucene.search.SearcherManager;
 import org.apache.lucene.store.AlreadyClosedException;
 import org.junit.jupiter.api.Test;
 import play.Play;
 import play.test.UnitTest;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
+import services.search.MessageSearchRepository;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -19,7 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Direct {@link LuceneIndexer} unit test for JCLAW-406: {@link LuceneIndexer#upsert} and
  * {@link LuceneIndexer#remove} no longer {@code commit()} (fsync) per write, and search must still see
  * both, since the SearcherManager is writer-NRT and {@link DirectLuceneMessageSearchRepository#searchIds}
- * calls {@code maybeRefresh} on every query.
+ * calls {@code maybeRefreshBlocking} on every query.
  *
  * <p>Companion to {@link DirectLuceneMessageSearchRepositoryTest}, which drives the same property through
  * the full JPA @PostPersist/@PostRemove round-trip. This class isolates the writer/searcher contract,
@@ -149,6 +156,69 @@ class LuceneIndexerTest extends UnitTest {
         try (var _ = LuceneTestIndex.openLease()) {
             for (int round = 0; round < 20; round++) closeWhileCommitting();
         }
+    }
+
+    @Test
+    void aSearchBesideAnotherOneThatIsRefreshingFindsWhatWasWrittenBeforeIt() throws Exception {
+        try (var _ = LuceneTestIndex.openLease()) {
+            LuceneIndexer.upsert(SCOPE, 9L, "concurrentwalrus");
+
+            assertEquals(List.of(9L), whileAnotherSearchRefreshes(SCOPE,
+                    () -> new DirectLuceneMessageSearchRepository().searchIds(SCOPE, "concurrentwalrus", 10)));
+        }
+    }
+
+    @Test
+    void aVectorSearchBesideAnotherOneThatIsRefreshingFindsWhatWasWrittenBeforeIt() throws Exception {
+        try (var _ = LuceneTestIndex.openLease()) {
+            var vector = new float[]{0.6f, 0.8f};
+            LuceneIndexer.upsert(LuceneIndexer.Scope.MEMORY, 9L, "concurrentwalrus", "1", vector);
+
+            var hits = whileAnotherSearchRefreshes(LuceneIndexer.Scope.MEMORY,
+                    () -> DirectLuceneMessageSearchRepository.searchMemoryIdsByVector("1", vector, 10));
+            assertEquals(List.of(9L), hits.stream().map(MessageSearchRepository.ScoredId::id).toList());
+        }
+    }
+
+    /** What {@code search} answers when it starts while another thread holds the refresh of {@code scope} open. */
+    private static <T> T whileAnotherSearchRefreshes(LuceneIndexer.Scope scope, Callable<T> search) throws Exception {
+        var refreshing = new CountDownLatch(1);
+        var mayRefresh = new CompletableFuture<Void>();
+        var manager = searcherManager(scope);
+        manager.addListener(new ReferenceManager.RefreshListener() {
+            @Override
+            public void beforeRefresh() {
+                refreshing.countDown();
+                mayRefresh.join();
+            }
+
+            @Override
+            public void afterRefresh(boolean didRefresh) { /* only the start of a refresh matters here */ }
+        });
+        var other = Thread.ofPlatform().start(() -> {
+            try {
+                manager.maybeRefresh();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+        var answer = new FutureTask<>(search);
+        var searcher = Thread.ofPlatform().unstarted(answer);
+        try {
+            assertTrue(refreshing.await(30, TimeUnit.SECONDS));
+            searcher.start();
+            AwaitFixture.await().until(() -> answer.isDone() || searcher.getState() == Thread.State.WAITING);
+        } finally {
+            mayRefresh.complete(null);
+        }
+        other.join();
+        return answer.get(30, TimeUnit.SECONDS);
+    }
+
+    private static SearcherManager searcherManager(LuceneIndexer.Scope scope) throws ReflectiveOperationException {
+        var accessor = LuceneIndexer.class.getDeclaredMethod("searcherManager", LuceneIndexer.Scope.class);
+        accessor.setAccessible(true);
+        return (SearcherManager) accessor.invoke(null, scope);
     }
 
     private static void closeWhileCommitting() throws Exception {

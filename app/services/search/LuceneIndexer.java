@@ -74,7 +74,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * <h2>Why a SearcherManager</h2>
  * Lucene's IndexReader is immutable per snapshot — writes are invisible
  * until a fresh reader is opened. SearcherManager handles the
- * reopen-on-search cadence (we call {@code maybeRefresh} on each query),
+ * reopen-on-search cadence (we call {@code maybeRefreshBlocking} on each query),
  * so callers always see the latest commits with near-real-time freshness
  * without managing reader lifecycles by hand.
  */
@@ -232,7 +232,7 @@ public final class LuceneIndexer {
 
     /**
      * Seconds between periodic background commits. Search visibility comes
-     * from {@code maybeRefresh} on the writer-NRT SearcherManager (sees
+     * from {@code maybeRefreshBlocking} on the writer-NRT SearcherManager (sees
      * in-RAM uncommitted segments), so per-write commit only bought
      * durability at the cost of an fsync on every entity hook. We relax
      * that to a periodic fsync cadence; the index is DERIVED from DB rows
@@ -516,7 +516,7 @@ public final class LuceneIndexer {
         try {
             writeLive(scope, id, () -> writer.updateDocument(idTerm(id), document(id, content, ownerKey, vector)));
             // No per-write commit: the write is searchable via the writer-NRT
-            // SearcherManager's maybeRefresh (called on every query). Durability
+            // SearcherManager's maybeRefreshBlocking (called on every query). Durability
             // comes from the periodic commit cadence plus close(), not an fsync
             // on every entity hook — see the COMMIT_INTERVAL_PROPERTY rationale.
             return true;
