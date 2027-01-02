@@ -125,7 +125,7 @@ public final class BackgroundProcesses {
         var entries = new ArrayList<Entry>();
         var whole = true;
         for (var agent : byWorkspace(agents).values()) {
-            var holders = holdersOf(outputFiles(workspaceOf(agent)));
+            var holders = holders(workspaceOf(agent));
             whole &= holders.whole();
             var held = holders.held();
             var listening = withListening
@@ -144,7 +144,7 @@ public final class BackgroundProcesses {
 
     /** Stops process {@code pid} and its descendants if it is one {@code agent}'s commands left running. */
     public static boolean stop(Agent agent, long pid) {
-        for (var h : holders(workspaceOf(agent))) {
+        for (var h : holders(workspaceOf(agent)).held()) {
             if (h.process().pid() == pid) {
                 terminate(h.process());
                 return true;
@@ -240,11 +240,18 @@ public final class BackgroundProcesses {
 
     /** Stops everything {@code workspace}'s commands left running, before the workspace goes with its agent. */
     public static void stopAll(Path workspace) {
-        for (var h : holders(workspace)) {
+        var holders = holders(workspace);
+        for (var h : holders.held()) {
             EventLogger.info("tool", null, null, "Stopped background process %d: its agent was deleted"
                     .formatted(h.process().pid()));
             terminate(h.process());
         }
+        if (!holders.whole()) warnMayBeLeftRunning(workspace, "agent");
+    }
+
+    private static void warnMayBeLeftRunning(Path workspace, String deleted) {
+        EventLogger.warn("tool", null, null, ("A background process may have been left running in %s: its %s was deleted, but"
+                + " lsof could not list every process there").formatted(workspace, deleted));
     }
 
     /** The pids of the processes, other than this JVM, holding exec output file {@code file}. */
@@ -262,28 +269,31 @@ public final class BackgroundProcesses {
         for (var workspace : Set.copyOf(workspaces)) {
             // Most deleted conversations never left anything running: skip lsof unless a file names one.
             if (outputFiles(workspace).stream().noneMatch(f -> startedIn(f, conversationIds))) continue;
-            for (var h : holders(workspace)) {
+            var holders = holders(workspace);
+            for (var h : holders.held()) {
                 if (startedIn(h.file(), conversationIds)) {
                     EventLogger.info("tool", null, null, "Stopped background process %d: its conversation was deleted"
                             .formatted(h.process().pid()));
                     terminate(h.process());
                 }
             }
+            if (!holders.whole()) warnMayBeLeftRunning(workspace, "conversation");
         }
     }
 
     /**
      * Stops processes past their lifetime, empties held output files past {@link #OUTPUT_FILE_CAP_BYTES} and
-     * deletes those nothing holds once unwritten for {@link #OUTPUT_RETENTION}.
+     * deletes those nothing holds once unwritten for {@link #OUTPUT_RETENTION}. Where lsof could not give its whole
+     * answer it deletes none: a file is the only way back to the process holding it.
      */
     public static void sweep(Collection<Agent> agents) {
         long hours = ConfigService.getLong(LIFETIME_KEY, DEFAULT_LIFETIME_HOURS);
         var now = AppClock.now();
         for (var agent : byWorkspace(agents).values()) {
             var workspace = workspaceOf(agent);
-            var held = holders(workspace);
+            var holders = holders(workspace);
             var heldNames = new HashSet<Path>();
-            for (var h : held) {
+            for (var h : holders.held()) {
                 heldNames.add(h.file().getFileName());
                 var started = h.process().info().startInstant().orElse(null);
                 if (hours > 0 && started != null && started.plus(Duration.ofHours(hours)).isBefore(now)) {
@@ -292,7 +302,8 @@ public final class BackgroundProcesses {
                     terminate(h.process());
                 }
             }
-            boundOutputFiles(workspace, heldNames, now.minus(OUTPUT_RETENTION));
+            // No file is older than Instant.MIN, so a partial answer deletes nothing.
+            boundOutputFiles(workspace, heldNames, holders.whole() ? now.minus(OUTPUT_RETENTION) : Instant.MIN);
         }
         pruneRecord();
     }
@@ -373,8 +384,8 @@ public final class BackgroundProcesses {
     }
 
     /** Every process but this JVM holding one of the output files in {@code workspace}. */
-    private static List<Held> holders(Path workspace) {
-        return holdersOf(outputFiles(workspace)).held();
+    private static Holders holders(Path workspace) {
+        return holdersOf(outputFiles(workspace));
     }
 
     private static Holders holdersOf(List<Path> files) {

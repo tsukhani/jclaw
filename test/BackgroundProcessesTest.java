@@ -7,12 +7,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import play.Play;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
 import services.BackgroundProcesses;
 import services.ConfigService;
+import services.EventLogger;
 import tools.ShellExecTool;
 import utils.AppClock;
 import utils.TestJvm;
@@ -26,6 +28,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -33,6 +36,7 @@ import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -47,6 +51,12 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
 
     /** Every command here ends in a background process that holds fd 3 until it is stopped, so any grace finds it. */
     private static final Duration LEFT_RUNNING_GRACE = Duration.ofMillis(50);
+
+    private static final Path NO_LSOF = Path.of("/nonexistent-jf1787/lsof");
+    /** What an lsof that answers nothing gets before it is cut off. */
+    private static final Duration SHORT_TIMEOUT = Duration.ofMillis(300);
+    /** What one that prints part of its answer and hangs gets: enough for a busy machine to start it. */
+    private static final Duration PARTIAL_ANSWER_TIMEOUT = Duration.ofSeconds(2);
 
     private ShellExecTool tool;
     private Agent agent;
@@ -68,7 +78,8 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
                 "sleep 4758", "sleep 4759", "sleep 4760", "sleep 4761", "sleep 4762", "sleep 4763", "sleep 4764",
                 "sleep 4765", "sleep 4766", "sleep 4767", "sleep 4768", "sleep 4769", "sleep 4770", "sleep 4775",
                 "sleep 4776", "sleep 4777", "sleep 4778", "sleep 4779", "sleep 4780", "sleep 4781",
-                "sleep 4782", "sleep 4783", "sleep 4784")
+                "sleep 4782", "sleep 4783", "sleep 4784", "sleep 4785", "sleep 4786", "sleep 4787", "sleep 4788",
+                "sleep 4789", "sleep 4810", "sleep 4811")
                 .forEach(ProcessHandle::destroyForcibly);
         ConfigService.delete(BackgroundProcesses.LIFETIME_KEY);
         ShellSandboxDefaults.reset();
@@ -199,6 +210,108 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         assertFalse(Files.exists(stale), "a stale file nothing holds is deleted");
         assertTrue(Files.exists(fresh), "a recent one is kept");
         assertTrue(Files.exists(agentsOwn), "a file exec did not name is never touched");
+    }
+
+    /** The output file is the only way back to its process, so a sweep that deletes it orphans the process for good. */
+    @Test
+    void theSweepKeepsTheStaleFileOfARunningProcessWhenLsofOutlastsItsTimeout(@TempDir Path dir) throws Exception {
+        assumeListedByLsof();
+        aStaleFileOfARunningProcessOutlivesASweepWith(lsofThatHangsAfter(dir, ""), "sleep 4785");
+    }
+
+    @Test
+    void theSweepKeepsTheStaleFileOfARunningProcessWhenLsofDoesNotStart() throws Exception {
+        assumeListedByLsof();
+        aStaleFileOfARunningProcessOutlivesASweepWith(NO_LSOF, "sleep 4786");
+    }
+
+    private void aStaleFileOfARunningProcessOutlivesASweepWith(Path lsof, String command) throws IOException {
+        execIn(1L, command + " & echo started");
+        var entry = awaitListed(command);
+        var output = Path.of(entry.outputFile());
+        Files.setLastModifiedTime(output, FileTime.from(Instant.now().minus(Duration.ofDays(3))));
+
+        withLsof(lsof, SHORT_TIMEOUT, () -> BackgroundProcesses.sweep(List.of(agent)));
+
+        assertTrue(Files.exists(output), "a file lsof could not answer for is kept");
+        assertEquals(List.of(entry), BackgroundProcesses.list(List.of(agent)), "its process is still listed");
+        assertTrue(BackgroundProcesses.stop(agent, entry.pid()), "and can be stopped");
+        awaitGone(command);
+    }
+
+    @Test
+    void aSweepWithACutOffAnswerStopsAndEmptiesWhatItNamesAndLeavesDeletingToTheNext(@TempDir Path dir) throws Exception {
+        assumeListedByLsof();
+        execIn(1L, "sleep 4787 & echo started");
+        var named = awaitListed("sleep 4787");
+        var output = Path.of(named.outputFile());
+        // Past the cap, sparse so it costs no disk.
+        try (var raf = new RandomAccessFile(output.toFile(), "rw")) {
+            raf.setLength(17L * 1024 * 1024);
+        }
+        var unheld = Files.writeString(output.resolveSibling(UUID.randomUUID() + ".log"), "old");
+        Files.setLastModifiedTime(unheld, FileTime.from(Instant.now().minus(Duration.ofDays(3))));
+
+        AppClock.runWith(Clock.fixed(named.started().plus(Duration.ofHours(25)), ZoneOffset.UTC),
+                () -> withLsof(lsofThatHangsAfter(dir, holderLines(named)), PARTIAL_ANSWER_TIMEOUT,
+                        () -> BackgroundProcesses.sweep(List.of(agent))));
+
+        awaitGone("sleep 4787");
+        assertEquals(0, Files.size(output), "a named file over the cap is emptied");
+        assertTrue(Files.exists(unheld), "one the answer does not name may be held, so it is kept");
+
+        BackgroundProcesses.sweep(List.of(agent));
+        assertFalse(Files.exists(unheld), "the next whole answer shows that nothing holds it");
+    }
+
+    @Test
+    void aStopWithACutOffAnswerStopsWhatItNamesAndWarnsOnceThatAProcessMayBeLeft(@TempDir Path dir) {
+        assumeListedByLsof();
+        var workspace = BackgroundProcesses.workspaceOf(AGENT);
+        execIn(5003L, "sleep 4788 & echo started");
+        var ofConversation = lsofThatHangsAfter(dir, holderLines(awaitListed("sleep 4788")));
+        assertEquals(List.of(mayBeLeftRunning(workspace, "conversation")),
+                warningsBeyondLsofs(() -> withLsof(ofConversation, PARTIAL_ANSWER_TIMEOUT,
+                        () -> BackgroundProcesses.stopForConversations(List.of(workspace), List.of(5003L)))));
+        awaitGone("sleep 4788");
+
+        execIn(null, "sleep 4789 & echo started");
+        var ofAgent = lsofThatHangsAfter(dir, holderLines(awaitListed("sleep 4789")));
+        assertEquals(List.of(mayBeLeftRunning(workspace, "agent")),
+                warningsBeyondLsofs(() -> withLsof(ofAgent, PARTIAL_ANSWER_TIMEOUT,
+                        () -> BackgroundProcesses.stopAll(workspace))));
+        awaitGone("sleep 4789");
+    }
+
+    @Test
+    void aStopWarnsOnceThatAProcessMayBeLeftWhenLsofDoesNotStart() {
+        assumeListedByLsof();
+        var workspace = BackgroundProcesses.workspaceOf(AGENT);
+        execIn(5004L, "sleep 4810 & echo started");
+        awaitListed("sleep 4810");
+
+        assertEquals(List.of(mayBeLeftRunning(workspace, "conversation")),
+                warningsBeyondLsofs(() -> withLsof(NO_LSOF, SHORT_TIMEOUT,
+                        () -> BackgroundProcesses.stopForConversations(List.of(workspace), List.of(5004L)))));
+        assertEquals(List.of(mayBeLeftRunning(workspace, "agent")),
+                warningsBeyondLsofs(() -> withLsof(NO_LSOF, SHORT_TIMEOUT,
+                        () -> BackgroundProcesses.stopAll(workspace))));
+        assertEquals(List.of(), warningsBeyondLsofs(() -> withLsof(NO_LSOF, SHORT_TIMEOUT,
+                () -> BackgroundProcesses.stopForConversations(List.of(workspace), List.of(5005L)))),
+                "a conversation no output file names left nothing running");
+    }
+
+    @Test
+    void aStopWithAWholeAnswerWarnsOfNothing() {
+        var workspace = BackgroundProcesses.workspaceOf(AGENT);
+        execIn(5006L, "sleep 4811 & echo started");
+        awaitListed("sleep 4811");
+
+        assertEquals(List.of(), warnings(() -> {
+            BackgroundProcesses.stopForConversations(List.of(workspace), List.of(5006L));
+            BackgroundProcesses.stopAll(workspace);
+        }));
+        awaitGone("sleep 4811");
     }
 
     @Test
@@ -501,6 +614,48 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
                         + " 00:00000000 00000000   501        0 555 1");
         assertEquals(Map.of("444", "[0:0:0:0:0:0:0:1]:9000", "555", "*:80"),
                 BackgroundProcesses.listeningSockets(v6));
+    }
+
+    private static void assumeListedByLsof() {
+        Assumptions.assumeFalse(System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("linux"),
+                "Linux lists from /proc");
+    }
+
+    private static void withLsof(Path lsof, Duration timeout, Runnable body) {
+        BackgroundProcesses.callWithLsofForTest(lsof, timeout, () -> {
+            body.run();
+            return null;
+        });
+    }
+
+    /** An lsof that prints {@code answer} and then outlasts any timeout here. */
+    private static Path lsofThatHangsAfter(Path dir, String answer) {
+        return assertDoesNotThrow(() -> {
+            var lsof = Files.writeString(dir.resolve("lsof-" + UUID.randomUUID()),
+                    "#!/bin/sh\nprintf '%s' '" + answer + "'\nexec sleep 30\n");
+            return Files.setPosixFilePermissions(lsof, PosixFilePermissions.fromString("rwx------"));
+        });
+    }
+
+    /** lsof's field output for the process and output file of {@code entry}. */
+    private static String holderLines(BackgroundProcesses.Entry entry) {
+        return "p" + entry.pid() + "\nf" + BackgroundProcesses.HELD_FD + "\nn" + entry.outputFile() + "\n";
+    }
+
+    private static String mayBeLeftRunning(Path workspace, String deleted) {
+        return "A background process may have been left running in %s: its %s was deleted, but lsof could not list every process there"
+                .formatted(workspace, deleted);
+    }
+
+    private static List<String> warnings(Runnable body) {
+        return EventLogger.captureForTest(body).stream()
+                .filter(e -> "WARN".equals(e.level())).map(EventLogger.Captured::message).toList();
+    }
+
+    /** What {@code body} warns of, less the line lsof's own failure logs. */
+    private static List<String> warningsBeyondLsofs(Runnable body) {
+        return warnings(body).stream()
+                .filter(m -> !m.startsWith("lsof did not finish") && !m.startsWith("Could not run lsof")).toList();
     }
 
     /** Puts a link to {@code folder} in place of the agent's workspace. */
