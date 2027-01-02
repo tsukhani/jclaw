@@ -72,7 +72,7 @@ onMounted(() => {
 })
 onUnmounted(() => clearInterval(timer))
 
-const { pause, resume, stop, runAgain, remove, actionError, busy } = useScrapeJobActions(() => refresh())
+const { pause, resume, stop, runAgain, remove, actionError, busy } = useScrapeJobActions(() => refresh(), () => refresh())
 </script>
 
 <template>

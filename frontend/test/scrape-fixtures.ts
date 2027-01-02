@@ -32,6 +32,8 @@ export interface ScrapeServer {
   refusal: { status: number, code: string, message: string } | null
   /** Set to let a listing of the versions fail. */
   versionsFail: boolean
+  /** Set to answer no move before it resolves. */
+  held: Promise<void> | null
 }
 
 export function scrapeJob(server: ScrapeServer): ScrapeJob {
@@ -55,7 +57,7 @@ export function endRun(server: ScrapeServer, state: ScrapeVersion['state'], extr
 
 /** Serves `/api/scrape-jobs/{id}` and what is under it, each page named after its version and index. */
 export function serveScrape(versions: ScrapeVersion[], run: Run = versions.toSorted((a, b) => b.number - a.number)[0]!, id = 7): ScrapeServer {
-  const server: ScrapeServer = { id, versions, run, writes: [], listings: [], refusal: null, versionsFail: false }
+  const server: ScrapeServer = { id, versions, run, writes: [], listings: [], refusal: null, versionsFail: false, held: null }
   const at = `/api/scrape-jobs/${id}`
 
   /** The refusal set for this write, sent as its answer; null for one to carry out. */
@@ -97,6 +99,7 @@ export function serveScrape(versions: ScrapeVersion[], run: Run = versions.toSor
     registerEndpoint(`${at}/versions/${number}/move`, { method: 'POST', handler: async (event: H3Event) => {
       const body = await readBody(event) as ScrapeVersionMove
       server.writes.push([`POST ${at}/versions/${number}/move`, body])
+      await server.held
       const refusal = refused(event)
       if (refusal) return refusal
       const held = server.versions.find(version => version.number === number)!

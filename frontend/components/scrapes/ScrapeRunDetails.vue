@@ -20,7 +20,8 @@ const extractFields = computed(() => Object.entries(props.run.options.extract ??
   >
     <h2
       id="scrape-run-heading"
-      class="text-sm font-medium text-fg-strong mb-3"
+      tabindex="-1"
+      class="text-sm font-medium text-fg-strong mb-3 outline-offset-4"
     >
       {{ heading }}<span
         v-if="latest"

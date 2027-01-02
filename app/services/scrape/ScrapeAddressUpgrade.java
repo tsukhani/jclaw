@@ -76,11 +76,15 @@ public final class ScrapeAddressUpgrade {
         var kept = jobs.stream().filter(job -> !job.state.terminal()).reduce((_, newer) -> newer)
                 .orElseGet(jobs::getLast);
         var others = jobs.stream().filter(job -> !job.equals(kept)).toList();
+        // Ahead of giving them any: one from before versions has no latest to lose.
+        var hadOne = ScrapeVersions.latestOf(others.stream().map(job -> job.id).toList()).keySet();
         others.forEach(ScrapeAddressUpgrade::endUnfinished);
         var order = new ArrayList<ScrapeJobVersion>();
         for (var job : jobs) ScrapeVersions.insert(order, versionsOf(job));
         if (!others.isEmpty()) merge(others, kept, order);
         ScrapeVersions.place(order);
+        others.stream().filter(job -> hadOne.contains(job.id)).forEach(job -> ScrapeVersions.latestChanged(job, null));
+        if (!order.isEmpty()) ScrapeVersions.latestChanged(kept, order.getFirst());
         kept.askedAt = kept.askedAt();
         kept.addressHash = address.hash();
         kept.save();
@@ -126,9 +130,12 @@ public final class ScrapeAddressUpgrade {
     private static void move(ScrapeJob from, ScrapeJob to, int by) {
         JPA.em().createQuery("UPDATE ScrapeJobPage p SET p.job = :to, p.runNumber = p.runNumber + :by WHERE p.job = :from")
                 .setParameter("to", to).setParameter("by", by).setParameter("from", from).executeUpdate();
-        JPA.em().createQuery("UPDATE ScrapeJobVersion v SET v.job = :to, v.number = v.number + :by, "
+        // By way of negative numbers: PostgreSQL checks the unique key row by row, so 1 could not become 2 before 2 has moved.
+        JPA.em().createQuery("UPDATE ScrapeJobVersion v SET v.job = :to, v.number = -(v.number + :by), "
                         + "v.formerJobId = COALESCE(v.formerJobId, :former) WHERE v.job = :from")
                 .setParameter("to", to).setParameter("by", by).setParameter("from", from)
                 .setParameter("former", from.equals(to) ? null : from.id).executeUpdate();
+        JPA.em().createQuery("UPDATE ScrapeJobVersion v SET v.number = -v.number WHERE v.job = :to AND v.number < 0")
+                .setParameter("to", to).executeUpdate();
     }
 }

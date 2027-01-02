@@ -383,11 +383,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
                         plan == null ? "" : " through the DataImpulse " + DataImpulsePlans.label(plan) + " plan"));
         if (asked.answer() == ScrapeJobService.Answer.RUNS_AGAIN) {
             text.append("This agent already had that scrape, so it reads the site afresh as version %d. "
-                    .formatted(job.runNumber));
-            if (asked.latest() != null) {
-                text.append("Until it finishes, version %d in the workspace folder '%s' stays the latest. "
-                        .formatted(asked.latest().number, asked.latest().folder));
-            }
+                    .formatted(job.runNumber)).append(latestMeanwhile(asked));
         }
         text.append("It keeps running after this turn. Each page is written to the workspace folder '%s' as it is read, "
                 .formatted(job.folder()));
@@ -401,7 +397,16 @@ public class WebScrapeTool implements ToolRegistry.Tool {
         return ("Nothing was started: this agent already has background scrape job %d for %s, which %s, with %d pages "
                 + "read so far. Its pages are in the workspace folder '%s'. ")
                         .formatted(job.id, job.url, standing(job.state), job.pagesRead, job.folder())
+                + latestMeanwhile(asked)
                 + whoIsTold(asked.conversation() != null && asked.conversation().equals(conversationId), conversationId);
+    }
+
+    /** The version to read while the run that {@code asked} names is not the latest; empty when it is, or none is. */
+    private static String latestMeanwhile(ScrapeJobService.Asked asked) {
+        var latest = asked.latest();
+        if (latest == null || latest.number == asked.job().runNumber) return "";
+        return "%s %d in the workspace folder '%s' stays the latest. ".formatted(
+                asked.job().state.terminal() ? "Version" : "Until it finishes, version", latest.number, latest.folder);
     }
 
     private static String standing(ScrapeJob.State state) {

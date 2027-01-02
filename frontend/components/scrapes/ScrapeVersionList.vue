@@ -38,7 +38,6 @@ useEventListener(list, 'keydown', (e: KeyboardEvent) => {
   const row = (e.target as HTMLElement).closest<HTMLElement>('[data-row]')
   if (!row) return
   e.preventDefault()
-  e.stopPropagation()
   emit('move', Number(row.dataset.row), e.key === 'ArrowUp' ? 'up' : 'down')
 }, { capture: true })
 

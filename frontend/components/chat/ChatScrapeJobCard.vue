@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { GlobeAltIcon } from '@heroicons/vue/24/outline'
 import type { ScrapeJob, ScrapeJobRef, ScrapeRun, ScrapeVersion } from '~/types/api'
-import { isActive, isEnded, lastRun, scrapeSite } from '~/utils/scrape-job'
+import { isActive, isBesideVersions, isEnded, lastRun, scrapeSite } from '~/utils/scrape-job'
 import ScrapeJobProgress from '~/components/scrapes/ScrapeJobProgress.vue'
 import ScrapeJobStateBadge from '~/components/scrapes/ScrapeJobStateBadge.vue'
 
@@ -23,7 +23,7 @@ async function load() {
     const job = await $fetch<ScrapeJob>(`/api/scrape-jobs/${props.jobRef.id}`)
     const found = await runOf(job)
     run.value = found
-    gone.value = found ? '' : 'The scrape has run again since. This run left no version, or its version was deleted.'
+    gone.value = found ? '' : whyGone(job)
     const earlier = found != null && job.latest != null && found.number !== job.latest.number && isEnded(found.state)
     link.value = `/scrapes/${job.id}${earlier ? `?version=${found.number}` : ''}`
   }
@@ -36,11 +36,22 @@ async function load() {
   }
 }
 
-/** Told by its folder, which stays a run's own where an upgrade numbers the versions anew. */
+/**
+ * Told by its folder, which stays a run's own where an upgrade numbers the versions anew. The scrape goes on telling of
+ * its last run after that run's version was deleted, so one that left a version is looked up among them.
+ */
 async function runOf(job: ScrapeJob): Promise<ScrapeRun | null> {
-  if (job.folder === props.jobRef.folder) return lastRun(job)
+  const { folder } = props.jobRef
+  if (job.folder === folder && (!job.latest || isBesideVersions(job))) return lastRun(job)
+  if (job.latest?.folder === folder) return job.latest
   const versions = await $fetch<ScrapeVersion[]>(`/api/scrape-jobs/${job.id}/versions`)
-  return versions.find(version => version.folder === props.jobRef.folder) ?? null
+  return versions.find(version => version.folder === folder) ?? null
+}
+
+function whyGone(job: ScrapeJob): string {
+  return job.folder === props.jobRef.folder
+    ? 'The version this run left was deleted.'
+    : 'The scrape has run again since. This run left no version, or its version was deleted.'
 }
 
 let timer: ReturnType<typeof setInterval> | undefined

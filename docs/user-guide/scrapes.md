@@ -54,11 +54,11 @@ If JClaw stops while a scrape runs, the scrape continues when JClaw is back.
 
 ## Run a scrape again
 
-When a website has changed, press **Run again** on the Scrapes page or on the scrape's own page. It is there once the scrape has finished, failed or been stopped. The scrape reads every page again, with the options of its last run.
+When a website has changed, press **Run again** on the Scrapes page or on the scrape's own page. It is there once the scrape has finished, failed or been stopped. The scrape then reads every page again.
 
 Each run that reads at least one page is kept as a **version**. Nothing you read before is lost. Open a scrape to see its versions, and select one to read its pages.
 
-The version at the top of the list is the **latest version**. It is the one that opens first and the one your agent uses.
+The version at the top of the list is the **latest version**. It is the one that opens first and the one your agent uses. **Run again** uses the options of the latest version.
 
 - While a new run goes on, the latest version stays as it is. **Show its pages so far** opens the pages of the new run.
 - When the run finishes, it becomes the latest version.

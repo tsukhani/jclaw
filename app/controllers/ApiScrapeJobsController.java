@@ -494,7 +494,9 @@ public class ApiScrapeJobsController extends Controller {
     private static Run requireRun(ScrapeJob job, @Nullable Integer number) {
         var version = number == null ? ScrapeVersions.latest(job.id) : ScrapeVersions.numbered(job.id, number);
         if (version != null) return new Run(version.number, version.folder, version.options);
-        if (number == null || number == job.runNumber) return new Run(job.runNumber, job.folder(), job.options);
+        if (number == null || (number == job.runNumber && ScrapeVersions.opensWithoutOne(job))) {
+            return new Run(job.runNumber, job.folder(), job.options);
+        }
         noVersion(job.id, number);
         throw ApiResponses.unreachable();
     }

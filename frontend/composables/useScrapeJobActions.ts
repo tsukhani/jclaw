@@ -15,11 +15,23 @@ function kept(job: ScrapeJob): string {
  * stopping and deleting are confirmed inside the page first.
  *
  * @param onChanged called with the job as the server returns it after an action, or null once it is deleted
+ * @param reread called when an action does not fit the state the job is in now, which the page then shows out of date
  */
-export function useScrapeJobActions(onChanged: (job: ScrapeJob | null, id: number) => void | Promise<void>) {
+export function useScrapeJobActions(
+  onChanged: (job: ScrapeJob | null, id: number) => void | Promise<void>,
+  reread: () => Promise<void>,
+) {
   const { saveError: actionError, attempt } = useSaveAttempt()
   const { confirm } = useConfirm()
   const busy = ref<number | null>(null)
+
+  /** Ends an action: shows the job as it left it, or as it is where it was refused for the state the job is in. */
+  async function settle(ok: boolean, updated: ScrapeJob | null, id: number): Promise<boolean> {
+    busy.value = null
+    if (ok) await onChanged(updated, id)
+    else if (actionError.value?.status === 409) await reread()
+    return ok
+  }
 
   /** POST one of the job's actions; the server answers with the job as it now is. */
   async function post(job: ScrapeJob, action: 'pause' | 'resume' | 'cancel' | 'run'): Promise<boolean> {
@@ -28,9 +40,7 @@ export function useScrapeJobActions(onChanged: (job: ScrapeJob | null, id: numbe
     const ok = await attempt(async () => {
       updated = await $fetch<ScrapeJob>(`/api/scrape-jobs/${job.id}/${action}`, { method: 'POST' })
     })
-    busy.value = null
-    if (ok) await onChanged(updated, job.id)
-    return ok
+    return settle(ok, updated, job.id)
   }
 
   const pause = (job: ScrapeJob) => post(job, 'pause')
@@ -59,10 +69,7 @@ export function useScrapeJobActions(onChanged: (job: ScrapeJob | null, id: numbe
     })
     if (!confirmed) return false
     busy.value = job.id
-    const ok = await attempt(() => $fetch(`/api/scrape-jobs/${job.id}`, { method: 'DELETE' }))
-    busy.value = null
-    if (ok) await onChanged(null, job.id)
-    return ok
+    return settle(await attempt(() => $fetch(`/api/scrape-jobs/${job.id}`, { method: 'DELETE' })), null, job.id)
   }
 
   return { pause, resume, stop, runAgain, remove, actionError, busy }

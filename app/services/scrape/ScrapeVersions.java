@@ -22,8 +22,9 @@ import java.util.stream.IntStream;
  * The versions of a scrape (JF-1829): one for each ended run that read a page, in an order the operator can change. The
  * one at the top is the latest, which the scrape's page, its download and its agent get.
  *
- * <p>{@link #latest} alone says which that is, and {@link #latestChanged} is called whenever it changes. Every change
- * first locks the scrape's row and then reads the versions, so two at once follow each other.
+ * <p>{@link #latest} alone says which that is, and {@link #latestChanged} is called whenever it changes, by an upgrade
+ * and the deletion of a scrape too. Only deleting an agent goes past it: the database takes that agent's scrapes. Every
+ * change first locks the scrape's row and then reads the versions, so two at once follow each other.
  */
 public final class ScrapeVersions {
 
@@ -84,6 +85,14 @@ public final class ScrapeVersions {
         return job.state.terminal() && job.pagesFetched > 0;
     }
 
+    /**
+     * Whether the last run of {@code job}, in no version, can still be opened by its number: it has not ended, it read
+     * nothing, or an upgrade could not give it its version. One whose version was deleted cannot, and leaves another.
+     */
+    public static boolean opensWithoutOne(ScrapeJob job) {
+        return !leavesOne(job) || latest(job.id) == null;
+    }
+
     /** Puts {@code newer}, in their own order, on top when the first of them finished, else just below the top. */
     static void insert(List<ScrapeJobVersion> order, List<ScrapeJobVersion> newer) {
         if (newer.isEmpty()) return;
@@ -138,6 +147,14 @@ public final class ScrapeVersions {
         return DeleteResult.DELETED;
     }
 
+    /** Deletes the versions of a scrape that is being deleted, with their pages. Their files are left to the caller. */
+    static void deleteAll(ScrapeJob job) {
+        boolean hadOne = latest(job.id) != null;
+        ScrapeJobPage.delete("job = ?1", job);
+        ScrapeJobVersion.delete("job = ?1", job);
+        if (hadOne) latestChanged(job, null);
+    }
+
     private static @Nullable ScrapeJobVersion withNumber(List<ScrapeJobVersion> order, int number) {
         return order.stream().filter(version -> version.number == number).findFirst().orElse(null);
     }
@@ -170,9 +187,13 @@ public final class ScrapeVersions {
         });
     }
 
-    /** Called for every change of a scrape's latest version, in the transaction that makes it. */
-    private static void latestChanged(ScrapeJob job, ScrapeJobVersion latest) {
-        EventLogger.info(ScrapeJobService.EVENT_CATEGORY, job.agent.name, null,
-                "Scrape job %d: version %d is the latest".formatted(job.id, latest.number));
+    /**
+     * Called for every change of a scrape's latest version, in the transaction that makes it.
+     *
+     * @param latest null when {@code job} has none any more: it is being deleted, or an upgrade put it into another
+     */
+    static void latestChanged(ScrapeJob job, @Nullable ScrapeJobVersion latest) {
+        var now = latest == null ? "it has no version any more" : "version %d is the latest".formatted(latest.number);
+        EventLogger.info(ScrapeJobService.EVENT_CATEGORY, job.agent.name, null, "Scrape job %d: %s".formatted(job.id, now));
     }
 }

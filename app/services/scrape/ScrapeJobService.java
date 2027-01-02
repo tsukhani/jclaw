@@ -239,6 +239,8 @@ public final class ScrapeJobService {
                 if (!ScrapeAddress.same(job.url, request.url().toString())) {
                     throw new IllegalArgumentException("Scrape job %d is of another address".formatted(id));
                 }
+                // One an upgrade could not give its version: its pages are no failed run's to clear.
+                if (ScrapeVersions.latest(id) == null) ScrapeVersions.keep(job);
                 clearUnkept(job);
                 job.url = request.url().toString();
                 job.runNumber++;
@@ -339,7 +341,7 @@ public final class ScrapeJobService {
         dispatch();
     }
 
-    /** Start waiting jobs, oldest first, until every slot is taken. */
+    /** Start waiting jobs, the one asked for first ahead, until every slot is taken. */
     public static void dispatch() {
         synchronized (LOCK) {
             int room = WebScrapeSettings.jobMaxConcurrent() - ACTIVE.size();
@@ -380,7 +382,8 @@ public final class ScrapeJobService {
     }
 
     private static List<Long> idsIn(ScrapeJob.State state) {
-        List<ScrapeJob> jobs = ScrapeJob.find("state = ?1 ORDER BY id", state).fetch();
+        // Not by id alone: a job that runs again keeps its id, and would pass those asked for before it.
+        List<ScrapeJob> jobs = ScrapeJob.find("state = ?1 ORDER BY COALESCE(askedAt, createdAt), id", state).fetch();
         return jobs.stream().map(job -> job.id).toList();
     }
 
@@ -520,8 +523,7 @@ public final class ScrapeJobService {
                 // The versions an upgrade took from other jobs still have those jobs' folders.
                 var folders = new LinkedHashSet<>(List.of(ScrapeJobFiles.folder(id)));
                 ScrapeVersions.inOrder(id).forEach(version -> folders.add(version.folder));
-                ScrapeJobPage.delete("job = ?1", job);
-                ScrapeJobVersion.delete("job = ?1", job);
+                ScrapeVersions.deleteAll(job);
                 job.delete();
                 COLLABORATORS.remove(id);
                 Tx.afterCommit(() -> folders.forEach(folder -> ScrapeJobFiles.deleteFolder(agentName, folder)));

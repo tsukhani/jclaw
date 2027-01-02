@@ -5,6 +5,7 @@ import models.ScrapeJobVersion;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import services.AgentService;
+import services.EventLogger;
 import services.Tx;
 import services.scrape.ScrapeAddress;
 import services.scrape.ScrapeAddressUpgrade;
@@ -18,6 +19,7 @@ import utils.AppClock;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.IntStream;
 
@@ -32,7 +34,8 @@ class ScrapeAddressUpgradeTest extends ScrapeJobUnitTest {
         var agent = agent("su-one");
         var id = old(agent, SITE, ScrapeJob.State.SUCCEEDED, 2);
 
-        assertEquals(new Result(1, 0), ScrapeAddressUpgrade.run());
+        assertEquals(List.of("Scrape job %d: version 1 is the latest".formatted(id)),
+                upgradeSays(new Result(1, 0), id));
 
         ScrapeJob job = Tx.run(() -> ScrapeJob.findById(id));
         assertEquals(ScrapeAddress.hash(SITE), job.addressHash);
@@ -152,13 +155,44 @@ class ScrapeAddressUpgradeTest extends ScrapeJobUnitTest {
         Tx.run(() -> ScrapeVersions.move(keyed, 1, 0, List.of(2L, 1L)));
         var later = old(agent, SITE, ScrapeJob.State.SUCCEEDED, 1);
 
-        assertEquals(new Result(1, 1), ScrapeAddressUpgrade.run());
+        assertEquals(List.of("Scrape job %d: it has no version any more".formatted(keyed),
+                "Scrape job %d: version 3 is the latest".formatted(later)), upgradeSays(new Result(1, 1), keyed, later));
 
         assertEquals(List.of(later), scrapesOf(agent));
         assertEquals(List.of("3 SUCCEEDED 1 scrapes/%d null".formatted(later),
                 "1 SUCCEEDED 1 scrapes/%d/v1 %d".formatted(keyed, keyed),
                 "2 SUCCEEDED 1 scrapes/%d/v2 %d".formatted(keyed, keyed)), versions(later), "the operator's order is kept");
         assertEquals(ScrapeAddress.hash(SITE), Tx.run(() -> ScrapeJob.<ScrapeJob>findById(later).addressHash));
+    }
+
+    @Test
+    void aScrapeThatHasSeveralVersionsAndGoesOnTakesThoseOfOneAnEarlierReleaseAdded() {
+        var agent = agent("su-back-paused");
+        var keyed = submit(agent, null, SITE, crawler(null, fetched(SITE, "# First")), NO_TURN);
+        awaitEnd(keyed);
+        for (var heading : List.of("# Second", "# Third")) {
+            Tx.run(() -> ScrapeJobService.runAgainForTest(keyed, null, request(SITE), false,
+                    crawler(null, fetched(SITE, heading)), NO_TURN));
+            awaitEnd(keyed);
+        }
+        Tx.run(() -> {
+            ScrapeJob job = ScrapeJob.findById(keyed);
+            job.runNumber = 4;
+            job.folder = "scrapes/%d/v4".formatted(keyed);
+            job.state = ScrapeJob.State.PAUSED;
+            job.save();
+        });
+        var later = old(agent, SITE, ScrapeJob.State.SUCCEEDED, 1);
+
+        assertEquals(new Result(1, 1), ScrapeAddressUpgrade.run());
+
+        assertEquals(List.of(keyed), scrapesOf(agent));
+        assertEquals(List.of("1 SUCCEEDED 1 scrapes/%d %d".formatted(later, later),
+                "4 SUCCEEDED 1 scrapes/%d/v3 null".formatted(keyed), "3 SUCCEEDED 1 scrapes/%d/v2 null".formatted(keyed),
+                "2 SUCCEEDED 1 scrapes/%d/v1 null".formatted(keyed)), versions(keyed));
+        assertEquals(List.of("1 scrapes/%d/0001.md".formatted(later), "2 scrapes/%d/v1/0001.md".formatted(keyed),
+                "3 scrapes/%d/v2/0001.md".formatted(keyed), "4 scrapes/%d/v3/0001.md".formatted(keyed)), pagesIn(keyed));
+        assertEquals(5, (int) Tx.run(() -> ScrapeJob.<ScrapeJob>findById(keyed).runNumber));
     }
 
     @Test
@@ -194,6 +228,14 @@ class ScrapeAddressUpgradeTest extends ScrapeJobUnitTest {
         assertEquals("3 SUCCEEDED 1 scrapes/%1$d/v3 null".formatted(id), versions(id).getFirst());
         assertEquals("# New", read(agent, "scrapes/%d/v3/0001.md".formatted(id)));
         assertEquals("# Old 1", read(agent, "scrapes/%d/0001.md".formatted(id)));
+    }
+
+    /** What the upgrade logs of the latest version of {@code ids}. */
+    private static List<String> upgradeSays(Result expected, Long... ids) {
+        var of = Arrays.stream(ids).map("Scrape job %d: "::formatted).toList();
+        return EventLogger.captureMatchingForTest(e -> of.stream().anyMatch(e.message()::startsWith),
+                _ -> assertEquals(expected, ScrapeAddressUpgrade.run()))
+                .stream().map(EventLogger.Captured::message).toList();
     }
 
     /** A scrape as a JClaw from before versions left it: no address hash, no folder, its files in {@code scrapes/ID/}. */

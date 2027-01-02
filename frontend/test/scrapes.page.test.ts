@@ -138,6 +138,23 @@ describe('Scrapes page', () => {
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Pause the scrape of site3.test/docs')
   })
 
+  it('reads the list again after a refusal for the state a scrape is in now, and keeps the refusal shown (JF-1829)', async () => {
+    let listed = job(3, 'SUCCEEDED')
+    registerEndpoint('/api/scrape-jobs', (event: H3Event) => listing(listed)(event))
+    registerEndpoint('/api/scrape-jobs/3/run', { method: 'POST', handler: (event: H3Event) => {
+      listed = job(3, 'RUNNING', { runNumber: 2, versionCount: 1 })
+      setResponseStatus(event, 409)
+      return { type: 'error', code: 'conflict', message: 'Scrape job 3 has not ended (RUNNING).', template: null }
+    } })
+
+    const page = await mountSuspended(Scrapes)
+    await until(() => hasRow(page, 3))
+    await page.find('button[aria-label="Run again the scrape of site3.test/docs"]').trigger('click')
+    await until(() => textOf(page, '[data-testid="scrape-row-3"]').includes('Running'))
+
+    expect(page.find('[data-testid="api-error"]').text()).toBe('Scrape job 3 has not ended (RUNNING).')
+  })
+
   it('sends one request for a button pressed twice', async () => {
     let calls = 0
     let answer = () => {}

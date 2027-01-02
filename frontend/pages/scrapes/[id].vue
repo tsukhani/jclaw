@@ -161,7 +161,7 @@ const { pause, resume, stop, runAgain, remove, actionError, busy } = useScrapeJo
   await show(updated)
   if (again) say(`The scrape runs again, as version ${updated.runNumber}.`)
   await loadNewPages()
-})
+}, reload)
 
 const { confirm } = useConfirm()
 
@@ -309,7 +309,7 @@ watch(() => shown.value?.number, () => loadNewPages())
         class="mb-4"
       />
       <p
-        v-if="named != null && named !== shown.number"
+        v-if="named != null && named !== shown.number && !versionsError"
         class="text-sm text-fg-primary mb-4"
         data-testid="scrape-version-missing"
       >

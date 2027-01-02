@@ -5,10 +5,18 @@ import ScrapeRunStatus from '~/components/scrapes/ScrapeRunStatus.vue'
 
 /** The last run while no version holds it and the latest version's pages are the ones listed (JF-1829). */
 defineProps<{ run: ScrapeRun, latest: ScrapeVersion, url: string }>()
+
+// Its link opens the run in place of this card, which takes the focus with it (WCAG 2.4.3): that run's heading gets it.
+const card = ref<HTMLElement | null>(null)
+onBeforeUnmount(() => {
+  if (!card.value?.contains(document.activeElement)) return
+  void nextTick(() => document.getElementById('scrape-run-heading')?.focus())
+})
 </script>
 
 <template>
   <section
+    ref="card"
     class="bg-surface-elevated border border-border p-4 mb-4 text-sm"
     aria-labelledby="scrape-beside-heading"
     data-testid="scrape-run-beside"

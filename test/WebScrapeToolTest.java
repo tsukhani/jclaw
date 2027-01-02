@@ -673,6 +673,38 @@ class WebScrapeToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void askingForAnAddressWhoseNextRunHasNotEndedAlsoNamesTheLatestVersion() throws Exception {
+        routes.put("https://site.test/", page("Home"));
+        var name = "scrapebglatest" + (System.nanoTime() % 1_000_000);
+        var agent = SeparateTx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        try {
+            var json = "{\"url\": \"https://site.test/\", \"maxDepth\": 0, \"background\": true}";
+            var id = jobId(call(true, null, json, agent));
+            assertEquals(ScrapeJob.State.SUCCEEDED, awaitTerminal(id));
+            SeparateTx.run(() -> {
+                ScrapeJob job = ScrapeJob.findById(id);
+                job.runNumber = 2;
+                job.folder = "scrapes/%d/v2".formatted(id);
+                job.pagesRead = 0;
+                job.state = ScrapeJob.State.INTERRUPTED;
+                return job.save();
+            });
+
+            assertEquals(("Nothing was started: this agent already has background scrape job %1$d for https://site.test/, "
+                    + "which was interrupted and goes on once it is resumed, with 0 pages read so far. Its pages are in the "
+                    + "workspace folder 'scrapes/%1$d/v2'. Until it finishes, version 1 in the workspace folder "
+                    + "'scrapes/%1$d/v1' stays the latest. No conversation will be told when it finishes; read the folder "
+                    + "later.").formatted(id), call(true, null, json, agent).text());
+        } finally {
+            SeparateTx.run(() -> {
+                AgentService.delete(Agent.findById(agent.id));
+                return null;
+            });
+            deleteTree(AgentService.workspacePath(name));
+        }
+    }
+
+    @Test
     void askingForAnAddressWhoseJobHasNotEndedPointsToIt() throws Exception {
         var held = twoLevelSite();
         var name = "scrapebglive" + (System.nanoTime() % 1_000_000);

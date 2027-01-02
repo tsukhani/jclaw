@@ -145,6 +145,24 @@ describe('chat scrape job card', () => {
       expect(gone.find('a').attributes('href')).toBe('/scrapes/44')
     })
 
+    it('says that its version was deleted when its run is still the scrape\'s last', async () => {
+      serveScrape([scrapeVersion(1)], scrapeVersion(2), 47)
+      const gone = await card(47, 'scrapes/7/v2')
+      await until(() => gone.text().includes('deleted'))
+
+      expect(gone.text()).toBe('Scraped docs.example.testThe version this run left was deleted. Open scrape of docs.example.test')
+      expect(gone.find('a').attributes('href')).toBe('/scrapes/47')
+    })
+
+    it('shows a last run that read no page as it ended', async () => {
+      serveScrape([scrapeVersion(1)], { ...scrapeVersion(2), state: 'FAILED', pagesRead: 1, pagesFetched: 0, pagesDiscovered: 1 }, 48)
+      const failed = await card(48, 'scrapes/7/v2')
+      await until(() => failed.text().includes('Failed'))
+
+      expect(failed.text()).toBe('Scraped docs.example.test, version 21 / 1Failed Open scrape of docs.example.test')
+      expect(failed.find('a').attributes('href')).toBe('/scrapes/48?version=2')
+    })
+
     it('opens the scrape that an upgrade put its own into, at its version', async () => {
       serveScrape([scrapeVersion(3), scrapeVersion(1, { folder: 'scrapes/45', formerId: 45 })], undefined, 45).id = 46
       serveScrape([scrapeVersion(3), scrapeVersion(1, { folder: 'scrapes/45', formerId: 45 })], undefined, 46)

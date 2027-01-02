@@ -119,6 +119,34 @@ describe('which version the page shows', () => {
     expect(shown(view)).toEqual(shows(3, true))
   })
 
+  it('does not say so while the versions could not be read, and opens it once they are', async () => {
+    server.versionsFail = true
+    const view = await open('/scrapes/7?version=1')
+
+    expect(view.find('[data-testid="api-error"] p').text()).toBe('Could not load the versions')
+    expect(view.find('[data-testid="scrape-version-missing"]').exists()).toBe(false)
+
+    server.versionsFail = false
+    await button(view, 'Retry').trigger('click')
+    await until(() => shown(view)[2] === 'https://docs.example.test/of-v1')
+    expect(shown(view)).toEqual(shows(1))
+  })
+
+  it('leaves no page of the version before beside the pages of the one it opens', async () => {
+    registerEndpoint('/api/scrape-jobs/7/pages/301/content', () => (
+      { id: 301, url: 'https://docs.example.test/of-v3', format: 'text', content: 'What version 3 read' }))
+    const view = await open()
+    const panel = () => words(view, '[aria-label="Page content"]')
+    await view.find('[data-testid="scrape-page-1"]').trigger('click')
+    await until(() => panel().includes('What version 3 read'))
+
+    await follow(row(view, 1).find('a'))
+    await until(() => shown(view)[2] === 'https://docs.example.test/of-v1')
+
+    expect(panel()).toBe('Select a page to read what the scrape kept of it.')
+    expect(view.find('[data-testid="scrape-page-1"]').attributes('aria-pressed')).toBe('false')
+  })
+
   it('takes the address of a scrape that went into another to that one, at its own version', async () => {
     server = serveScrape([scrapeVersion(3), scrapeVersion(2, { formerId: 53 })], undefined, 53)
     server.id = 7
@@ -242,6 +270,36 @@ describe('moving a version', () => {
     await link.trigger('keydown', { key: 'ArrowDown', altKey: true })
     await until(() => server.writes.length === 3)
     expect(server.writes.at(-1)).toEqual([MOVE(1), { to: 1, order: [1, 3, 2] }])
+  })
+
+  it('is not sent before the one ahead of it is answered', async () => {
+    const view = await open()
+    let answer = () => {}
+    server.held = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const link = row(view, 1).find('a')
+
+    await link.trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await link.trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await until(() => server.writes.length === 1)
+    await settle()
+    expect(server.writes).toEqual([[MOVE(1), { to: 1, order: [3, 2, 1] }]])
+
+    answer()
+    await until(() => server.writes.length === 2)
+    expect(server.writes[1]).toEqual([MOVE(1), { to: 0, order: [3, 1, 2] }])
+  })
+
+  it('goes down with Alt and the arrow on its handle, which opens no menu', async () => {
+    const view = await open()
+
+    await handle(view, 3).trigger('keydown', { key: 'ArrowDown', altKey: true })
+    await until(() => server.writes.length === 1)
+    await settle()
+
+    expect(order(view)).toEqual([2, 3, 1])
+    expect(menu()).toBeNull()
   })
 
   it('sends nothing for a move past either end, or for an arrow without Alt', async () => {
@@ -434,9 +492,12 @@ describe('running a scrape again', () => {
     server = serveScrape([scrapeVersion(3)], { ...scrapeVersion(4, { combinedFile: null }), state: 'RUNNING' })
     const view = await open()
 
-    await follow(view.find('[data-testid="scrape-run-beside"] a'))
+    const link = view.find('[data-testid="scrape-run-beside"] a')
+    ;(link.element as HTMLElement).focus()
+    await follow(link)
     await until(() => shown(view)[2] === 'https://docs.example.test/of-v4')
     expect(shown(view)[0]).toBe('Version 4')
+    expect(document.activeElement).toBe(view.find('#scrape-run-heading').element)
 
     endRun(server, 'SUCCEEDED')
     vi.advanceTimersByTime(3000)
@@ -468,6 +529,24 @@ describe('running a scrape again', () => {
 
     expect(view.find('[data-testid="api-error"]').text()).toBe('The scrape cannot run again: the DataImpulse Mobile plan has no saved login and password.')
     expect(view.find('[data-testid="scrape-run-beside"]').exists()).toBe(false)
+  })
+
+  it('shows the scrape as it is, beside the refusal, when a run was started elsewhere meanwhile', async () => {
+    const view = await open()
+    server.run = { ...scrapeVersion(4, { combinedFile: null }), state: 'RUNNING' }
+    server.refusal = { status: 409, code: 'conflict', message: 'Scrape job 7 has not ended (RUNNING).' }
+
+    await button(view, 'Run again').trigger('click')
+    await until(() => view.find('[data-testid="scrape-run-beside"]').exists())
+
+    expect(view.find('[data-testid="api-error"]').text()).toBe('Scrape job 7 has not ended (RUNNING).')
+    expect(button(view, 'Stop').exists()).toBe(true)
+    expect(view.findAll('button').some(b => b.text() === 'Run again')).toBe(false)
+
+    endRun(server, 'SUCCEEDED', { combinedFile: 'scrapes/7/v4/combined.md' })
+    vi.advanceTimersByTime(3000)
+    await until(() => shown(view)[2] === 'https://docs.example.test/of-v4')
+    expect(shown(view)).toEqual(shows(4, true))
   })
 
   it('says what a stop keeps and that the latest stays, and what a delete takes', async () => {

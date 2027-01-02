@@ -407,6 +407,22 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
                 json(only).get("message").getAsString());
         assertStatus(404, DELETE("/api/scrape-jobs/" + ownJobId + "/versions/2"));
         assertEquals(3, pageUrls(ownJobId, "").size());
+        for (var read : List.of("/pages", "/download")) {
+            var gone = GET("/api/scrape-jobs/" + ownJobId + read + "?version=2");
+            assertStatus(404, gone);
+            assertEquals("Scrape job %d has no version 2.".formatted(ownJobId), json(gone).get("message").getAsString(),
+                    "deleted, though the scrape's last run was its");
+        }
+    }
+
+    @Test
+    void aScrapeAnUpgradeGaveNoVersionStillOpens() {
+        login();
+        Tx.run(() -> ScrapeJobVersion.delete("job.id = ?1", ownJobId));
+
+        for (var version : List.of("", "&version=1")) assertEquals(3, pageUrls(ownJobId, version).size(), version);
+        assertEquals("# Page 1", firstPage(ownJobId, ""));
+        assertIsOk(GET("/api/scrape-jobs/" + ownJobId + "/download?version=1"));
     }
 
     @Test

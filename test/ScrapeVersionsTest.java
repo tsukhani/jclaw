@@ -15,11 +15,13 @@ import services.scrape.ScrapeVersions;
 import services.scrape.ScrapeVersions.DeleteResult;
 import services.scrape.ScrapeVersions.MoveResult;
 import tools.scrape.CrawlListener;
+import tools.scrape.WebScrapeSettings;
 import utils.UniqueViolations;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -86,6 +88,72 @@ class ScrapeVersionsTest extends ScrapeJobUnitTest {
         ScrapeJobVersion first = Tx.run(() -> ScrapeVersions.numbered(id, 1));
         assertEquals(List.of(3, 2, 3), List.of(first.pagesRead, first.pagesFetched, first.pagesDiscovered));
         assertEquals("page budget (10) reached", first.stopReason);
+    }
+
+    @Test
+    void aRunAgainHasItsWholeTimeLimitAndNothingOfTheRunBeforeOrOfWhoAskedForIt() {
+        var agent = agent("sv-afresh");
+        var chat = conversation(agent, "web", "u-sv-afresh");
+        var id = Tx.run(() -> ScrapeJobService.submitForTest(agent, chat, request(SITE), true, reads("First"), NO_TURN).id);
+        awaitEnd(id);
+        Tx.run(() -> {
+            ScrapeJob job = ScrapeJob.findById(id);
+            job.runtimeMillis = Duration.ofDays(1).toMillis();
+            job.interruptions = 2;
+            job.recordEgress(null);
+            job.save();
+        });
+        var resumes = new CopyOnWriteArrayList<CrawlListener.Resume>();
+
+        assertEquals(AgainResult.QUEUED, runAgain(id, (request, listener, resume) -> {
+            resumes.add(resume);
+            return reads("Second").crawl(request, listener, resume);
+        }));
+        awaitEnd(id);
+
+        assertEquals(Duration.ofMinutes(request(SITE).maxMinutes()), resumes.getFirst().timeLeft());
+        ScrapeJob job = Tx.run(() -> ScrapeJob.findById(id));
+        assertNull(job.conversation, "nobody in a chat asked for this run");
+        assertFalse(job.ownerInitiated);
+        assertNull(job.egress);
+        assertEquals(0, job.interruptions);
+    }
+
+    @Test
+    void aScrapeAnUpgradeGaveNoVersionKeepsItsPagesAsOneWhenItRunsAgain() throws Exception {
+        var agent = agent("sv-unupgraded");
+        var id = submit(agent, null, SITE, reads("First"), NO_TURN);
+        awaitEnd(id);
+        Tx.run(() -> ScrapeJobVersion.delete("job.id = ?1", id));
+
+        runAgain(id, reads("Second"));
+        awaitEnd(id);
+
+        assertEquals(List.of("2 SUCCEEDED", "1 SUCCEEDED"), versions(id));
+        assertEquals("# First", read(agent, pageFiles(id, 1).getFirst()));
+    }
+
+    @Test
+    void waitingScrapesStartInTheOrderTheyWereAskedForWhateverTheirAge() throws Exception {
+        var agent = agent("sv-queue");
+        var old = submit(agent, null, SITE + "old", reads("First"), NO_TURN);
+        awaitEnd(old);
+        var running = IntStream.range(0, Tx.run(WebScrapeSettings::jobMaxConcurrent)).mapToObj(_ -> new Blocker()).toList();
+        for (var blocker : running) {
+            submit(agent, null, blocker, NO_TURN);
+            assertTrue(blocker.started.await(WAIT.toSeconds(), TimeUnit.SECONDS));
+        }
+        var newer = new Blocker();
+        submit(agent, null, newer, NO_TURN);
+        var again = new Blocker();
+        runAgain(old, again);
+
+        running.getFirst().release.countDown();
+
+        assertTrue(newer.started.await(WAIT.toSeconds(), TimeUnit.SECONDS), "the one asked for first takes the free slot");
+        assertEquals(ScrapeJob.State.PENDING, state(old).state(), "the one asked for again waits its turn");
+        newer.release.countDown();
+        assertTrue(again.started.await(WAIT.toSeconds(), TimeUnit.SECONDS));
     }
 
     @Test
@@ -176,6 +244,24 @@ class ScrapeVersionsTest extends ScrapeJobUnitTest {
         assertEquals(List.of("3 SUCCEEDED", "1 SUCCEEDED"), versions(id));
         assertEquals(0L, pageCount(id, 2));
         assertFalse(Files.exists(folder(agent, "scrapes/%d/v2".formatted(id))));
+    }
+
+    @Test
+    void stoppingAPausedRunKeepsWhatItReadAsAVersionBelowTheLatest() {
+        var agent = agent("sv-stop-paused");
+        var id = submit(agent, null, SITE, reads("First"), NO_TURN);
+        awaitEnd(id);
+        var runs = new CopyOnWriteArrayList<CrawlListener.Resume>();
+        runAgain(id, resumable(runs));
+        await(() -> pageCount(id, 2) == 1, "the second run reads its first page");
+        Tx.run(() -> ScrapeJobService.pause(id));
+        awaitState(id, ScrapeJob.State.PAUSED);
+        assertEquals(List.of("1 SUCCEEDED"), versions(id), "a paused run is no version yet");
+
+        assertEquals(ScrapeJobService.CancelResult.CANCELLED, Tx.run(() -> ScrapeJobService.cancel(id)));
+
+        assertEquals(List.of("1 SUCCEEDED", "2 CANCELLED"), versions(id));
+        assertEquals(1L, pageCount(id, 2));
     }
 
     // ==================== pause, resume and restart ====================
@@ -373,8 +459,11 @@ class ScrapeVersionsTest extends ScrapeJobUnitTest {
             first.save();
         });
 
-        assertEquals(ScrapeJobService.DeleteResult.DELETED, Tx.run(() -> ScrapeJobService.delete(id)));
+        var events = EventLogger.captureMatchingForTest(e -> e.message().startsWith("Scrape job %d: ".formatted(id)),
+                _ -> assertEquals(ScrapeJobService.DeleteResult.DELETED, Tx.run(() -> ScrapeJobService.delete(id))));
 
+        assertEquals(List.of("Scrape job %d: it has no version any more".formatted(id)),
+                events.stream().map(EventLogger.Captured::message).toList());
         assertEquals(List.of(0L, 0L), Tx.run(() -> List.of(ScrapeJobVersion.count("job.id = ?1", id),
                 ScrapeJobPage.count("job.id = ?1", id))));
         assertFalse(Files.exists(folder(agent, "scrapes/" + id)));
