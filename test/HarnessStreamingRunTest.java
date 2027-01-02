@@ -380,6 +380,17 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
         assertNoneRunning(sleep);
     }
 
+    /** {@code set -e} ends the script once a write fails, as a real coding program ends; a plain script runs on. */
+    @ParameterizedTest
+    @ValueSource(strings = {"json", "rpc"})
+    void aHarnessThatWritesPastTheOutputLimitToStderrCompletes(String mode) throws Exception {
+        assertEquals("COMPLETED: all done", outcomeOf(mode, """
+                set -e
+                head -c 1000000 /dev/zero | tr '\\0' e >&2
+                echo all done
+                """));
+    }
+
     private static void assertNoneRunning(String command) {
         AwaitFixture.await().untilAsserted(() -> assertEquals(0, ProcessHandle.allProcesses()
                 .filter(p -> p.info().commandLine().orElse("").contains(command)).count(), "processes the run left behind"));

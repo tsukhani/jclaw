@@ -72,7 +72,7 @@ Set **acp.workdir** to a folder outside the clone, such as `~/coding-runs`. Othe
 
 ## Limits and failures {#limits}
 
-JClaw stops a run that takes 30 minutes in total. Except in **batch** mode, it also stops a run that does nothing for five minutes, or that prints more than 400,000 bytes. The [subagent limits](/guide#subagents-limits) set both times.
+JClaw stops a run that takes 30 minutes in total. Except in **batch** mode, it also stops a run that does nothing for five minutes, or that prints more than 400,000 bytes. In batch mode, it keeps the first 400,000 bytes of the reply and says at the end that the rest is missing. The [subagent limits](/guide#subagents-limits) set both times.
 
 A run from your web chat or voice mode starts without asking you. From anywhere else, it follows [Tool Approvals](/guide#settings-security-tool-approvals).
 

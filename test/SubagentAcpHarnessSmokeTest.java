@@ -6,6 +6,8 @@ import models.SubagentRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AcpCapabilityCatalog;
@@ -23,6 +25,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -63,6 +66,9 @@ class SubagentAcpHarnessSmokeTest extends TransactionalUnitTest {
               if (method === 'session/prompt') setInterval(start, 5)
             }).on('close', () => process.exit())
             """;
+    private static final String CUT_NOTE =
+            "\n\n[Output truncated: the harness printed more than 400,000 bytes, and only the first 400,000 are kept.]";
+    private static final Pattern REPEATED = Pattern.compile("(.)\\1{99,}+");
     private Path harness;
 
     @BeforeEach
@@ -138,6 +144,48 @@ class SubagentAcpHarnessSmokeTest extends TransactionalUnitTest {
 
         assertNotEquals(SubagentRun.Status.COMPLETED, run.status);
         assertTrue(run.outcome.contains("3-second ceiling") || run.outcome.contains("3s ceiling"), run.outcome);
+    }
+
+    /** {@code set -e} ends the script once a write fails, as a real coding program ends; a plain script runs on. */
+    @Test
+    void aHarnessThatWritesPastTheStderrCapCompletes() throws Exception {
+        var run = runHarness("p-acp-stderr", "set -e\n" + prints(1_000_000, 'e') + " >&2\nprintf '" + MARKER + "'\ncat\n", 30);
+
+        assertEquals("COMPLETED: " + MARKER + "smoke-check", outcome(run));
+    }
+
+    @Test
+    void aHarnessThatFailsPastTheStderrCapKeepsItsOwnExitCodeAndTheStartOfItsReason() throws Exception {
+        var run = runHarness("p-acp-stderr-fails", "cat > /dev/null\nset -e\n" + prints(1_000_000, 'e') + " >&2\nexit 3\n", 30);
+
+        assertEquals("FAILED: ACP harness exited 3: e*400000" + CUT_NOTE, outcome(run));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"400000, false", "400001, true", "1000000, true"})
+    void aBatchReplyIsCutAtTheOutputCapAndSaysSo(int bytes, boolean cut) throws Exception {
+        var run = runHarness("p-acp-stdout", "cat > /dev/null\nset -e\n" + prints(bytes, 'o') + "\n", 30);
+
+        assertEquals("COMPLETED: o*400000" + (cut ? CUT_NOTE : ""), outcome(run));
+    }
+
+    /** The program it leaves running holds the run's output open, so that has no end to wait for. */
+    @Test
+    void aBatchRunPastTheOutputCapDoesNotWaitForAProgramItLeftRunning() throws Exception {
+        var run = runHarness("p-acp-left-running",
+                "cat > /dev/null\nsleep " + SECONDS + " &\nset -e\n" + prints(1_000_000, 'o') + "\n", 30);
+
+        assertEquals("COMPLETED: o*400000" + CUT_NOTE, outcome(run));
+    }
+
+    /** A shell command that prints {@code c} {@code bytes} times. */
+    private static String prints(int bytes, char c) {
+        return "head -c " + bytes + " /dev/zero | tr '\\0' " + c;
+    }
+
+    /** The run's status and outcome, a character repeated 100 times or more given as its count. */
+    private static String outcome(SubagentRun run) {
+        return run.status + ": " + REPEATED.matcher(run.outcome).replaceAll(m -> m.group(1) + "*" + m.group().length());
     }
 
     @Test

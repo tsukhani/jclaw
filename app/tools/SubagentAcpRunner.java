@@ -76,6 +76,9 @@ final class SubagentAcpRunner {
     private static final String ACP_UNREADABLE_MSG = "JClaw could not read the coding harness's output: ";
     private static final String ACP_OVERRUN_MSG =
             "ACP harness printed more than %,d bytes and was killed.".formatted(ACP_MAX_OUTPUT_BYTES);
+    private static final String ACP_CUT_NOTE =
+            "\n\n[Output truncated: the harness printed more than %1$,d bytes, and only the first %1$,d are kept.]"
+                    .formatted(ACP_MAX_OUTPUT_BYTES);
 
     // Recognized harness ids. "pi"/"claude" have dedicated streaming adapters;
     // the others are valid ids without a dedicated adapter yet and run via the
@@ -437,10 +440,11 @@ final class SubagentAcpRunner {
     /**
      * JCLAW-499: run an external agent harness (Codex / Claude / Gemini CLI, …)
      * one-shot ({@code subagent.acp.mode=batch}): launch the operator-configured
-     * command, deliver {@code task} on stdin, and capture stdout (bounded) as the
-     * child reply. Bounded by the wall-clock ceiling alone — a runaway harness is
-     * force-killed there, since {@link #countAsActivity} keeps the idle limit off a
-     * program that shows nothing until it ends. A non-zero exit raises with the harness's stderr so the spawn
+     * command, deliver {@code task} on stdin, and capture stdout as the child reply,
+     * cut at {@link #ACP_MAX_OUTPUT_BYTES} with a note that says so. Bounded by the
+     * wall-clock ceiling alone — a runaway harness is force-killed there, since
+     * {@link #countAsActivity} keeps the idle limit off a program that shows nothing
+     * until it ends. A non-zero exit raises with the harness's stderr so the spawn
      * records a FAILED outcome.
      */
     private static AgentRunner.RunResult runAcpBatch(Long runId, List<String> command, String task,
@@ -510,9 +514,8 @@ final class SubagentAcpRunner {
      * deliver {@code task} on stdin when the adapter left it out of the argv, then
      * read stdout LINE BY LINE — each line is parsed into a {@link HarnessEvent}
      * and fanned out via {@link #dispatchHarnessEvent} while the reply text
-     * accumulates. Same guardrails as {@link #runAcpBatch}: the {@link
-     * #ACP_MAX_OUTPUT_BYTES} output cap, the wall-clock ceiling, and {@code
-     * destroyForcibly} on either overrun. A non-zero exit raises with the
+     * accumulates. Unlike {@link #runAcpBatch}, which cuts the reply, a run whose stdout
+     * reaches {@link #ACP_MAX_OUTPUT_BYTES} is killed. A non-zero exit raises with the
      * harness's stderr so the spawn records a FAILED outcome.
      */
     private static AgentRunner.RunResult runAcpStreaming(List<String> command, String task,
@@ -1004,13 +1007,18 @@ final class SubagentAcpRunner {
         return startedFrom.get();
     }
 
-    /** Drain a process stream on a VT, bounded to {@link #ACP_MAX_OUTPUT_BYTES}. */
+    /**
+     * Reads a process stream on a VT to its end, since a harness dies on a pipe closed while it writes, and keeps the
+     * first {@link #ACP_MAX_OUTPUT_BYTES}. Once the stream runs past those, what was kept is ready without waiting for
+     * the end: a program the harness leaves running can hold the stream open.
+     */
     private static CompletableFuture<String> drainAsync(InputStream in) {
         var f = new CompletableFuture<String>();
         Thread.ofVirtual().start(() -> {
             try (in) {
-                var bytes = in.readNBytes(ACP_MAX_OUTPUT_BYTES);
-                f.complete(new String(bytes, StandardCharsets.UTF_8));
+                var kept = new String(in.readNBytes(ACP_MAX_OUTPUT_BYTES), StandardCharsets.UTF_8);
+                f.complete(in.read() < 0 ? kept : kept + ACP_CUT_NOTE);
+                in.transferTo(OutputStream.nullOutputStream());
             } catch (IOException _) {
                 f.complete("");
             }
