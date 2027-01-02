@@ -20,7 +20,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Gatherers;
-import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -103,6 +102,13 @@ public final class TelegramOutboundPlanner {
      */
     private static final Pattern API_FILES_URL = Pattern.compile(
             "^/api/agents/\\d+/files/(.+)$");
+
+    /**
+     * Text that tells a reader nothing beside a file: a list's mark, punctuation, or one word that only joins two
+     * links. A backtick is not in it, since it can be half of a code fence.
+     */
+    private static final Pattern SAYS_NOTHING = Pattern.compile(
+            "(?i)[\\p{P}\\s|+→]*+(?:\\d{1,3}[.)]|and|or|vs|versus|plus|then)?[\\p{P}\\s|+→]*+");
 
     private TelegramOutboundPlanner() {}
 
@@ -210,6 +216,8 @@ public final class TelegramOutboundPlanner {
         // No file references found — hand back a single-segment list so the
         // caller has a single uniform code path.
         if (segments.isEmpty()) return List.of(new TextSegment(markdown));
+        // A reply with no file is sent as it is, even one that is only "?".
+        if (segments.stream().noneMatch(FileSegment.class::isInstance)) return segments;
         return coalesceMediaGroups(foldCaptions(segments));
     }
 
@@ -232,12 +240,9 @@ public final class TelegramOutboundPlanner {
      * the single-send path is untouched. Runs longer than {@link #MEDIA_GROUP_MAX}
      * chunk into successive albums of 10.
      *
-     * <p>A blank (whitespace-only) {@link TextSegment} between two media files —
-     * the no-op separator the regex leaves between back-to-back links — is
-     * transparent to a run: it would never put bytes on the wire
-     * ({@code sendTextSegment} short-circuits on blank), so it neither breaks the
-     * run nor survives into the output. A non-blank text segment DOES break the
-     * run (it is real prose the user must see between the media).
+     * <p>Prose between two media files ends a run: a text segment too long for a
+     * caption, or the caption {@link #foldCaptions} made of it, which Telegram
+     * would not show on a later item ({@link #joinsRun}).
      */
     private static List<Segment> coalesceMediaGroups(List<Segment> segments) {
         var out = new ArrayList<Segment>(segments.size());
@@ -251,11 +256,6 @@ public final class TelegramOutboundPlanner {
                 if (seg instanceof FileSegment fs
                         && (joinsRun(fs, run) || (fs.isBackground() && !run.isEmpty()))) {
                     if (fs.isBackground()) trailingBg.add(fs); else run.add(fs);
-                    j++;
-                } else if (seg instanceof TextSegment(String prose)
-                        && prose.isBlank() && !run.isEmpty()) {
-                    // No-op separator between two media files — skip it (drop it,
-                    // since it produces no wire traffic) without breaking the run.
                     j++;
                 } else {
                     break;
@@ -289,18 +289,17 @@ public final class TelegramOutboundPlanner {
 
     private static boolean joinsRun(FileSegment fs, List<FileSegment> run) {
         if (!isGroupEligible(fs)) return false;
+        if (!run.isEmpty() && fs.caption() != null && !endsInLinkText(fs)) return false;
         var caption = albumCaption(Stream.concat(run.stream(), Stream.of(fs)).toList());
         return caption == null || caption.length() <= CAPTION_MAX;
     }
 
     /**
-     * Telegram shows an album's first caption alone, so a later item's joins it when it ends in that item's link text
-     * ({@link #processMatch}); one that is only the prose between two links, such as "and", does not.
+     * Telegram shows an album's first caption alone, so a later item's joins it. Only one that ends in that item's link
+     * text ({@link #processMatch}) comes here: one that is prose alone starts an album of its own.
      */
     private static @Nullable String albumCaption(List<FileSegment> items) {
-        var kept = IntStream.range(0, items.size())
-                .filter(i -> i == 0 || endsInLinkText(items.get(i)))
-                .mapToObj(i -> items.get(i).caption()).filter(Objects::nonNull).collect(Collectors.joining(" "));
+        var kept = items.stream().map(FileSegment::caption).filter(Objects::nonNull).collect(Collectors.joining(" "));
         return kept.isEmpty() ? null : kept;
     }
 
@@ -348,14 +347,19 @@ public final class TelegramOutboundPlanner {
      *   <li>prose longer than {@link #CAPTION_MAX} stays a standalone message —
      *       captioning it would silently truncate.</li>
      * </ul>
+     *
+     * <p>Text whose every line {@link #SAYS_NOTHING} is dropped, before a file
+     * or after it, and so are such lines at either end of a caption: the "-" of
+     * a list whose item is the link, or the full stop of the sentence before.
      */
     private static List<Segment> foldCaptions(List<Segment> segments) {
         var out = new ArrayList<Segment>(segments.size());
         for (var segment : segments) {
+            if (segment instanceof TextSegment(String text) && withoutEmptyEnds(text).isEmpty()) continue;
             if (segment instanceof FileSegment fs && !fs.isBackground() && fs.caption() == null
                     && !out.isEmpty() && out.getLast() instanceof TextSegment(String prose)) {
-                var trimmed = prose.strip();
-                if (!trimmed.isEmpty() && trimmed.length() <= CAPTION_MAX) {
+                var trimmed = withoutEmptyEnds(prose);
+                if (trimmed.length() <= CAPTION_MAX) {
                     out.removeLast();
                     out.add(fs.withCaption(trimmed));
                     continue;
@@ -364,6 +368,16 @@ public final class TelegramOutboundPlanner {
             out.add(segment);
         }
         return out;
+    }
+
+    /** {@code prose} less the lines at its start and end that {@link #SAYS_NOTHING}. */
+    private static String withoutEmptyEnds(String prose) {
+        var lines = prose.lines().toList();
+        int from = 0;
+        int to = lines.size();
+        while (from < to && SAYS_NOTHING.matcher(lines.get(from)).matches()) from++;
+        while (to > from && SAYS_NOTHING.matcher(lines.get(to - 1)).matches()) to--;
+        return String.join("\n", lines.subList(from, to)).strip();
     }
 
     /**

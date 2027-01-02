@@ -1,10 +1,12 @@
 import channels.TelegramOutboundPlanner;
+import models.Agent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import services.AgentService;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.IntStream;
@@ -548,6 +550,87 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"b.png", "b.mp4"})
+    void proseBetweenPhotosSurvivesAsACaption(String second) {
+        var agent = workspaceWith("planner-between", "a.png", second);
+
+        var segments = TelegramOutboundPlanner.plan(
+                "Before: [a.png](a.png)\n\nAfter: [" + second + "](" + second + ")", agent.name);
+
+        assertEquals(List.of("Before:", "After:"), captions(segments));
+        assertEquals(0, mediaGroupCount(segments));
+    }
+
+    @Test
+    void aPhotoWithProseOfItsOwnStartsTheNextAlbum() {
+        var agent = workspaceWith("planner-two-albums", "a.png", "b.png", "c.png", "d.png");
+
+        var segments = TelegramOutboundPlanner.plan(
+                "Monday: [a.png](a.png) [b.png](b.png)\nTuesday: [c.png](c.png) [d.png](d.png)", agent.name);
+
+        assertEquals(2, mediaGroupCount(segments));
+        assertEquals(List.of("Monday:", "Tuesday:"), captions(segments));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {" and ", ", ", " vs ", " · ", "\n- ", "\n2. ", "** · **", " | ", " & ", ".\n\n", " and\nthen "})
+    void whatOnlyJoinsTwoPhotosNeitherPartsNorCaptionsThem(String joint) {
+        var agent = workspaceWith("planner-joint", "a.png", "b.png");
+
+        var segments = TelegramOutboundPlanner.plan("The shots: [a.png](a.png)" + joint + "[b.png](b.png)", agent.name);
+
+        assertEquals("The shots:", onlyMediaGroup(segments).caption());
+        assertEquals(Arrays.asList("The shots:", null),
+                onlyMediaGroup(segments).items().stream().map(TelegramOutboundPlanner.FileSegment::caption).toList());
+    }
+
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            '- [r.pdf](r.pdf)',                                ''
+            '1. [r.pdf](r.pdf)',                               ''
+            '**[r.pdf](r.pdf)**',                              ''
+            'See [r.pdf](r.pdf).',                             'See'
+            'The files:\\n\\n- [r.pdf](r.pdf)',                  'The files:'
+            'The files:\\n\\n---\\n\\n2) [r.pdf](r.pdf)',          'The files:'
+            '- Report: [r.pdf](r.pdf)',                        '- Report:'
+            '🎉 [r.pdf](r.pdf)',                               '🎉'
+            'Part 2. [r.pdf](r.pdf)',                          'Part 2.'
+            """)
+    void aListMarkOrPunctuationBesideAFileIsNeitherACaptionNorAMessage(String markdown, String caption) {
+        var agent = workspaceWith("planner-marks", "r.pdf");
+
+        var segments = TelegramOutboundPlanner.plan(markdown.replace("\\n", "\n"), agent.name);
+
+        assertEquals(1, segments.size(), segments::toString);
+        assertEquals(caption.isEmpty() ? List.of() : List.of(caption), captions(segments));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"...", "?", "- ", "and"})
+    void aReplyWithNoFileIsSentAsItIs(String reply) {
+        var agent = workspaceWith("planner-only-marks");
+
+        assertEquals(List.of(new TelegramOutboundPlanner.TextSegment(reply)),
+                TelegramOutboundPlanner.plan(reply, agent.name));
+    }
+
+    @Test
+    void aCodeBlockAfterAFileKeepsItsFences() {
+        var agent = workspaceWith("planner-fence", "r.pdf");
+        var code = "\n\n```\nls\n```";
+
+        var segments = TelegramOutboundPlanner.plan("[r.pdf](r.pdf)" + code, agent.name);
+
+        assertEquals(new TelegramOutboundPlanner.TextSegment(code), segments.getLast());
+    }
+
+    private static Agent workspaceWith(String agentName, String... files) {
+        var agent = AgentService.create(agentName + "-" + System.nanoTime(), "openrouter", "gpt-4.1");
+        for (var file : files) AgentService.writeWorkspaceFile(agent.name, file, "x");
+        return agent;
+    }
+
+    @ParameterizedTest
     @CsvSource({"1024, 1", "1025, 0"})
     void photosShareAnAlbumOnlyWhileTheirLinkTextsFitOneCaption(int captionLength, int albums) {
         var agent = AgentService.create("planner-album-cap-" + captionLength, "openrouter", "gpt-4.1");
@@ -704,9 +787,8 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         var segments = TelegramOutboundPlanner.plan(md, agent.name);
 
         // JCLAW-123: each image produces a foreground photo + a background
-        // document. JCLAW-365: the lead-in/connector prose folds into the
-        // captions (the " and " connector folds into second.png's caption),
-        // leaving the two foreground photos consecutive — so they now coalesce
+        // document. JCLAW-365: the " and " between them says nothing by itself,
+        // which leaves the two foreground photos consecutive — so they coalesce
         // into ONE media-group album. Dedupe correctness is still the point of
         // this test: both DISTINCT files must survive (the album carries two
         // distinct items, and each keeps its own background original document).
@@ -717,6 +799,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
                 () -> "first distinct file preserved in album order: " + segments);
         assertEquals("Second", group.items().get(1).displayName(),
                 () -> "second distinct file preserved in album order: " + segments);
+        assertEquals(List.of(), captions(segments), "the \" and \" between them captions neither");
         long bgDocs = segments.stream()
                 .filter(s -> s instanceof TelegramOutboundPlanner.FileSegment fs && fs.isBackground())
                 .count();
