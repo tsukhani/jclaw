@@ -11,6 +11,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 /** The ACP SDK's stdio transport, started without JClaw's own environment and stoppable with all the harness started. */
@@ -20,7 +21,7 @@ public final class AcpHarnessTransport extends StdioAcpClientTransport {
     private static final VarHandle PROCESS = processField();
 
     private volatile boolean killed;
-    private volatile CompletableFuture<Void> stopped = CompletableFuture.completedFuture(null);
+    private final AtomicReference<@Nullable CompletableFuture<Void>> stopped = new AtomicReference<>();
 
     public AcpHarnessTransport(AgentParameters params) {
         super(params);
@@ -53,7 +54,7 @@ public final class AcpHarnessTransport extends StdioAcpClientTransport {
     public void killHarness() {
         killed = true;
         var harness = harness();
-        if (harness != null) stopped = ProcessTree.stop(harness.toHandle());
+        if (harness != null) stopped.set(ProcessTree.stop(harness.toHandle()));
     }
 
     /**
@@ -63,8 +64,9 @@ public final class AcpHarnessTransport extends StdioAcpClientTransport {
     @Override
     public Mono<Void> closeGracefully() {
         return Mono.defer(() -> {
-            if (!stopped.isDone()) {
-                stopped.thenRun(() -> super.closeGracefully().subscribe());
+            var stop = stopped.get();
+            if (stop != null && !stop.isDone()) {
+                stop.thenRun(() -> super.closeGracefully().subscribe());
                 return Mono.empty();
             }
             var harness = harness();
