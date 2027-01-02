@@ -606,6 +606,46 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
     }
 
     @ParameterizedTest
+    @CsvSource(textBlock = """
+            '**Before: [r.pdf](r.pdf)**',                 '**Before:**'
+            'See **[r.pdf](r.pdf)**',                     'See'
+            '**Read [the report](r.pdf)**',               '**Read the report**'
+            'See **[the report](r.pdf)**',                'See **the report**'
+            '**Read** it: [r.pdf](r.pdf)',                '**Read** it:'
+            '2**3 is 8: [r.pdf](r.pdf)',                  '2**3 is 8:'
+            """)
+    void boldThatRunsIntoALinkIsClosedBeforeTheFile(String markdown, String caption) {
+        var agent = workspaceWith("planner-bold", "r.pdf");
+
+        var segments = TelegramOutboundPlanner.plan(markdown, agent.name);
+
+        assertEquals(1, segments.size(), segments::toString);
+        assertEquals(List.of(caption), captions(segments));
+    }
+
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            '**[r.pdf](r.pdf)** is the report',           ' is the report'
+            '**[r.pdf](r.pdf) is new** today',            ' **is new** today'
+            '[r.pdf](r.pdf) is **new** today',            ' is **new** today'
+            """)
+    void boldThatRunsPastALinkOpensAgainAfterTheFile(String markdown, String text) {
+        var agent = workspaceWith("planner-bold-after", "r.pdf");
+
+        assertEquals(new TelegramOutboundPlanner.TextSegment(text),
+                TelegramOutboundPlanner.plan(markdown, agent.name).getLast());
+    }
+
+    @Test
+    void boldLinkTextsStillReadAsOneSentenceInAnAlbumsCaption() {
+        var agent = workspaceWith("planner-bold-album", "a.png", "b.png");
+
+        var segments = TelegramOutboundPlanner.plan("**[the front](a.png)** and **[the back](b.png)**", agent.name);
+
+        assertEquals("**the front** and **the back**", onlyMediaGroup(segments).caption());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"...", "?", "- ", "and"})
     void aReplyWithNoFileIsSentAsItIs(String reply) {
         var agent = workspaceWith("planner-only-marks");

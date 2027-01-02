@@ -63,7 +63,7 @@ public final class TelegramOutboundPlanner {
      * this stays a standalone text message rather than being truncated into a
      * caption — losing content silently would be worse than an extra bubble.
      */
-    private static final int CAPTION_MAX = 1024;
+    static final int CAPTION_MAX = 1024;
 
     /**
      * How a {@link FileSegment} should be dispatched. The channel's dispatch
@@ -88,6 +88,8 @@ public final class TelegramOutboundPlanner {
     private static final Pattern LINK_PATTERN = Pattern.compile(
             "!?\\[([^\\]]+)\\]\\(<([^>]+)>\\)"
                     + "|!?\\[([^\\]]+)\\]\\(([^)\\s]+)\\)");
+
+    private static final String BOLD = "**";
 
     /** A code span, or a fenced block, which reads the same: text between two equal runs of backticks. */
     private static final Pattern CODE = Pattern.compile("(?s)(`++)(.+?)\\1");
@@ -210,7 +212,8 @@ public final class TelegramOutboundPlanner {
         }
 
         if (cursor < markdown.length()) {
-            appendOrMergeText(segments, markdown.substring(cursor));
+            appendOrMergeText(segments,
+                    withBoldClosed(markdown.substring(cursor), boldRunsThrough(markdown, cursor), false));
         }
 
         // No file references found — hand back a single-segment list so the
@@ -304,7 +307,8 @@ public final class TelegramOutboundPlanner {
     }
 
     private static boolean endsInLinkText(FileSegment fs) {
-        return fs.caption() != null && fs.caption().endsWith(fs.displayName());
+        return fs.caption() != null
+                && (fs.caption().endsWith(fs.displayName()) || fs.caption().endsWith(fs.displayName() + BOLD));
     }
 
     /** A foreground photo or video FileSegment — the only kinds Telegram bundles into an album. */
@@ -412,7 +416,8 @@ public final class TelegramOutboundPlanner {
             before += display;
         }
         if (!before.isEmpty()) {
-            appendOrMergeText(segments, before);
+            appendOrMergeText(segments, withBoldClosed(before,
+                    boldRunsThrough(markdown, cursor), boldRunsThrough(markdown, matcher.start())));
         }
         int newCursor = matcher.end();
 
@@ -433,6 +438,25 @@ public final class TelegramOutboundPlanner {
             segments.add(new FileSegment(display, resolved, false, true, MediaKind.DOCUMENT));
         }
         return newCursor;
+    }
+
+    /** Whether a bold span opened earlier on the line closes only after {@code index}, where a file is cut out. */
+    private static boolean boldRunsThrough(String markdown, int index) {
+        int start = markdown.lastIndexOf('\n', index - 1) + 1;
+        int end = markdown.indexOf('\n', index);
+        boolean closesLater = markdown.substring(index, end < 0 ? markdown.length() : end).contains(BOLD);
+        return closesLater && markdown.substring(start, index).split(Pattern.quote(BOLD), -1).length % 2 == 0;
+    }
+
+    /** {@code text}, cut from the Markdown around it, with no half of a bold span the cut went through. */
+    private static String withBoldClosed(String text, boolean boldAtStart, boolean boldAtEnd) {
+        var words = text.strip();
+        if (words.isEmpty()) return text;
+        int from = text.indexOf(words);
+        var tail = text.substring(from + words.length());
+        if (boldAtStart) words = words.startsWith(BOLD) ? words.substring(BOLD.length()) : BOLD + words;
+        if (boldAtEnd) words = words.endsWith(BOLD) ? words.substring(0, words.length() - BOLD.length()) : words + BOLD;
+        return text.substring(0, from) + words + tail;
     }
 
     /**

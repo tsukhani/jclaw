@@ -5,7 +5,11 @@ import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.telegram.telegrambots.meta.TelegramUrl;
+import org.telegram.telegrambots.meta.api.methods.ParseMode;
 import org.telegram.telegrambots.meta.api.objects.ReplyParameters;
 import play.test.UnitTest;
 import services.ConfigService;
@@ -14,6 +18,7 @@ import java.io.File;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * The {@code channels.TelegramSender} outbound engine against {@link MockTelegramServer}, reached through its
@@ -291,6 +296,106 @@ class TelegramSenderTest extends UnitTest {
         } finally {
             TelegramChannel.clearForTest(token);
         }
+    }
+
+    // ─── captions are formatted as text messages are (JF-1832) ───────────
+
+    private static final String CAPTION = "**Before:** a < b";
+    private static final String FORMATTED_CAPTION = "<b>Before:</b> a &lt; b";
+    private static final String PARSE_ERROR =
+            "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: can't parse entities: Unclosed start tag\"}";
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sendPhoto", "sendDocument", "sendVoice", "sendAudio", "sendVideo", "sendMediaGroup"})
+    void aCaptionArrivesFormatted(String method) throws Exception {
+        assertTrue(sendCaptioned(method, CAPTION));
+
+        assertEquals(1, mock.countRequests(method));
+        assertEquals(new SentCaption(FORMATTED_CAPTION, ParseMode.HTML), captionsSentBy(method).getFirst());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sendPhoto", "sendDocument", "sendVoice", "sendAudio", "sendVideo", "sendMediaGroup"})
+    void aFileWhoseFormattedCaptionIsRefusedArrivesWithTheCaptionAsWritten(String method) throws Exception {
+        mock.enqueueResponse(method, 400, PARSE_ERROR);
+
+        assertTrue(sendCaptioned(method, CAPTION));
+
+        assertEquals(List.of(new SentCaption(FORMATTED_CAPTION, ParseMode.HTML), new SentCaption(CAPTION, null)),
+                captionsSentBy(method));
+        assertEquals(2, mock.requests().size(), "an album is sent again as an album, not photo by photo");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sendPhoto", "sendMediaGroup"})
+    void aFileRefusedForAnotherReasonIsNotSentTwice(String method) throws Exception {
+        mock.respondWith(method, 400, "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: wrong file\"}");
+
+        assertFalse(sendCaptioned(method, CAPTION));
+
+        assertEquals(1, mock.requests().size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sendPhoto", "sendMediaGroup"})
+    void aFileWithNoCaptionNamesNoParseMode(String method) throws Exception {
+        assertTrue(sendCaptioned(method, null));
+
+        assertEquals(List.of(new SentCaption(null, null)), captionsSentBy(method));
+    }
+
+    /** Telegram counts a caption's characters after formatting: a tag counts for none of them and an entity for one. */
+    @ParameterizedTest
+    @CsvSource({"1024, true", "1025, false"})
+    void aCaptionIsFormattedOnlyWhileItFitsOnceFormatted(int shownLength, boolean formatted) throws Exception {
+        var rest = " " + "y".repeat(shownLength - 2);
+
+        assertTrue(sendCaptioned("sendPhoto", "**&**" + rest));
+
+        assertEquals(formatted ? new SentCaption("<b>&amp;</b>" + rest, ParseMode.HTML) : new SentCaption("**&**" + rest, null),
+                captionsSentBy("sendPhoto").getFirst());
+    }
+
+    private boolean sendCaptioned(String method, String caption) throws Exception {
+        String token = "caption-" + System.nanoTime();
+        TelegramChannel.installForTest(token, mock.telegramUrl());
+        try {
+            var ch = TelegramChannel.forToken(token);
+            return switch (method) {
+                case "sendPhoto" -> ch.trySendPhoto("100", tempFile(".png"), "p.png", null, null, caption);
+                case "sendDocument" -> ch.trySendDocument("100", tempFile(".pdf"), "d.pdf", null, null, caption);
+                case "sendVoice" -> ch.trySendVoice("100", tempFile(".ogg"), "v.ogg", null, null, caption);
+                case "sendAudio" -> ch.trySendAudio("100", tempFile(".mp3"), "a.mp3", null, null, caption);
+                case "sendVideo" -> ch.trySendVideo("100", tempFile(".mp4"), "m.mp4", null, null, caption);
+                default -> ch.sendMediaGroup("100", List.of(
+                        new TelegramOutboundPlanner.FileSegment("a.mp4", tempFile(".mp4"), false, false,
+                                TelegramOutboundPlanner.MediaKind.VIDEO),
+                        new TelegramOutboundPlanner.FileSegment("b.png", tempFile(".png"), true, false,
+                                TelegramOutboundPlanner.MediaKind.PHOTO)), caption, null, null);
+            };
+        } finally {
+            TelegramChannel.clearForTest(token);
+        }
+    }
+
+    private record SentCaption(String text, String parseMode) {}
+
+    /** What each request to {@code method} sent as its caption; an album's is its first item's. */
+    private List<SentCaption> captionsSentBy(String method) {
+        return mock.requests().stream().filter(r -> r.method().equalsIgnoreCase(method)).map(r -> {
+            if (!method.equals("sendMediaGroup")) return new SentCaption(field(r.body(), "caption"), field(r.body(), "parse_mode"));
+            var items = JsonParser.parseString(field(r.body(), "media")).getAsJsonArray();
+            assertFalse(items.get(1).getAsJsonObject().has("caption"), "only the first item carries the caption");
+            var first = items.get(0).getAsJsonObject();
+            return new SentCaption(first.has("caption") ? first.get("caption").getAsString() : null,
+                    first.has("parse_mode") ? first.get("parse_mode").getAsString() : null);
+        }).toList();
+    }
+
+    /** A text field of a multipart body, or null. */
+    private static String field(String body, String name) {
+        var field = Pattern.compile("name=\"" + name + "\"\r\n(?:[^\r\n]+\r\n)*\r\n(.*?)\r\n--", Pattern.DOTALL).matcher(body);
+        return field.find() ? field.group(1) : null;
     }
 
     // ─── sendMediaGroup: reply/thread + id recording + video caption ─────
