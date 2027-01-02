@@ -1,4 +1,5 @@
 import com.google.gson.JsonParser;
+import jobs.ShutdownJob;
 import jobs.ToolRegistrationJob;
 import llm.ProviderRegistry;
 import models.Agent;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AcpCapabilityCatalog;
@@ -24,6 +26,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
@@ -66,8 +69,31 @@ class SubagentAcpHarnessSmokeTest extends TransactionalUnitTest {
               if (method === 'session/prompt') setInterval(start, 5)
             }).on('close', () => process.exit())
             """;
+    /**
+     * Speaks ACP and starts a container's client once it has its task, and another whenever one ends, as a coding program
+     * restarts an MCP server. Given "ends", it then answers the task. It leaves its client behind when its input ends.
+     */
+    private static final String STARTS_A_CONTAINER = """
+            import { spawn } from 'node:child_process'
+            import readline from 'node:readline'
+            const [ends, ...client] = process.argv.slice(2)
+            const answers = { initialize: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
+              'session/new': { sessionId: 's1' } }
+            const answer = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n')
+            const start = started => {
+              const program = spawn(client[0], client.slice(1), { stdio: ['pipe', 'pipe', 'ignore'] })
+              program.stdout.once('data', started)
+              program.on('exit', () => start(() => {}))
+            }
+            readline.createInterface({ input: process.stdin }).on('line', line => {
+              const { id, method } = JSON.parse(line)
+              if (answers[method]) answer(id, answers[method])
+              if (method === 'session/prompt') start(() => { if (ends === 'ends') answer(id, { stopReason: 'end_turn' }) })
+            }).on('close', () => process.exit())
+            """;
     private static final String CUT_NOTE =
             "\n\n[Output truncated: the harness printed more than 400,000 bytes, and only the first 400,000 are kept.]";
+    private static final String ACP_TASK = "{\"task\":\"go\",\"runtime\":\"acp\"}";
     private static final Pattern REPEATED = Pattern.compile("(.)\\1{99,}+");
     private Path harness;
 
@@ -92,6 +118,7 @@ class SubagentAcpHarnessSmokeTest extends TransactionalUnitTest {
         running(SECONDS).forEach(ProcessHandle::destroyForcibly);
         AcpCapabilityCatalog.clearLaunchCommandsForTest();
         ConfigService.delete(SubagentSpawnTool.ACP_HARNESS_KEY);
+        ConfigService.delete(SubagentSpawnTool.ACP_MODE_KEY);
         ShellSandboxDefaults.reset();
         EventLogger.clear();
         if (harness != null) Files.deleteIfExists(harness);
@@ -192,8 +219,7 @@ class SubagentAcpHarnessSmokeTest extends TransactionalUnitTest {
     void stoppingAnAcpRunLeavesNoneOfTheProgramsItWasStarting() throws Exception {
         var run = startingPrograms("p-acp-stopped", "{\"task\":\"go\",\"runtime\":\"acp\"}");
 
-        var running = Tx.run(() -> ((SubagentRun) SubagentRun.find("status", SubagentRun.Status.RUNNING).first()).id);
-        assertTrue(SubagentRegistry.kill(running, "stopped by the test").killed());
+        assertTrue(SubagentRegistry.kill(runningRun(), "stopped by the test").killed());
 
         assertNoProgramLeft();
         var ended = run.get(30, TimeUnit.SECONDS);
@@ -210,25 +236,184 @@ class SubagentAcpHarnessSmokeTest extends TransactionalUnitTest {
         assertNoProgramLeft();
     }
 
+    /** A container runs under Docker's service, so one whose client is killed stays (JF-1804). */
+    @Test
+    void stoppingAnAcpRunHasItsContainerEndedAndNoOtherStarted() throws Exception {
+        try (var docker = new ContainerClientFixture()) {
+            var run = acpRun("p-acp-container", ACP_TASK, STARTS_A_CONTAINER, "stays " + String.join(" ", docker.command(1)));
+            awaitLog(docker, "started");
+
+            assertTrue(SubagentRegistry.kill(runningRun(), "stopped by the test").killed());
+
+            assertEquals(SubagentRun.Status.KILLED, run.get(30, TimeUnit.SECONDS).status);
+            assertEnded(docker, "started", "asked");
+        }
+    }
+
+    @Test
+    void anAcpRunStoppedAtItsIdleLimitHasItsContainerEndedWithoutWaitingForIt() throws Exception {
+        try (var docker = new ContainerClientFixture()) {
+            var run = acpRun("p-acp-container-idle", "{\"task\":\"go\",\"runtime\":\"acp\",\"runTimeoutSeconds\":2}",
+                    STARTS_A_CONTAINER, "stays " + String.join(" ", docker.command(0)));
+
+            assertEquals(SubagentRun.Status.TIMEOUT, run.get(30, TimeUnit.SECONDS).status);
+
+            assertFalse(docker.running().isEmpty(), "the run ended ahead of its container");
+            assertEnded(docker, "started", "asked", "asked");
+        }
+    }
+
+    @Test
+    void anAcpRunThatEndsByItselfHasTheContainerItLeftEnded() throws Exception {
+        try (var docker = new ContainerClientFixture()) {
+            var run = acpRun("p-acp-container-done", ACP_TASK, STARTS_A_CONTAINER,
+                    "ends " + String.join(" ", docker.command(1)));
+
+            assertEquals(SubagentRun.Status.COMPLETED, run.get(30, TimeUnit.SECONDS).status);
+            assertEnded(docker, "started", "asked");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"batch", "json"})
+    void stoppingARunOverItsOutputHasItsContainerEnded(String mode) throws Exception {
+        try (var docker = new ContainerClientFixture()) {
+            var run = containerRun(mode, String.join(" ", docker.command(1)) + "\n");
+            awaitLog(docker, "started");
+
+            assertTrue(SubagentRegistry.kill(runningRun(), "stopped by the test").killed());
+
+            assertEquals(SubagentRun.Status.KILLED, run.get(30, TimeUnit.SECONDS).status);
+            assertEnded(docker, "started", "asked");
+        }
+    }
+
+    @Test
+    void aBatchRunStoppedAtTheTotalLimitHasItsContainerEnded() throws Exception {
+        try (var docker = new ContainerClientFixture()) {
+            ConfigService.set(SubagentSpawnTool.MAX_WALLCLOCK_KEY, "2");
+            var run = containerRun("batch", String.join(" ", docker.command(1)) + "\n");
+
+            assertNotEquals(SubagentRun.Status.COMPLETED, run.get(30, TimeUnit.SECONDS).status);
+            assertEnded(docker, "started", "asked");
+        }
+    }
+
+    @Test
+    void aStreamedRunStoppedAtTheOutputCapHasItsContainerEnded() throws Exception {
+        try (var docker = new ContainerClientFixture()) {
+            var run = containerRun("json", String.join(" ", docker.command(1)) + " &\n"
+                    + "while [ ! -s " + docker.log + " ]; do sleep 0.05; done\n" + prints(1_000_000, 'o') + " | fold\nwait\n");
+
+            assertEquals("FAILED: ACP harness printed more than 400,000 bytes and was killed.",
+                    outcome(run.get(30, TimeUnit.SECONDS)));
+            assertEnded(docker, "started", "asked");
+        }
+    }
+
+    /** A stop can come from a request or another chat's turn, and a container may take its time to end. */
+    @ParameterizedTest
+    @ValueSource(strings = {"acp", "batch", "json"})
+    void aStopHoldsNobodyForAContainerThatNeverEnds(String mode) throws Exception {
+        try (var docker = new ContainerClientFixture()) {
+            var client = String.join(" ", docker.command(0));
+            var run = "acp".equals(mode) ? acpRun("p-acp-held", ACP_TASK, STARTS_A_CONTAINER, "stays " + client)
+                    : containerRun(mode, client + "\n");
+            awaitLog(docker, "started");
+
+            assertTrue(SubagentRegistry.kill(runningRun(), "stopped by the test").killed());
+            assertEquals(SubagentRun.Status.KILLED, run.get(30, TimeUnit.SECONDS).status);
+
+            assertFalse(docker.running().isEmpty(), "the run ended ahead of its container");
+            assertEnded(docker, "started", "asked", "asked");
+        }
+    }
+
+    /** What the shutdown job calls; it never runs itself in a test, as it marks the whole JVM as shutting down. */
+    @ParameterizedTest
+    @ValueSource(strings = {"acp", "batch", "json"})
+    void jclawsOwnStopEndsARunWithItsContainerAndLeavesItForTheNextBootToMark(String mode) throws Exception {
+        try (var docker = new ContainerClientFixture()) {
+            var client = String.join(" ", docker.command(1));
+            var run = "acp".equals(mode) ? acpRun("p-acp-shutdown", ACP_TASK, STARTS_A_CONTAINER, "stays " + client)
+                    : containerRun(mode, client + "\n");
+            awaitLog(docker, "started");
+            var id = runningRun();
+
+            EventLogger.markShuttingDown();
+            SubagentRegistry.endHarnesses();
+
+            assertEquals(List.of("started", "asked"), docker.logged(), "returned once the container had ended");
+            assertEnded(docker, "started", "asked");
+            assertThrows(TimeoutException.class, () -> run.get(500, TimeUnit.MILLISECONDS));
+            assertEquals(SubagentRun.Status.RUNNING, Tx.run(() -> ((SubagentRun) SubagentRun.findById(id)).status));
+            SubagentRegistry.kill(id, "the test is over");
+            run.get(30, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void jclawsShutdownEndsTheCodingRuns() {
+        var doJob = ArchitectureTest.APP_CLASSES.get(ShutdownJob.class).getMethod("doJob");
+
+        assertEquals(List.of("endHarnesses"), doJob.getMethodReferencesFromSelf().stream()
+                .filter(ref -> ref.getTargetOwner().isEquivalentTo(SubagentRegistry.class))
+                .map(ref -> ref.getTarget().getName()).toList());
+    }
+
+    /** Starts a coding run of a shell script of {@code body} that JClaw reads the output of, in {@code mode}. */
+    private CompletableFuture<SubagentRun> containerRun(String mode, String body) throws Exception {
+        ShellSandboxDefaults.resetUnconfined();
+        Files.writeString(harness, "#!/bin/sh\n" + body);
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
+        ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, mode);
+        return startedRun("p-container-" + mode, ACP_TASK);
+    }
+
+    private static Long runningRun() {
+        return Tx.run(() -> ((SubagentRun) SubagentRun.find("status", SubagentRun.Status.RUNNING).first()).id);
+    }
+
+    private static void awaitLog(ContainerClientFixture docker, String... lines) {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(lines), docker.logged()));
+    }
+
+    /** The harness and its clients are gone, having written no more than {@code lines}. */
+    private void assertEnded(ContainerClientFixture docker, String... lines) throws Exception {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(), docker.running(), "clients still running"));
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(), running(harness.toString()), "the harness"));
+        assertEquals(List.of(lines), docker.logged());
+    }
+
     /** Starts a coding run that goes over ACP to {@link #KEEPS_STARTING}, and returns once its programs are running. */
     private CompletableFuture<SubagentRun> startingPrograms(String name, String argsJson) throws Exception {
+        var run = acpRun(name, argsJson, KEEPS_STARTING, SECONDS);
+        AwaitFixture.await().untilAsserted(() -> assertTrue(running(SECONDS).size() > 5, "the run starts programs"));
+        return run;
+    }
+
+    /** Starts a coding run that goes over ACP to {@code script}, run by node with {@code harnessArgs}. */
+    private CompletableFuture<SubagentRun> acpRun(String name, String argsJson, String script, String harnessArgs)
+            throws Exception {
         assumeTrue(HarnessPermissionModeTest.nodeAvailable(), "node is not on PATH");
         // The stand-in is what these tests watch; the sandbox around it has tests of its own.
         ShellSandboxDefaults.resetUnconfined();
         Files.delete(harness);
-        harness = Files.writeString(Files.createTempFile("jclaw-acp-harness-", ".mjs"), KEEPS_STARTING);
+        harness = Files.writeString(Files.createTempFile("jclaw-acp-harness-", ".mjs"), script);
         ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "antigravity");
         ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, "agy -p");
-        AcpCapabilityCatalog.setLaunchCommandForTest("antigravity", "node " + harness + " " + SECONDS);
+        AcpCapabilityCatalog.setLaunchCommandForTest("antigravity", "node " + harness + " " + harnessArgs);
+        return startedRun(name, argsJson);
+    }
+
+    private CompletableFuture<SubagentRun> startedRun(String name, String argsJson) {
         var parent = createAgent(name);
         parent.acpAllowed = true;
         parent.save();
         ConversationService.create(parent, "web", "u-" + name);
         commitAndReopen();
         var parentId = parent.id;
-        var run = CompletableFuture.supplyAsync(() -> spawnedRun(parentId, argsJson));
-        AwaitFixture.await().untilAsserted(() -> assertTrue(running(SECONDS).size() > 5, "the run starts programs"));
-        return run;
+        return CompletableFuture.supplyAsync(() -> spawnedRun(parentId, argsJson));
     }
 
     private SubagentRun spawnedRun(Long parentAgentId, String argsJson) {

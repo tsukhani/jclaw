@@ -275,69 +275,14 @@ final class SubagentAcpRunner {
         var task = message.task();
         var launch = ACP_RUNS.remove(runId);
         if (launch != null) {
-            var acpCommand = launch.command();
-            var model = launch.model();
-            var harnessId = resolveHarnessId();
-            // JCLAW-669: gate an unsafe-origin run before the process launches (see
-            // enforceChannelApproval for the per-channel policy).
-            enforceChannelApproval(runId, childAgent, task);
-            // Stage 2: if the configured harness speaks real ACP (natively or via
-            // a detected adapter) over stdio, drive it over the protocol via the
-            // acp-core SDK instead of the stdin/stdout wrapper — real streaming +
-            // mid-run permission prompts through the gate. Harnesses without a stdio
-            // ACP launch fall through to the batch/streaming path below.
-            var acpLaunch = AcpCapabilityCatalog.stdioAcpLaunchCommand(harnessId);
-            // JCLAW-657 (finding A): scope the harness's cwd to a configured
-            // workdir or the child agent's workspace instead of the backend's
-            // CWD. This ORGANIZES output; it does not confine the process —
-            // containment is JCLAW-669/671 and JF-1241 (channel gating, sandboxing, the coding-run fence).
-            // The one run that works in the checkout is one the operator approved
-            // to edit JClaw's own files (JF-339), behind the fence they approved or a stricter one.
-            var approved = launch.approvedFence();
-            var place = approved != null ? jclawEditPlace(runId, approved, childAgent)
-                    : resolveAcpWorkdir(runId, childAgent, task, launch.folder(),
-                            stateOpenedAtStart(() -> acpLaunch != null));
-            var workdir = place.dir();
-            recordWorkdir(runId, workdir);
-            // The override is bound differently per launch path (see HarnessModelBinding);
-            // one transcript step records which model the run actually asked for. Seq -1
-            // keeps it ahead of the seq-0 channel-approval step in the monitor's order.
-            if (model != null) {
-                dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP,
-                        HarnessModelBinding.describe(harnessId, model, acpLaunch != null), null), -1);
+            try {
+                return runHarness(runId, childAgent, task, launch);
+            } catch (RuntimeException e) {
+                // JClaw ended the harness because it is itself stopping: the run is left for the next boot to mark, as no
+                // turn is to start on a failure now.
+                if (EventLogger.isShuttingDown()) new CompletableFuture<Void>().join();
+                throw e;
             }
-            var env = HarnessPermissionMode.env(harnessId,
-                    model == null ? Map.of() : HarnessModelBinding.env(harnessId, model), HarnessSandbox.runsAsRoot());
-            if (acpLaunch != null) {
-                return runAcpSdk(runId, acpLaunch, task, childAgent, place, model, env);
-            }
-            var harnessArgs = HarnessPermissionMode.wrapperArgs(harnessId,
-                    model == null ? List.of() : HarnessModelBinding.wrapperArgs(harnessId, model));
-            if (HarnessPermissionMode.acpMode(harnessId) != null) {
-                dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP, "harness permission mode "
-                        + HarnessPermissionMode.CLAUDE_MODE + " (--permission-mode)", null), -1);
-            }
-            // JCLAW-660: batch stays one-shot; json/rpc stream the harness output
-            // line-by-line through the selected adapter.
-            var mode = resolveAcpMode();
-            if (SubagentSpawnTool.DEFAULT_ACP_MODE.equals(mode)) {
-                return runAcpBatch(runId, concat(acpCommand, harnessArgs), task, place, env);
-            }
-            var adapter = resolveAdapter();
-            if (adapter == null) {
-                // No adapter registered for the configured harness — degrade to the
-                // one-shot batch path rather than fail the run.
-                return runAcpBatch(runId, concat(acpCommand, harnessArgs), task, place, env);
-            }
-            // JCLAW-665: rpc mode against a harness that advertises a bidirectional
-            // session routes the harness's mid-run permission requests through the
-            // operator approval gate (decision written back on stdin). Strictly
-            // capability-gated: any non-bidirectional harness — or json mode — falls
-            // back to one-way streaming.
-            if ("rpc".equals(mode) && adapter.capabilities().bidirectional()) {
-                return runAcpRpc(runId, acpCommand, task, adapter, childAgent, place, harnessArgs, env);
-            }
-            return runAcpStreaming(acpCommand, task, runId, adapter, place, harnessArgs, env);
         }
         if (inlineMode) {
             // JCLAW-267: inline runs in the parent Conversation (queue owned), with
@@ -349,6 +294,72 @@ final class SubagentAcpRunner {
         // Stopped before the turn saved its message, it left the files where they were staged.
         if (result.stopped()) message.discardFiles();
         return result;
+    }
+
+    private static AgentRunner.RunResult runHarness(Long runId, Agent childAgent, String task, AcpLaunch launch) {
+        var acpCommand = launch.command();
+        var model = launch.model();
+        var harnessId = resolveHarnessId();
+        // JCLAW-669: gate an unsafe-origin run before the process launches (see
+        // enforceChannelApproval for the per-channel policy).
+        enforceChannelApproval(runId, childAgent, task);
+        // Stage 2: if the configured harness speaks real ACP (natively or via
+        // a detected adapter) over stdio, drive it over the protocol via the
+        // acp-core SDK instead of the stdin/stdout wrapper — real streaming +
+        // mid-run permission prompts through the gate. Harnesses without a stdio
+        // ACP launch fall through to the batch/streaming path below.
+        var acpLaunch = AcpCapabilityCatalog.stdioAcpLaunchCommand(harnessId);
+        // JCLAW-657 (finding A): scope the harness's cwd to a configured
+        // workdir or the child agent's workspace instead of the backend's
+        // CWD. This ORGANIZES output; it does not confine the process —
+        // containment is JCLAW-669/671 and JF-1241 (channel gating, sandboxing, the coding-run fence).
+        // The one run that works in the checkout is one the operator approved
+        // to edit JClaw's own files (JF-339), behind the fence they approved or a stricter one.
+        var approved = launch.approvedFence();
+        var place = approved != null ? jclawEditPlace(runId, approved, childAgent)
+                : resolveAcpWorkdir(runId, childAgent, task, launch.folder(),
+                        stateOpenedAtStart(() -> acpLaunch != null));
+        var workdir = place.dir();
+        recordWorkdir(runId, workdir);
+        // The override is bound differently per launch path (see HarnessModelBinding);
+        // one transcript step records which model the run actually asked for. Seq -1
+        // keeps it ahead of the seq-0 channel-approval step in the monitor's order.
+        if (model != null) {
+            dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP,
+                    HarnessModelBinding.describe(harnessId, model, acpLaunch != null), null), -1);
+        }
+        var env = HarnessPermissionMode.env(harnessId,
+                model == null ? Map.of() : HarnessModelBinding.env(harnessId, model), HarnessSandbox.runsAsRoot());
+        if (acpLaunch != null) {
+            return runAcpSdk(runId, acpLaunch, task, childAgent, place, model, env);
+        }
+        var harnessArgs = HarnessPermissionMode.wrapperArgs(harnessId,
+                model == null ? List.of() : HarnessModelBinding.wrapperArgs(harnessId, model));
+        if (HarnessPermissionMode.acpMode(harnessId) != null) {
+            dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.Kind.STEP, "harness permission mode "
+                    + HarnessPermissionMode.CLAUDE_MODE + " (--permission-mode)", null), -1);
+        }
+        // JCLAW-660: batch stays one-shot; json/rpc stream the harness output
+        // line-by-line through the selected adapter.
+        var mode = resolveAcpMode();
+        if (SubagentSpawnTool.DEFAULT_ACP_MODE.equals(mode)) {
+            return runAcpBatch(runId, concat(acpCommand, harnessArgs), task, place, env);
+        }
+        var adapter = resolveAdapter();
+        if (adapter == null) {
+            // No adapter registered for the configured harness — degrade to the
+            // one-shot batch path rather than fail the run.
+            return runAcpBatch(runId, concat(acpCommand, harnessArgs), task, place, env);
+        }
+        // JCLAW-665: rpc mode against a harness that advertises a bidirectional
+        // session routes the harness's mid-run permission requests through the
+        // operator approval gate (decision written back on stdin). Strictly
+        // capability-gated: any non-bidirectional harness — or json mode — falls
+        // back to one-way streaming.
+        if ("rpc".equals(mode) && adapter.capabilities().bidirectional()) {
+            return runAcpRpc(runId, acpCommand, task, adapter, childAgent, place, harnessArgs, env);
+        }
+        return runAcpStreaming(acpCommand, task, runId, adapter, place, harnessArgs, env);
     }
 
     /**
@@ -480,18 +491,18 @@ final class SubagentAcpRunner {
                 done = proc.waitFor(Duration.ofSeconds(ceiling));
             }
             if (!done) {
-                ProcessTree.kill(proc.toHandle());
+                ProcessTree.stop(proc.toHandle());
                 throw new IllegalStateException("ACP harness exceeded the %ds ceiling and was killed.".formatted(ceiling));
             }
             return finishAcpRun(proc, out, err);
         } catch (InterruptedException e) {
             // proc is non-null here: InterruptedException only comes from waitFor(),
             // which runs after ProcessBuilder.start() above has already succeeded.
-            ProcessTree.kill(proc.toHandle());
+            ProcessTree.stop(proc.toHandle());
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted awaiting the ACP harness.", e);
         } catch (IOException | ExecutionException | TimeoutException e) {
-            if (proc != null) ProcessTree.kill(proc.toHandle());
+            if (proc != null) ProcessTree.stop(proc.toHandle());
             throw new IllegalStateException("ACP harness failed: " + e.getMessage(), e);
         } finally {
             SubagentRegistry.unregisterProcess(runId);
@@ -551,11 +562,11 @@ final class SubagentAcpRunner {
         } catch (InterruptedException e) {
             // proc is non-null here: InterruptedException only comes from waitFor(),
             // which runs after ProcessBuilder.start() above has already succeeded.
-            ProcessTree.kill(proc.toHandle());
+            ProcessTree.stop(proc.toHandle());
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted awaiting the ACP harness.", e);
         } catch (IOException | ExecutionException | TimeoutException e) {
-            if (proc != null) ProcessTree.kill(proc.toHandle());
+            if (proc != null) ProcessTree.stop(proc.toHandle());
             throw new IllegalStateException("ACP harness failed: " + e.getMessage(), e);
         } finally {
             SubagentRegistry.unregisterProcess(runId);
@@ -613,11 +624,11 @@ final class SubagentAcpRunner {
         } catch (InterruptedException e) {
             // proc is non-null here: InterruptedException only comes from waitFor(),
             // which runs after ProcessBuilder.start() above has already succeeded.
-            ProcessTree.kill(proc.toHandle());
+            ProcessTree.stop(proc.toHandle());
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted awaiting the ACP harness.", e);
         } catch (IOException | ExecutionException | TimeoutException e) {
-            if (proc != null) ProcessTree.kill(proc.toHandle());
+            if (proc != null) ProcessTree.stop(proc.toHandle());
             throw new IllegalStateException("ACP harness failed: " + e.getMessage(), e);
         } finally {
             SubagentHarnessPermissions.closeQuietly(stdin);
@@ -870,7 +881,7 @@ final class SubagentAcpRunner {
                         acc.fold(ev);
                     }
                     if (bytes >= ACP_MAX_OUTPUT_BYTES) {
-                        ProcessTree.kill(proc.toHandle());
+                        stopWhileRead(proc);
                         flushTokens(runId);
                         f.completeExceptionally(new IllegalStateException(ACP_OVERRUN_MSG));
                         return;
@@ -881,7 +892,7 @@ final class SubagentAcpRunner {
             } catch (RuntimeException e) {
                 // Nobody reads the harness from here on, so left alone the run would only end at its idle limit.
                 try {
-                    ProcessTree.kill(proc.toHandle());
+                    stopWhileRead(proc);
                     flushTokens(runId);
                 } finally {
                     f.completeExceptionally(new IllegalStateException(ACP_UNREADABLE_MSG + e.getMessage(), e));
@@ -893,6 +904,11 @@ final class SubagentAcpRunner {
             f.complete(reply);
         });
         return f;
+    }
+
+    /** Waits: a container's client can share this output, and one that finds it closed may end before it tells Docker. */
+    private static void stopWhileRead(Process proc) {
+        ProcessTree.stop(proc.toHandle()).join();
     }
 
     /**

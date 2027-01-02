@@ -9,6 +9,8 @@ import utils.ProcessTree;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
 /** The ACP SDK's stdio transport, started without JClaw's own environment and stoppable with all the harness started. */
@@ -18,6 +20,7 @@ public final class AcpHarnessTransport extends StdioAcpClientTransport {
     private static final VarHandle PROCESS = processField();
 
     private volatile boolean killed;
+    private volatile CompletableFuture<Void> stopped = CompletableFuture.completedFuture(null);
 
     public AcpHarnessTransport(AgentParameters params) {
         super(params);
@@ -43,11 +46,35 @@ public final class AcpHarnessTransport extends StdioAcpClientTransport {
         });
     }
 
-    /** Kills the harness and all it started. Called before the client closes: once the harness has ended, nothing leads to them. */
+    /**
+     * Stops the harness and all it started, its containers included, without waiting for those ({@link ProcessTree#stop}).
+     * Called before the client closes: once the harness has ended, nothing leads to them.
+     */
     public void killHarness() {
         killed = true;
-        var harness = (@Nullable Process) PROCESS.getVolatile(this);
-        if (harness != null) ProcessTree.kill(harness.toHandle());
+        var harness = harness();
+        if (harness != null) stopped = ProcessTree.stop(harness.toHandle());
+    }
+
+    /**
+     * The SDK gives a harness nobody stopped time to end by itself, and then waits for its end. The containers such a one
+     * leaves running are ended after it; a stopped one's closing waits elsewhere, so that no stop is held by it (JF-1804).
+     */
+    @Override
+    public Mono<Void> closeGracefully() {
+        return Mono.defer(() -> {
+            if (!stopped.isDone()) {
+                stopped.thenRun(() -> super.closeGracefully().subscribe());
+                return Mono.empty();
+            }
+            var harness = harness();
+            var clients = harness == null ? List.<ProcessHandle>of() : ProcessTree.containerClients(harness.toHandle());
+            return super.closeGracefully().doFinally(_ -> ProcessTree.endContainers(clients));
+        });
+    }
+
+    private @Nullable Process harness() {
+        return (@Nullable Process) PROCESS.getVolatile(this);
     }
 
     private static VarHandle processField() {

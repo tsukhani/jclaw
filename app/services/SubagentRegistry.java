@@ -341,6 +341,7 @@ public final class SubagentRegistry {
     /**
      * JCLAW-664: force-terminate the external-harness process for {@code runId}
      * and all it started: under bwrap, the harness is itself a child of that process.
+     * Waits for none of the containers it ends with them, since a request or a chat turn may be stopping the run.
      * A no-op for a native run (no process registered). Never {@link Thread#interrupt},
      * because the harness reader VT touches the DB.
      */
@@ -355,7 +356,18 @@ public final class SubagentRegistry {
             }
         }
         var proc = HARNESS_PROCS.remove(runId);
-        if (proc != null) ProcessTree.kill(proc.toHandle());
+        if (proc != null) ProcessTree.stop(proc.toHandle());
+    }
+
+    /**
+     * Ends every coding harness as JClaw stops, its containers included, and returns once they are gone: left alone, one
+     * whose input had closed already worked on without JClaw (JF-1804). Their runs stay RUNNING, for the next boot's
+     * {@link jobs.SubagentOrphanRecoveryJob}.
+     */
+    public static void endHarnesses() {
+        HARNESS_CLOSERS.keySet().forEach(SubagentRegistry::destroyHarnessProcess);
+        HARNESS_PROCS.keySet().forEach(SubagentRegistry::destroyHarnessProcess);
+        ProcessTree.awaitStops();
     }
 
     /** Test-only: clear the entire registry. Production code must never

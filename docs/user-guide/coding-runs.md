@@ -52,6 +52,8 @@ The log has one line for each step. **Tool** is something the coding agent used,
 
 While a run is going, **Kill** stops it at once. If a run did not complete, the reason is at the bottom of the log.
 
+When JClaw stops a run, it also asks Docker to end the containers that the run started with `docker run`. A container started in the background with `-d` stays. So does one whose program ignores the request. To avoid that, add `--init` to the command, for example where the coding agent starts an MCP server.
+
 ## Find the files {#output}
 
 Each run works in a folder of its own, in `workspace/<agent>/coding/`. The folder is named after the task.

@@ -36,6 +36,25 @@ class AcpHarnessTransportTest extends UnitTest {
         assertHarnesses(0);
     }
 
+    /** The SDK waits for the harness to end, which a stop's caller must not. */
+    @Test
+    void closingAStoppedHarnessWaitsForNoneOfItsContainers() throws Exception {
+        try (var docker = new ContainerClientFixture()) {
+            var client = docker.command(0);
+            var stopped = new AcpHarnessTransport(
+                    AgentParameters.builder(client.getFirst()).args(client.subList(1, client.size())).build());
+            stopped.connect(Function.identity()).block();
+            AwaitFixture.await().untilAsserted(() -> assertEquals(List.of("started"), docker.logged()));
+
+            stopped.killHarness();
+            stopped.closeGracefully().block();
+
+            assertFalse(docker.running().isEmpty(), "closed ahead of the container's end");
+            AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(), docker.running()));
+            assertEquals(List.of("started", "asked", "asked"), docker.logged());
+        }
+    }
+
     private static void assertHarnesses(int count) {
         AwaitFixture.await().untilAsserted(() -> assertEquals(count, running().size()));
     }
