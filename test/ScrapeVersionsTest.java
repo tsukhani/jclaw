@@ -177,7 +177,8 @@ class ScrapeVersionsTest extends ScrapeJobUnitTest {
         var id = submit(agent, null, SITE, reads("First"), NO_TURN);
         awaitEnd(id);
 
-        assertThrows(IllegalArgumentException.class, () -> runAgain(id, SITE + "other", reads("Second")));
+        var second = reads("Second");
+        assertThrows(IllegalArgumentException.class, () -> runAgain(id, SITE + "other", second));
         assertEquals(1, runNumber(id));
         assertEquals(ScrapeJob.State.SUCCEEDED, state(id).state());
 
@@ -579,14 +580,22 @@ class ScrapeVersionsTest extends ScrapeJobUnitTest {
         Tx.run(() -> ScrapeJobService.runAgainForTest(id, chat, request(SITE), false, readsThenFails("Third"), NO_TURN));
 
         var told = awaitTold(chat, 3);
-        assertEquals(("Background scrape job %1$d finished: 1 of 1 pages retrieved from https://jobs.test/. Its pages are in "
-                + "the workspace folder 'scrapes/%1$d/v1', combined in 'scrapes/%1$d/v1/combined.md'.\n\n"
-                + "Scraped 1 pages from https://jobs.test/").formatted(id), told.get(0));
-        assertEquals(("Background scrape job %1$d finished: 1 of 1 pages retrieved from https://jobs.test/. Its pages are in "
-                + "the workspace folder 'scrapes/%1$d/v2', combined in 'scrapes/%1$d/v2/combined.md'.\n\nThis is version 2 of "
-                + "the scrape, and now its latest.\n\nScraped 1 pages from https://jobs.test/").formatted(id), told.get(1));
-        assertEquals(("Background scrape job %1$d for https://jobs.test/ failed: the crawl failed: boom\n\nVersion 2 is still "
-                + "the scrape's latest, in the workspace folder 'scrapes/%1$d/v2'.").formatted(id), told.get(2));
+        assertEquals("""
+                Background scrape job %1$d finished: 1 of 1 pages retrieved from https://jobs.test/. Its pages are in \
+                the workspace folder 'scrapes/%1$d/v1', combined in 'scrapes/%1$d/v1/combined.md'.
+
+                Scraped 1 pages from https://jobs.test/""".formatted(id), told.get(0));
+        assertEquals("""
+                Background scrape job %1$d finished: 1 of 1 pages retrieved from https://jobs.test/. Its pages are in \
+                the workspace folder 'scrapes/%1$d/v2', combined in 'scrapes/%1$d/v2/combined.md'.
+
+                This is version 2 of the scrape, and now its latest.
+
+                Scraped 1 pages from https://jobs.test/""".formatted(id), told.get(1));
+        assertEquals("""
+                Background scrape job %1$d for https://jobs.test/ failed: the crawl failed: boom
+
+                Version 2 is still the scrape's latest, in the workspace folder 'scrapes/%1$d/v2'.""".formatted(id), told.get(2));
     }
 
     // ==================== helpers ====================

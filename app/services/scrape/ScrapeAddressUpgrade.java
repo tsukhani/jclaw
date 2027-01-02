@@ -85,7 +85,7 @@ public final class ScrapeAddressUpgrade {
         ScrapeVersions.place(order);
         others.stream().filter(job -> hadOne.contains(job.id)).forEach(job -> ScrapeVersions.latestChanged(job, null));
         if (!order.isEmpty()) ScrapeVersions.latestChanged(kept, order.getFirst());
-        kept.askedAt = kept.askedAt();
+        kept.askedAt = kept.runAskedAt();
         kept.addressHash = address.hash();
         kept.save();
         return others.size();

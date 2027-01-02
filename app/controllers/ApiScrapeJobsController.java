@@ -99,11 +99,11 @@ public class ApiScrapeJobsController extends Controller {
             return new ScrapeJobView(job.id, job.agent.id, job.agent.name,
                     job.conversation == null ? null : job.conversation.id,
                     job.url, job.state.name(), job.pagesRead, job.pagesFetched, job.pagesDiscovered,
-                    job.stopReason, job.errorMessage, job.summary, job.folder(),
-                    ScrapeJobFiles.combinedIfThere(job.agent.name, job.folder(), formatOf(job.options)),
+                    job.stopReason, job.errorMessage, job.summary, job.runFolder(),
+                    ScrapeJobFiles.combinedIfThere(job.agent.name, job.runFolder(), formatOf(job.options)),
                     JsonParser.parseString(job.options).getAsJsonObject(),
                     job.runtimeMillis / 1000, job.interruptions, job.egressRoutes(),
-                    job.createdAt.toString(), job.askedAt().toString(), iso(job.startedAt), iso(job.completedAt),
+                    job.createdAt.toString(), job.runAskedAt().toString(), iso(job.startedAt), iso(job.completedAt),
                     job.runNumber, versionCount,
                     latest == null ? null : ScrapeVersionView.of(job.agent.name, latest));
         }
@@ -495,7 +495,7 @@ public class ApiScrapeJobsController extends Controller {
         var version = number == null ? ScrapeVersions.latest(job.id) : ScrapeVersions.numbered(job.id, number);
         if (version != null) return new Run(version.number, version.folder, version.options);
         if (number == null || (number == job.runNumber && ScrapeVersions.opensWithoutOne(job))) {
-            return new Run(job.runNumber, job.folder(), job.options);
+            return new Run(job.runNumber, job.runFolder(), job.options);
         }
         noVersion(job.id, number);
         throw ApiResponses.unreachable();

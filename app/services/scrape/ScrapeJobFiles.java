@@ -121,7 +121,7 @@ public final class ScrapeJobFiles {
     static void writeCombined(ScrapeJob job, List<ScrapeJobPage> pages, ScrapeOutput.Format format,
                               String header) throws IOException {
         var agentName = job.agent.name;
-        var combined = combinedFile(job.folder(), format);
+        var combined = combinedFile(job.runFolder(), format);
         var target = AgentService.acquireWorkspacePath(agentName, combined);
         if (LoosenedServerPrograms.refusesWrite(target)) {
             throw new IOException(ToolErrorTemplates.fsServerProgram(combined).whatBroke());

@@ -350,7 +350,7 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
         login();
         var folder = Tx.run(() -> {
             ScrapeJob job = ScrapeJob.findById(ownJobId);
-            return AgentService.workspacePath(job.agent.name).resolve(job.folder());
+            return AgentService.workspacePath(job.agent.name).resolve(job.runFolder());
         });
         deleteTree(folder);
 

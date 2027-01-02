@@ -365,7 +365,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
         var ref = new JsonObject();
         ref.addProperty("id", job.id);
         ref.addProperty("url", job.url);
-        ref.addProperty("folder", job.folder());
+        ref.addProperty("folder", job.runFolder());
         ref.addProperty("version", job.runNumber);
         structured.add("scrapeJob", ref);
         var text = asked.answer() == ScrapeJobService.Answer.NOT_ENDED
@@ -386,9 +386,9 @@ public class WebScrapeTool implements ToolRegistry.Tool {
                     .formatted(job.runNumber)).append(latestMeanwhile(asked));
         }
         text.append("It keeps running after this turn. Each page is written to the workspace folder '%s' as it is read, "
-                .formatted(job.folder()));
+                .formatted(job.runFolder()));
         text.append("and every page is combined in '%s' when the job ends. "
-                .formatted(ScrapeJobFiles.combinedFile(job.folder(), request.output().format())));
+                .formatted(ScrapeJobFiles.combinedFile(job.runFolder(), request.output().format())));
         return text.append(whoIsTold(true, conversationId)).toString();
     }
 
@@ -396,7 +396,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
         var job = asked.job();
         return ("Nothing was started: this agent already has background scrape job %d for %s, which %s, with %d pages "
                 + "read so far. Its pages are in the workspace folder '%s'. ")
-                        .formatted(job.id, job.url, standing(job.state), job.pagesRead, job.folder())
+                        .formatted(job.id, job.url, standing(job.state), job.pagesRead, job.runFolder())
                 + latestMeanwhile(asked)
                 + whoIsTold(asked.conversation() != null && asked.conversation().equals(conversationId), conversationId);
     }

@@ -97,7 +97,7 @@ public class ScrapeJobVersion extends Model {
         var version = new ScrapeJobVersion();
         version.job = job;
         version.number = job.runNumber;
-        version.folder = job.folder();
+        version.folder = job.runFolder();
         version.options = job.options;
         version.state = job.state;
         version.pagesRead = job.pagesRead;
@@ -108,7 +108,7 @@ public class ScrapeJobVersion extends Model {
         version.errorMessage = job.errorMessage;
         version.summary = job.summary;
         version.egress = job.egress;
-        version.askedAt = job.askedAt();
+        version.askedAt = job.runAskedAt();
         version.startedAt = job.startedAt;
         version.completedAt = job.completedAt;
         return version;

@@ -393,8 +393,8 @@ public final class BackgroundWork {
             case PAUSED, PENDING, RUNNING -> null;
         };
         var item = new Item(Kind.SCRAPE, job.id, job.url, job.agent.name, status, job.state.name(),
-                job.askedAt().toString(), iso(ended), elapsed, outcome, ScrapeJobService.stopping(job.id), null, null, null);
-        return new Entry(item, job.askedAt(), ended);
+                job.runAskedAt().toString(), iso(ended), elapsed, outcome, ScrapeJobService.stopping(job.id), null, null, null);
+        return new Entry(item, job.runAskedAt(), ended);
     }
 
     private static Entry entry(TaskRun run, Instant now) {

@@ -81,11 +81,11 @@ public class ScrapeJob extends Model {
     @ColumnDefault("1")
     public int runNumber = 1;
 
-    /** Workspace folder of this run's files; null on a scrape from before versions, see {@link #folder()}. */
+    /** Workspace folder of this run's files; null on a scrape from before versions, see {@link #runFolder()}. */
     @Column
     public String folder;
 
-    /** When this run was asked for; null on a scrape from before versions, see {@link #askedAt()}. */
+    /** When this run was asked for; null on a scrape from before versions, see {@link #runAskedAt()}. */
     @Column(name = "asked_at")
     public Instant askedAt;
 
@@ -162,11 +162,11 @@ public class ScrapeJob extends Model {
         addressHash = ScrapeAddress.hash(url);
     }
 
-    public String folder() {
+    public String runFolder() {
         return folder != null ? folder : ScrapeJobFiles.folder(id);
     }
 
-    public Instant askedAt() {
+    public Instant runAskedAt() {
         return askedAt != null ? askedAt : createdAt;
     }
 

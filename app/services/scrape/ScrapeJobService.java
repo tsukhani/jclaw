@@ -257,7 +257,7 @@ public final class ScrapeJobService {
         if (ScrapeVersions.numbered(job.id, job.runNumber) != null) return;
         ScrapeJobPage.delete(OF_RUN, job, job.runNumber);
         var agentName = job.agent.name;
-        var folder = job.folder();
+        var folder = job.runFolder();
         Tx.afterCommit(() -> ScrapeJobFiles.deleteRun(agentName, folder));
     }
 
@@ -324,8 +324,9 @@ public final class ScrapeJobService {
     private static @Nullable Asked asked(Answer answer, Long id) {
         return Tx.run(() -> {
             ScrapeJob job = ScrapeJob.findById(id);
-            return job == null ? null : new Asked(answer, job, job.conversation == null ? null : job.conversation.id,
-                    ScrapeVersions.latest(id));
+            if (job == null) return null;
+            var chat = job.conversation == null ? null : job.conversation.id;
+            return new Asked(answer, job, chat, ScrapeVersions.latest(id));
         });
     }
 
@@ -611,7 +612,7 @@ public final class ScrapeJobService {
         EventLogger.info(EVENT_CATEGORY, job.agent.name, null, pages.isEmpty()
                 ? "Scrape job %d started".formatted(id)
                 : "Scrape job %d resumed after %d pages".formatted(id, pages.size()));
-        return new Start(request, job.agent.name, job.runNumber, job.folder(),
+        return new Start(request, job.agent.name, job.runNumber, job.runFolder(),
                 new CrawlListener.Resume(recorded, timeLeft.isNegative() ? Duration.ZERO : timeLeft),
                 lastIndex, job.runtimeMillis);
     }
@@ -712,7 +713,7 @@ public final class ScrapeJobService {
     private static String completionMessage(ScrapeJob job) {
         var format = ScrapeJobRequest.fromJson(job.options).output().format();
         var where = "Its pages are in the workspace folder '%s', combined in '%s'."
-                .formatted(job.folder(), ScrapeJobFiles.combinedFile(job.folder(), format));
+                .formatted(job.runFolder(), ScrapeJobFiles.combinedFile(job.runFolder(), format));
         var head = switch (job.state) {
             case SUCCEEDED -> "Background scrape job %d finished: %d of %d pages retrieved from %s. %s"
                     .formatted(job.id, job.pagesFetched, job.pagesRead, job.url, where);
@@ -742,7 +743,7 @@ public final class ScrapeJobService {
         metadata.put("url", job.url);
         metadata.put("pagesRead", job.pagesRead);
         metadata.put("pagesFetched", job.pagesFetched);
-        metadata.put("folder", job.folder());
+        metadata.put("folder", job.runFolder());
         metadata.put("version", job.runNumber);
         return metadata;
     }

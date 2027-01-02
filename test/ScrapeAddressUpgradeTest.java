@@ -99,7 +99,7 @@ class ScrapeAddressUpgradeTest extends ScrapeJobUnitTest {
         ScrapeJob job = Tx.run(() -> ScrapeJob.findById(paused));
         assertEquals(ScrapeJob.State.PAUSED, job.state);
         assertEquals(4, job.runNumber);
-        assertEquals("scrapes/" + paused, job.folder());
+        assertEquals("scrapes/" + paused, job.runFolder());
         assertEquals(List.of("3 SUCCEEDED 1 scrapes/%d %d".formatted(newest, newest),
                 "1 SUCCEEDED 1 scrapes/%d %d".formatted(finished, finished),
                 "2 CANCELLED 2 scrapes/%d %d".formatted(running, running)), versions(paused));
