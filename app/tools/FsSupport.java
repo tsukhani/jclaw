@@ -7,18 +7,54 @@ import utils.ToolErrorTemplates;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Cross-family shared support for {@link FileSystemTools}: the shared read/edit size cap,
- * the small result records the edit and patch paths pass around, and
- * {@link #loadEditableFile} — the single reader the text-edit and line-edit families agree
- * on so their size-limit and not-found behavior stay identical.
+ * the small result records the edit and patch paths pass around, {@link #loadEditableFile}
+ * — the single reader the text-edit and line-edit families agree on so their size-limit and
+ * not-found behavior stay identical — and {@link #splitLines} and {@link #detectLineEnding},
+ * the one reading of a file's lines the line-edit and patch families share.
  */
 final class FsSupport {
 
     private FsSupport() {}
 
     static final long MAX_FILE_READ_BYTES = 1_048_576; // 1MB
+
+    private static final Pattern LINE_ENDING = Pattern.compile("\r\n|\n|\r");
+
+    /** One line of a file and the characters that end it, none for the last. */
+    record Line(String text, String ending) {}
+
+    /** The lines of {@code text} in a new list: the last has no ending, so after a trailing newline it is an empty one. */
+    static List<Line> splitLines(String text) {
+        var lines = new ArrayList<Line>();
+        var endings = LINE_ENDING.matcher(text);
+        int start = 0;
+        while (endings.find()) {
+            lines.add(new Line(text.substring(start, endings.start()), endings.group()));
+            start = endings.end();
+        }
+        lines.add(new Line(text.substring(start), ""));
+        return lines;
+    }
+
+    /** Detect the file's predominant newline sequence. Defaults to LF for empty or single-line files. */
+    static String detectLineEnding(String text) {
+        int crlf = 0;
+        int lf = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\n') {
+                if (i > 0 && text.charAt(i - 1) == '\r') crlf++;
+                else lf++;
+            }
+        }
+        return crlf > lf ? "\r\n" : "\n";
+    }
 
     /**
      * What a filesystem action produced: the text the model reads, and — on failure — the

@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * The {@code editLines} family for {@link FileSystemTools}: parse and validate a batch of
@@ -66,11 +67,10 @@ final class FsLineEditor {
 
     private static LineEdit applyOps(String original, JsonArray opsJson) {
         // Detect native line ending before splitting so we can preserve it on write.
-        var nativeEol = detectLineEnding(original);
+        var nativeEol = FsSupport.detectLineEnding(original);
         var hadTrailingNewline = original.endsWith("\n");
-        // split with -1 keeps trailing empty segments; we drop the final empty slot
-        // produced by a trailing newline so lineCount reflects authored lines.
-        var lines = new ArrayList<>(List.of(original.split("\r\n|\n|\r", -1)));
+        // Drop the final empty slot a trailing newline leaves, so lineCount reflects authored lines.
+        var lines = lineTexts(original);
         if (hadTrailingNewline && !lines.isEmpty() && lines.getLast().isEmpty()) {
             lines.removeLast();
         }
@@ -234,20 +234,6 @@ final class FsLineEditor {
         return null;
     }
 
-    /** Detect the file's predominant newline sequence. Defaults to LF for empty or single-line files. */
-    private static String detectLineEnding(String text) {
-        int crlf = 0;
-        int lf = 0;
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == '\n') {
-                if (i > 0 && text.charAt(i - 1) == '\r') crlf++;
-                else lf++;
-            }
-        }
-        return crlf > lf ? "\r\n" : "\n";
-    }
-
     /** Split caller-supplied content into lines, stripping a single trailing newline
      *  so it doesn't produce an empty line once re-joined by the file's native EOL. */
     private static List<String> splitContentLines(String content) {
@@ -255,6 +241,10 @@ final class FsLineEditor {
         var trimmed = content;
         if (trimmed.endsWith("\r\n")) trimmed = trimmed.substring(0, trimmed.length() - 2);
         else if (trimmed.endsWith("\n") || trimmed.endsWith("\r")) trimmed = trimmed.substring(0, trimmed.length() - 1);
-        return new ArrayList<>(List.of(trimmed.split("\r\n|\n|\r", -1)));
+        return lineTexts(trimmed);
+    }
+
+    private static List<String> lineTexts(String text) {
+        return FsSupport.splitLines(text).stream().map(FsSupport.Line::text).collect(Collectors.toCollection(ArrayList::new));
     }
 }

@@ -6,6 +6,7 @@ import services.AgentService;
 import services.HeldFiles;
 import tools.FsSupport.EditResult;
 import tools.FsSupport.FsOutcome;
+import tools.FsSupport.Line;
 import tools.UnifiedPatchParser.FileOp;
 import tools.UnifiedPatchParser.PatchChunk;
 import tools.UnifiedPatchParser.PatchLine;
@@ -18,7 +19,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * The {@code applyPatch} family for {@link FileSystemTools}: parse a multi-file unified-diff
@@ -301,21 +304,22 @@ final class FsPatchApplier {
     }
 
     /**
-     * Apply a list of patch chunks to the current file content. Each chunk's non-`+` lines
-     * (context + remove) form an oldText block that must appear at least once in the file;
-     * if an @@ anchor is present, the search is restricted to the region after the anchor.
+     * Apply a list of patch chunks to the current file content, each to what the ones before it left. A chunk's
+     * non-`+` lines (context + remove) must appear in the file, and only once unless it has an @@ anchor, which
+     * restricts the search to the region after the anchor.
      */
     private static EditResult applyUpdateChunks(String original, List<PatchChunk> chunks, String path, int opIndex) {
         var working = original;
         for (int c = 0; c < chunks.size(); c++) {
-            var applied = applySingleChunk(working, chunks.get(c), path, opIndex, c + 1);
+            var applied = applySingleChunk(working, chunks.get(c),
+                    "op #%d Update File '%s' chunk #%d".formatted(opIndex, path, c + 1));
             if (applied.error() != null) return applied;
             working = applied.resolvedResult();
         }
         return EditResult.ok(working);
     }
 
-    private static EditResult applySingleChunk(String working, PatchChunk chunk, String path, int opIndex, int chunkIndex) {
+    private static EditResult applySingleChunk(String working, PatchChunk chunk, String chunkName) {
         var oldBlock = new StringBuilder();
         var newBlock = new StringBuilder();
         for (var line : chunk.lines()) {
@@ -324,10 +328,8 @@ final class FsPatchApplier {
         var oldText = oldBlock.toString();
         var newText = newBlock.toString();
         if (oldText.isEmpty()) {
-            return EditResult.err(ToolErrorTemplates.fsPatchRejected(
-                    ("op #%d Update File '%s' chunk #%d has no removal or context lines — "
-                            + "a chunk must include at least one '-' or ' ' line to anchor the edit.")
-                            .formatted(opIndex, path, chunkIndex)));
+            return chunkRejected(chunkName, "has no removal or context lines — "
+                    + "a chunk must include at least one '-' or ' ' line to anchor the edit.");
         }
 
         var anchor = chunk.anchor();
@@ -335,31 +337,90 @@ final class FsPatchApplier {
         if (anchor != null && !anchor.isEmpty()) {
             var anchorIdx = working.indexOf(anchor);
             if (anchorIdx < 0) {
-                return EditResult.err(ToolErrorTemplates.fsPatchRejected(
-                        "op #%d Update File '%s' chunk #%d anchor '%s' not found in file"
-                                .formatted(opIndex, path, chunkIndex, anchor)));
+                return chunkRejected(chunkName, "anchor '%s' not found in file".formatted(anchor));
             }
             searchStart = anchorIdx;
         }
 
+        // The text as the patch writes it goes first: it also matches a first line given without its indentation,
+        // which whole lines do not, and in a file of mixed endings it may be found where they would be ambiguous.
         var hit = working.indexOf(oldText, searchStart);
-        if (hit < 0) {
-            return EditResult.err(ToolErrorTemplates.fsPatchRejected(
-                    ("op #%d Update File '%s' chunk #%d context did not match the current file content. "
-                            + "Regenerate the chunk against the latest file state.")
-                            .formatted(opIndex, path, chunkIndex)));
-        }
+        if (hit < 0) return applyToWholeLines(working, chunk, searchStart, chunkName);
         // For non-anchored chunks, require uniqueness to avoid accidental mis-apply.
-        if (anchor == null) {
-            var second = working.indexOf(oldText, hit + oldText.length());
-            if (second >= 0) {
-                return EditResult.err(ToolErrorTemplates.fsPatchRejected(
-                        ("op #%d Update File '%s' chunk #%d context is not unique. "
-                                + "Add an @@ anchor @@ line or include more context.")
-                                .formatted(opIndex, path, chunkIndex)));
+        if (anchor == null && working.indexOf(oldText, hit + oldText.length()) >= 0) return notUnique(chunkName);
+        return EditResult.ok(working.substring(0, hit) + newText + working.substring(hit + oldText.length()));
+    }
+
+    /**
+     * Apply a chunk where its context and removed lines equal whole lines of the file, whatever ends those: CRLF, or
+     * nothing for a last line. Lines the chunk keeps or does not reach keep their endings, and a file with no
+     * trailing newline still has none.
+     */
+    private static EditResult applyToWholeLines(String working, PatchChunk chunk, int searchStart, String chunkName) {
+        var lines = FsSupport.splitLines(working);
+        var last = lines.removeLast();
+        boolean trailingNewline = last.text().isEmpty() && !lines.isEmpty();
+        // Until the result is joined, a last line with no ending has the file's.
+        if (!trailingNewline) lines.add(new Line(last.text(), FsSupport.detectLineEnding(working)));
+
+        var texts = lines.stream().map(Line::text).toList();
+        var oldTexts = chunk.lines().stream().filter(line -> !(line instanceof PatchLine.AddLine)).map(PatchLine::text).toList();
+        int from = firstLineAtOrAfter(searchStart, lines);
+        int hit = Collections.indexOfSubList(texts.subList(from, texts.size()), oldTexts);
+        if (hit < 0) {
+            return chunkRejected(chunkName, "context did not match the current file content. "
+                    + "Regenerate the chunk against the latest file state.");
+        }
+        int start = from + hit;
+        int end = start + oldTexts.size();
+        if (chunk.anchor() == null && Collections.indexOfSubList(texts.subList(end, texts.size()), oldTexts) >= 0) {
+            return notUnique(chunkName);
+        }
+
+        var result = new ArrayList<>(lines.subList(0, start));
+        result.addAll(chunkResult(chunk, lines.subList(start, end)));
+        result.addAll(lines.subList(end, lines.size()));
+        if (!trailingNewline && !result.isEmpty()) result.add(new Line(result.removeLast().text(), ""));
+        return EditResult.ok(result.stream().map(line -> line.text() + line.ending()).collect(Collectors.joining()));
+    }
+
+    /** The index of the first line that starts at {@code offset} in the file or after it. */
+    private static int firstLineAtOrAfter(int offset, List<Line> lines) {
+        int start = 0;
+        int index = 0;
+        while (start < offset && index < lines.size()) {
+            var line = lines.get(index);
+            start += line.text().length() + line.ending().length();
+            index++;
+        }
+        return index;
+    }
+
+    /** What the chunk makes of the lines it matched. An added line ends as the line before it did, or the first matched one. */
+    private static List<Line> chunkResult(PatchChunk chunk, List<Line> matched) {
+        var result = new ArrayList<Line>();
+        var remaining = matched.iterator();
+        var ending = matched.getFirst().ending();
+        for (var line : chunk.lines()) {
+            switch (line) {
+                case PatchLine.AddLine(var text) -> result.add(new Line(text, ending));
+                case PatchLine.RemoveLine _ -> ending = remaining.next().ending();
+                case PatchLine.ContextLine _ -> {
+                    var kept = remaining.next();
+                    result.add(kept);
+                    ending = kept.ending();
+                }
             }
         }
-        return EditResult.ok(working.substring(0, hit) + newText + working.substring(hit + oldText.length()));
+        return result;
+    }
+
+    private static EditResult notUnique(String chunkName) {
+        return chunkRejected(chunkName, "context is not unique. Add an @@ anchor @@ line or include more context.");
+    }
+
+    private static EditResult chunkRejected(String chunkName, String whatBroke) {
+        return EditResult.err(ToolErrorTemplates.fsPatchRejected(chunkName + " " + whatBroke));
     }
 
     private static void appendChunkLine(PatchLine line, StringBuilder oldBlock, StringBuilder newBlock) {

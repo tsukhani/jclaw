@@ -817,6 +817,28 @@ class FileSystemToolsEdgeCasesTest extends TransactionalUnitTest {
     }
 
     @Test
+    void editLinesOnAnEmptyFileReplacesItsOneEmptyLine() throws Exception {
+        Files.writeString(workspace.resolve("lr-empty-file.txt"), "");
+        var result = tool.execute("""
+                {"action": "editLines", "path": "lr-empty-file.txt",
+                 "operations": [{"op": "replace", "startLine": 1, "endLine": 1, "content": "one"}]}
+                """, agent);
+        assertEquals("File written successfully: lr-empty-file.txt (1 replace, 0 insert, 0 delete)", result);
+        assertEquals("one\n", Files.readString(workspace.resolve("lr-empty-file.txt")));
+    }
+
+    @Test
+    void editLinesCountsALoneCarriageReturnAsALineEnding() throws Exception {
+        Files.writeString(workspace.resolve("lr-cr.txt"), "a\rb\nc\n");
+        var result = tool.execute("""
+                {"action": "editLines", "path": "lr-cr.txt",
+                 "operations": [{"op": "replace", "startLine": 2, "endLine": 2, "content": "B\\rBB\\r"}]}
+                """, agent);
+        assertEquals("File written successfully: lr-cr.txt (1 replace, 0 insert, 0 delete)", result);
+        assertEquals("a\nB\nBB\nc\n", Files.readString(workspace.resolve("lr-cr.txt")));
+    }
+
+    @Test
     void editLinesMixedEolFileFollowsMajorityCrlf() throws Exception {
         // 2 CRLF vs 1 LF → detected native EOL is CRLF; the rewrite joins
         // every line with CRLF (majority-EOL normalization on line edits).

@@ -23,6 +23,8 @@ import java.util.stream.IntStream;
 class FileSystemToolsPatchTest extends TransactionalUnitTest {
 
     private static final String AGENT_NAME = "fstools-patch-agent";
+    private static final String NO_MATCH = "op #1 Update File 'lines.txt' chunk #1 context did not match the current file "
+            + "content. Regenerate the chunk against the latest file state.";
 
     private FileSystemTools tool;
     private Agent agent;
@@ -381,6 +383,121 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
         assertEquals("keep\nnew\nkeep2\n", Files.readString(workspace.resolve("ctx.txt")));
     }
 
+    // ==================== Line endings, and a last line without one ====================
+
+    @Test
+    void updatesTheLastLineOfAFileWithNoTrailingNewline() throws Exception {
+        assertEquals("a\nc", updated("a\nb", " a\n-b\n+c\n"));
+    }
+
+    @Test
+    void updatesACrlfFileAndKeepsItsLineEndings() throws Exception {
+        assertEquals("a\r\nc\r\n", updated("a\r\nb\r\n", " a\n-b\n+c\n"));
+        assertEquals("a\r\nc", updated("a\r\nb", " a\n-b\n+c\n"));
+        assertEquals("a\r\nc\r\n", updated("a\r\nb\r\n", " a\r\n-b\r\n+c\r\n"), "a patch written with CRLF itself");
+    }
+
+    @Test
+    void theLastLineOfAFileThatAddFileCreatedIsUpdatedByASecondPatch() throws Exception {
+        var file = workspace.resolve("added-then-updated.txt");
+        Files.deleteIfExists(file);
+
+        assertEquals("Applied patch: 1 added, 0 updated, 0 deleted (files: added-then-updated.txt)", applyPatch("""
+                *** Begin Patch
+                *** Add File: added-then-updated.txt
+                +a
+                +b
+                *** End of File
+                *** End Patch
+                """));
+        assertEquals("a\nb", Files.readString(file));
+
+        assertEquals("Applied patch: 0 added, 1 updated, 0 deleted (files: added-then-updated.txt)", applyPatch("""
+                *** Begin Patch
+                *** Update File: added-then-updated.txt
+                 a
+                -b
+                +c
+                *** End of File
+                *** End Patch
+                """));
+        assertEquals("a\nc", Files.readString(file));
+    }
+
+    @Test
+    void aFileWithNoTrailingNewlineStillHasNoneWhenItsLastLineChanges() throws Exception {
+        assertEquals("a\nb\nc", updated("a\nb", " b\n+c\n"), "a line added after the last");
+        assertEquals("a", updated("a\nb", " a\n-b\n"), "the last line removed, with context");
+        assertEquals("a", updated("a\nb", "-b\n"), "the last line removed, alone");
+        assertEquals("", updated("a\nb", "-a\n-b\n"), "every line removed");
+        assertEquals("c", updated("", "-\n+c\n"), "an empty file is one empty line, as for editLines");
+        assertEquals("c\nb", updated("a\nb", "-a\n+c\n"), "another line than the last");
+        assertEquals("a\nd", updated("a\nb", "-b\n+c\n@@ @@\n-c\n+d\n"), "the last line changed twice");
+    }
+
+    @Test
+    void everyChunkAppliesToACrlfFile() throws Exception {
+        assertEquals("one\r\n1\r\ntwo\r\n2\r\n2b\r\n", updated("one\r\nv\r\ntwo\r\nv\r\n\r\n",
+                "@@ one @@\n-v\n+1\n@@ two @@\n-v\n-\n+2\n+2b\n"));
+    }
+
+    @Test
+    void anAnchorLimitsAChunkToTheLinesFromItOnInACrlfFile() throws Exception {
+        assertEquals("v\r\n[two]\r\n1\r\n", updated("v\r\n[two]\r\nv\r\n", "@@ [two] @@\n-v\n+1\n"));
+        assertEquals("v\r\n[two]\r\n1\r\n", updated("v\r\n[two]\r\nv\r\n", "@@ [two] @@\n [two]\n-v\n+1\n"));
+        assertEquals(NO_MATCH, refused("v\r\n[two]\r\n", "@@ [two] @@\n-v\n+1\n"));
+        assertEquals(NO_MATCH, refused("  v\r\n", "@@ v @@\n-  v\n+1\n"), "the anchor starts inside the line, past the match");
+    }
+
+    @Test
+    void aChunkIsRefusedInACrlfFileUnlessItMatchesWholeLinesInOnePlace() throws Exception {
+        assertEquals(NO_MATCH, refused("a\r\nb\r\n", " a\n-c\n+d\n"));
+        assertEquals(NO_MATCH, refused("ab\r\n", "-b\n+c\n"));
+        assertEquals(NO_MATCH, refused("ab", "-b\n+c\n"));
+        assertEquals(NO_MATCH, refused("a\r\nb\r\n", " b\n-\n"), "a final newline is no empty last line");
+        assertEquals("op #1 Update File 'lines.txt' chunk #1 context is not unique. "
+                        + "Add an @@ anchor @@ line or include more context.",
+                refused("v\r\nx\r\nv\r\n", "-v\n+1\n"));
+    }
+
+    @Test
+    void anUpdateKeepsTheEndingOfEachLineOfAFileThatMixesThem() throws Exception {
+        assertEquals("a\nB\r\nc\n", updated("a\nb\r\nc\n", " a\n-b\n+B\n c\n"));
+        assertEquals("A\r\nb\nc\r\n", updated("a\r\nb\nc\r\n", "-a\n+A\n"));
+        assertEquals("a\nb\r\nnew\r\nc\nd", updated("a\nb\r\nc\nd", " b\n+new\n c\n"));
+        assertEquals("a\rB\rc", updated("a\rb\rc", " a\n-b\n+B\n"));
+    }
+
+    /** The chunk's own text, line endings included, comes before whole lines, which would match elsewhere or not at all. */
+    @Test
+    void aChunkTheFileHoldsExactlyAsWrittenIsAppliedThere() throws Exception {
+        assertEquals("a\r\nb\nd\n", updated("a\r\nb\nc\n", " b\n-c\n+d\n"));
+        assertEquals("x\nb\r\nc\n", updated("a\nb\r\nc\n", "-a\n+x\n"));
+        assertEquals("a\r\nb\nx\n", updated("a\r\nb\na\n", "-a\n+x\n"), "the line that ends as the chunk does");
+        assertEquals("x\nb\na", updated("a\nb\na", "-a\n+x\n"), "the line that ends as the chunk does, not the last");
+        assertEquals("  x\nb\n", updated("  a\nb\n", "-a\n+x\n"), "a first line given without its indentation");
+        assertEquals("", updated("a\n", "-a\n"));
+    }
+
+    @Test
+    void anUpdateThatMovesACrlfFileKeepsItsLineEndings() throws Exception {
+        var from = Files.writeString(workspace.resolve("crlf-from.txt"), "a\r\nb\r\n");
+        var to = workspace.resolve("crlf-to.txt");
+
+        applyPatch("""
+                *** Begin Patch
+                *** Update File: crlf-from.txt
+                *** Move to: crlf-to.txt
+                -b
+                +c
+                *** End of File
+                *** End Patch
+                """);
+
+        assertEquals("a\r\nc\r\n", Files.readString(to));
+        assertFalse(Files.exists(from));
+    }
+
     // ==================== Mid-apply failure & rollback ====================
 
     @Test
@@ -410,6 +527,25 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
     }
 
     // ==================== Helpers ====================
+
+    /** What a file holding {@code before} holds once an update of {@code chunks} has applied to it. */
+    private String updated(String before, String chunks) throws IOException {
+        var file = Files.writeString(workspace.resolve("lines.txt"), before);
+        assertEquals("Applied patch: 0 added, 1 updated, 0 deleted (files: lines.txt)", applyPatch(updateOfLines(chunks)));
+        return Files.readString(file);
+    }
+
+    /** What broke, for an update of {@code chunks} that is refused and leaves the file as it was. */
+    private String refused(String before, String chunks) throws IOException {
+        var file = Files.writeString(workspace.resolve("lines.txt"), before);
+        var result = applyPatch(updateOfLines(chunks));
+        assertEquals(before, Files.readString(file));
+        return result.lines().findFirst().orElseThrow().replaceFirst("^Error: ", "");
+    }
+
+    private static String updateOfLines(String chunks) {
+        return "*** Begin Patch\n*** Update File: lines.txt\n" + chunks + "*** End of File\n*** End Patch\n";
+    }
 
     /** JSON-escape a string for embedding in a tool-call arg blob. */
     private static String jsonEscape(String raw) {

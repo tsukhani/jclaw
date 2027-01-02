@@ -29,15 +29,23 @@ class ApplyPatchPropertyTest extends TransactionalUnitTest {
     /** The workspace outlives the JVM, so the counter alone would collide with an aborted run's files. */
     private static final String RUN_TAG = Long.toHexString(System.nanoTime());
 
-    record UpdateCase(List<String> lines, int targetSeed, String replacement) {}
+    record UpdateCase(List<String> lines, int targetSeed, String replacement, String lineEnding, boolean trailingNewline) {
+        String textOf(List<String> fileLines) {
+            return String.join(lineEnding, fileLines) + (trailingNewline ? lineEnding : "");
+        }
+    }
 
     private static final Generator<List<String>> ADDED_LINES =
             Generator.listsOf(IntDistribution.uniform(1, 6), PropertyInputs.letters(0, 16));
 
+    private static final Generator<String> LINE_ENDINGS = Generator.sampledFrom("\n", "\r\n");
+
     private static final Generator<UpdateCase> UPDATES = Generator.from(env -> new UpdateCase(
             env.generate(Generator.listsOf(IntDistribution.uniform(2, 8), PropertyInputs.letters(1, 16))),
             env.generate(Generator.integers(0, 7)),
-            env.generate(PropertyInputs.letters(1, 16))));
+            env.generate(PropertyInputs.letters(1, 16)),
+            env.generate(LINE_ENDINGS),
+            env.generate(Generator.booleans())));
 
     private FileSystemTools tool;
     private Agent agent;
@@ -80,15 +88,16 @@ class ApplyPatchPropertyTest extends TransactionalUnitTest {
             int target = update.targetSeed() % numbered.size();
 
             var name = nextFileName();
-            AgentService.writeWorkspaceFile(AGENT_NAME, name, String.join("\n", numbered) + "\n");
+            AgentService.writeWorkspaceFile(AGENT_NAME, name, update.textOf(numbered));
             var result = applyPatch("*** Begin Patch\n*** Update File: %s\n-%s\n+%s\n*** End of File\n*** End Patch\n"
                     .formatted(name, numbered.get(target), update.replacement()));
 
             var expected = new ArrayList<>(numbered);
             expected.set(target, update.replacement());
-            assertEquals(String.join("\n", expected) + "\n", readBack(name),
+            assertEquals(update.textOf(expected), readBack(name),
                     () -> "Update chunk round trip diverged. lines=" + numbered + " target=" + target
-                            + " replacement=" + update.replacement() + " applyPatch said: " + result);
+                            + " replacement=" + update.replacement() + " lineEnding=" + PropertyInputs.quote(update.lineEnding())
+                            + " trailingNewline=" + update.trailingNewline() + " applyPatch said: " + result);
         });
     }
 
