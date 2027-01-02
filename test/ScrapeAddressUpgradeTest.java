@@ -19,6 +19,7 @@ import utils.AppClock;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.IntStream;
@@ -27,7 +28,8 @@ import java.util.stream.IntStream;
 class ScrapeAddressUpgradeTest extends ScrapeJobUnitTest {
 
     private static final String SITE = "https://old.test/docs";
-    private static final Instant ASKED = AppClock.now().minus(Duration.ofDays(30));
+    // The database keeps microseconds, and Linux's clock gives nanoseconds.
+    private static final Instant ASKED = AppClock.now().minus(Duration.ofDays(30)).truncatedTo(ChronoUnit.MICROS);
 
     @Test
     void aScrapeGetsItsAddressAndItsRunBecomesItsFirstVersion() {
